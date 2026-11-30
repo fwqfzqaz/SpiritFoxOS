@@ -10,11 +10,13 @@ import sys
 import shutil
 from rust_archive import stack_probe_member
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'tools'))
 sys.path.insert(0, str(ROOT / 'tools' / 'package'))
 from sfpack import Crypto, pack, bundle
 from mkreadfs import create as create_readfs
 from mkpersist import create as create_persist
 import trust_policy
+import build_musl
 
 os.chdir(ROOT)
 (ROOT / 'build').mkdir(exist_ok=True)
@@ -232,11 +234,16 @@ def build_linux_compat_blobs():
     fixtures['thread'] = build_linux_fixture('tool-thread',
                                              ['tests/fixtures/linux_thread.c'], [])
 
+    # S5：真实 musl 动态产物。装载器在装载期完成重定位，不运行 ld.so。
+    musl = build_musl.build(ZIG)
     blobs = [('hello', 'build/linux_hello.elf'),
              ('stub', 'build/linux_compat_stub.bin'),
              ('probe', 'build/linux_compat_probe.bin'),
              ('translator', blob)]
     blobs += [(name, fixtures[name]) for name in fixtures]
+    blobs += [('musl_hello', musl['hello']['path']),
+              ('musl_libc', musl['libc']['path']),
+              ('musl_libm', musl['libm']['path'])]
     # Zig 的编译缓存只按源文件内容做键；incbin 的外部文件变化不会使缓存失效。
     # 把嵌入内容的摘要写进源文件，确保 blob/夹具更新后一定重新汇编。
     (ROOT / 'build' / 'linux_blobs.S').write_text(linux_blob_source(blobs))
@@ -245,7 +252,18 @@ def build_linux_compat_blobs():
               f'#define SF_LINUX_PROBE_TEXT_BYTES {texts["probe"]}u',
               f'#define SF_LINUX_TRANSLATOR_TEXT_BYTES {data_offset}u',
               f'#define SF_LINUX_TRANSLATOR_DATA_OFFSET {data_offset}u',
-              '#endif']
+              f'#define SF_LINUX_MUSL_HELLO_BYTES {musl["hello"]["bytes"]}u',
+              f'#define SF_LINUX_MUSL_LIBC_BYTES {musl["libc"]["bytes"]}u',
+              f'#define SF_LINUX_MUSL_LIBM_BYTES {musl["libm"]["bytes"]}u']
+
+    def digest_array(name, data):
+        return ('static const uint8_t ' + name + '[32] = {' +
+                ','.join(str(b) for b in data) + '};')
+
+    header.append(digest_array('sf_linux_musl_hello_digest', musl['hello']['sha256']))
+    header.append(digest_array('sf_linux_musl_libc_digest', musl['libc']['sha256']))
+    header.append(digest_array('sf_linux_musl_libm_digest', musl['libm']['sha256']))
+    header.append('#endif')
     (ROOT / 'build' / 'linux_blobs.h').write_text('\n'.join(header) + '\n')
 
 
@@ -399,7 +417,7 @@ def main(policy_path=None):
     print('Building userspace packages', flush=True)
     shared = objects('user-common', ['services/start.S', 'services/memory.c', 'services/libsf.c', 'services/arguments.c'], extra=USER_SECTIONS)
     # sf-init：argparse.c/net_proto.c/sha256.c 已迁入 rust/sfcore，由 link_elf 追加链接。
-    init = shared + objects('init', ['services/init.c', 'services/console_policy.c', 'services/launch_policy.c', 'services/file_rpc.c', 'services/emergency_console.c', 'services/native_image.c', 'services/persist_candidate.c', 'services/storage.c', 'services/storage_reply_owner.c', 'services/persist_client.c', 'services/manager.c', 'services/lifecycle_rpc.c', 'services/supervisor.c', 'services/namespace_frontend.c', 'services/namespace_client.c', 'services/namespace_handles.c', 'services/namespace_transport.c', 'services/accounts.c', 'services/session.c', 'services/linux_image.c', 'build/linux_blobs.S', *CRYPTO], extra=USER_SECTIONS)
+    init = shared + objects('init', ['services/init.c', 'services/console_policy.c', 'services/launch_policy.c', 'services/file_rpc.c', 'services/emergency_console.c', 'services/native_image.c', 'services/persist_candidate.c', 'services/storage.c', 'services/storage_reply_owner.c', 'services/persist_client.c', 'services/manager.c', 'services/lifecycle_rpc.c', 'services/supervisor.c', 'services/namespace_frontend.c', 'services/namespace_client.c', 'services/namespace_handles.c', 'services/namespace_transport.c', 'services/accounts.c', 'services/session.c', 'services/linux_image.c', 'build/linux_blobs.S', *CRYPTO], extra=USER_SECTIONS, defines=['-DSF_BOOT_SELFTEST=' + ('1' if os.environ.get('SPIRITFOX_BOOT_SELFTEST') == '1' else '0')])
     packages = []
     image = link_elf('sf-init', init, 'services/user.ld')
     manifest = {'module_id': 'org.spiritfox.init', 'version': '0.1.0', 'category': 'bootstrap', 'requested_caps': ['bootstrap'], 'resource_limits': {'memory': 2097152}}
@@ -493,7 +511,7 @@ def main(policy_path=None):
     packages.append(('sf-persist.sfmod', pack({'module_id': 'org.spiritfox.persist', 'version': '0.1.0', 'category': 'service', 'requested_caps': [], 'resource_limits': {'memory': 524288}}, image, 1, seed)))
     # sf-fs：通用磁盘格式层（SFRFS1/SFRFS2 探测与解析）+ 文件读取服务。
     # 块请求由 sf-init 的 broker 转发，模块自身不持有 virtio-blk 端点。
-    image = link_elf('sf-fs', shared + objects('fs', ['services/fs_main.c', 'services/namespace_runtime.c', 'services/namespace_control.c', 'services/namespace.c', 'services/fs_format.c', 'services/readfs.c', *CRYPTO], extra=USER_SECTIONS), 'services/user.ld')
+    image = link_elf('sf-fs', shared + objects('fs', ['services/fs_main.c', 'services/namespace_runtime.c', 'services/namespace_control.c', 'services/namespace.c', 'services/fs_format.c', 'services/readfs.c', 'services/sfrw.c', *CRYPTO], extra=USER_SECTIONS), 'services/user.ld')
     packages.append(('sf-fs.sfmod', pack({'module_id': 'org.spiritfox.fs.disk', 'version': '0.1.0', 'category': 'service', 'requested_caps': [], 'resource_limits': {'memory': 2097152}}, image, 1, seed)))
     # sf-wm：有界类 niri 平铺合成器；framebuffer 由 PID1 经 SYS_FB_GRANT 授权。
     image = link_elf('sf-wm', shared + objects('wm', ['services/sf_wm.c', 'services/tiling.c', 'services/launcher.c', 'services/sfk.c']), 'services/user.ld')
@@ -504,6 +522,8 @@ def main(policy_path=None):
     Path('build/storage.img').write_bytes(create_readfs(disk_files))
     Path('build/storage-v2.img').write_bytes(create_readfs(disk_files, format=2))
     Path('build/persistent.img').write_bytes(create_persist(disk_files))
+    # 空白可写盘：QEMU 测试以 mkfs /disk 现场格式化 SFRWFS1（4 MiB = 1024 块）。
+    Path('build/storage-rw.img').write_bytes(bytes(4*1024*1024))
     for name, data in packages:
         Path('build/'+name).write_bytes(data)
     Path('build/bundle.bin').write_bytes(bundle(packages))

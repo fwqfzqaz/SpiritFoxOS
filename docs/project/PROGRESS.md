@@ -1,6 +1,131 @@
 # SpiritFoxOS 实施进度
 
-更新日期：2026-11-27（Asia/Shanghai）。
+更新日期：2026-11-28（Asia/Shanghai）。
+
+## 上限度量基线（U0）
+
+把路线图 U0 的首要缺口“无统一基准脚本”落地为可重复测量：
+
+- 新增 [tools/limits.py](../../tools/limits.py) 与 `make limits`：先编译并运行
+  [limits_probe.c](../../tests/host/limits_probe.c) 从源码常量生成声明上限，
+  再运行 [bench_ipc.c](../../tests/host/bench_ipc.c)（宿主内核 IPC 往返）与
+  [bench_sfrw.c](../../tests/host/bench_sfrw.c)（32 MiB 内存设备上的 SFRWFS1
+  顺序写/读与元数据操作），最后按需启动 QEMU 记录启动标记墙钟时间；结果写入
+  `build/limits-baseline.json`，串口输出写入 `build/qemu-baseline.log`。
+- 本机实测（2026-11-28）：IPC 往返 392.0 ns（4096 B 正文，E1）；SFRWFS1 顺序写
+  72.2 MiB/s（54 µs/块）、写后 fsync 0.2 ms、顺序读 6198 MiB/s、
+  create/rename 4352/4608 ops/s、fsck 0.5 ms（E1）；目录基准
+  mkdir/dir-rename/rmdir 3637/4143/4208 ops/s、readdir 899 项 1.70 M entry/s；
+  QEMU 256 MiB/q35/2 核 TCG 下产品构建加电到系统就绪 5.49 s，shell
+  `SELFTEST OK` 5.55 s（E2）。
+- 启动收敛：启动自检（生命周期、对象、运行时、存储驱动恢复、磁盘包、Linux 兼容）
+  改为测试构建专属，`services/init.c` 用 `SF_BOOT_SELFTEST` 编译期开关控制；
+  `tools/test.py` 以 `SPIRITFOX_BOOT_SELFTEST=1` 构建测试镜像，产品 `make build`
+  默认关闭。splash 固定等待从 200 tick 降到 10 tick。17.49 s→5.49 s。
+- 存储吞吐：`sf_rw_write` 改为 128 块有界写回窗口，数据块直接落最终位置、
+  元数据在日志暂存区累积；达到窗口/日志槽压力、`sf_rw_fsync`、卷停止或任何
+  元数据操作时原子提交。4 KiB 顺序写 18.7→71.9 MiB/s；崩溃最多丢失最近
+  128 块未提交写入，仍只会看到旧状态或新状态。`test_sfrw` 在需要检查原始
+  inode 的地方补 `sf_rw_fsync`，`make_file` 结束时提交。
+- guest 内延迟：shell 新增 `bench` 命令，用 echo 服务做 SEND+RECV 往返；
+  `tools/limits.py` 在 `SELFTEST OK` 后自动执行并记录 `IPC ROUNDTRIP`。
+  QEMU 256 MiB/q35/2 核 TCG 下 373.3 µs/round（含系统调用、调度与跨 vCPU
+  唤醒，E2），与宿主 E1 数字不可直接比较。
+- 回归：`python3 tools/test.py --host-only` 全通过；`tests/qemu/qemu_test.py`
+  与 `tests/qemu/qemu_sfrwfs_test.py` 通过（后者覆盖 SFRWFS1 写入后重启持久化）。
+  完整 QEMU 场景矩阵未跑完（人工中止以节省时间），托管门禁需补跑。
+
+## SFRWFS1 接入 sf-fs（Phase 1）
+
+将格式核心接入 `sf-fs` 服务进程，专用可写盘以 `/disk` 挂载并支持已有文件读写：
+
+- 新增 IPC `OP_FS_BLOCK_WRITE/FLUSH/FORMAT`（117/118/119）与
+  `SF_FS_FORMAT_SFRWFS1=3`；ABI 快照不含这些操作码，参考 JSON 未变。
+- [fs_rw.h](../../services/fs_rw.h) 提供 4096 B↔512 B 适配；sf-fs 常驻只保存 `Sfrw`
+  卷状态，只读镜像的整文件校验缓冲按最大文件临时 `sf_mmap`/`sf_munmap`，进程载入
+  从约 1.2 MiB 降到约 292 KiB。
+- `OP_FS_MOUNT` 探测 `SFRWFS1\0` 后挂载并以 `handle` 传递可写标志、回复 `mode=3`；
+  `OP_FS_STOP` 先 `fsync` 再解除发布。`mkfs /disk` 经 `OP_FS_FORMAT` 格式化空白盘
+  并写入 `/etc/readme.txt` 种子。
+- namespace 以 `0x80000000|inode`（排除 `UINT32_MAX`）路由 SFRWFS1 节点，BFS 发布
+  `/disk` 树；Phase 1 目录只读、文件按可写标志发布（Phase 2 已放开，见下）。根前台
+  未声明写后端，挂载可写卷时由运行时安装自身读/写/截断后端。
+- storage broker 增加写/刷盘转发并校验 `fs_pid`、`write_grant`、对齐与半块边界；
+  SFRWFS1 盘跳过 `SFTXN1` 校验、写范围为整盘。`init` 在 SFRWFS1 时跳过 persist
+  attach 与依赖库的兼容测试。
+- 挂载扫描改为每个 inode 表块只读一次（每块 32 个 inode），在 QEMU/TCG 下把 1024
+  次块读降为 32 次。
+- 新增宿主 `test_fs_rw`（适配器、格式化/挂载/读写/截断、只读设备与写失败不变）与
+  `qemu_sfrwfs_test.py`（mkfs → 写 → 卸载 → 重启读回，断言镜像哈希变化）。宿主
+  全量回归与 ABI 快照通过，sf-fs 载入 299,008 B / 1,280 KiB 预算内，QEMU 用例
+  `SFRWFS PASS`。详见 [WRITABLE_FS](../architecture/WRITABLE_FS.md)。
+
+## SFRWFS1 目录操作接入（Phase 2）
+
+把格式核心已有的 `sf_rw_mkdir/rmdir/rename` 接到 namespace 树与 shell，使 `/disk`
+上的目录创建、删除、改名和目录内建文件全部落盘：
+
+- namespace 核心新增 `SfNsDirBackend` 钩子；`sf_ns_create_owned` 对可写卷节点先预留
+  槽位，再经 `sf_rw_mkdir/sf_rw_create` 取回 inode；`remove_node_as` 在句柄、类型与
+  非空检查后调用 `sf_rw_rmdir/sf_rw_unlink`；新增 `sf_ns_rename_as`，拒绝移入自身
+  子树，先 `sf_rw_rename` 再搬移节点与后代路径。只读挂载由后端返回
+  `SF_READ_ONLY`，不会产生仅内存的改名。
+- `sf_nsv_publish_rw` 的根与目录同样带 `0x80000000|inode` 且
+  `readonly=writable?0:1`；`sf_nsv_detach_rw` 先 `sf_ns_unmount(1)`，同一启动内可
+  重新 `mount /disk`。
+- 追加 namespace 协议 `OP_NS_RENAME=229`（owner/uid/gid + 两条绝对路径），
+  `fs_main.c` 的路由与 `storage.c` 的持久化闸门同步纳入，ABI 快照 683 项。
+- shell 新增 `mv <from> <to>`；`mkdir/rmdir` 在 `/disk` 直接生效。
+- 新增宿主 [test_namespace_rw.c](../../tests/host/test_namespace_rw.c)（40 项断言，
+  真实格式化卷 + 客户端/runtime 全链路）并扩展
+  [qemu_sfrwfs_test.py](../../tests/qemu/qemu_sfrwfs_test.py)：建目录 → 建文件 →
+  改名 → 非空删除与移入子树失败 → 跨四次启动读回/清理。`python3 tools/build.py`、
+  宿主全量、ABI 快照与 `SFRWFS PASS` 均通过。
+- `bench_sfrw.c` 增加目录基准：128 个目录 × 4 个文件，覆盖 mkdir、跨目录 readdir、
+  目录改名与 rmdir；`tools/limits.py` 摘要表新增四行，实测
+  mkdir 3637 ops/s、readdir 1.70 M entry/s、目录改名 4143 ops/s、rmdir 4208 ops/s。
+
+## SFRWFS1 v1.1 加固与能力补齐
+
+在不改变 SFRWFS1 磁盘布局与既有 API 语义的前提下，修复通读代码发现的缺陷并补齐
+最小可用元数据操作；仍未接入 `sf-fs`/`namespace`，未新增 IPC 操作码或 ABI 常量：
+
+- fsck 目录块指针越界（含指向 inode 表/位图等元数据区）只计入 `bad_entries` 并跳过，
+  绝不读写元数据块；直接块用新分配的数据块替换并写回，保持卷可挂载。
+- fsck 将 inode `size` 之外的 direct/间接指针清零且不计引用，避免不可达块被永久占用。
+- 提交目标集溢出（`journal_count+4>16`）改为失败关闭：置未挂载并返回
+  `SF_COMMIT_UNCERTAIN`，重挂载得到旧状态，不再以未提交内存状态继续。
+- 新增 `sf_rw_link`/`sf_rw_chmod`/`sf_rw_chown`；`unlink` 与 `rename` 替换目标时按
+  链接计数仅在最后一个链接释放数据块与 inode。
+- 宿主 [test_sfrw.c](../../tests/host/test_sfrw.c) 新增硬链接、chmod/chown、两类 fsck
+  负例，并在确定性边界之外加入固定种子 256×2 随机掉电采样。
+
+`test_sfrw`：15809 项检查（v1 为 9335），`-Wall -Wextra -Werror` 零告警，仍仅依赖
+`sf.h`/`package.h` 声明、不引入 `<string.h>`。`python3 tools/test.py --host-only`
+全量宿主回归通过（exit 0，QEMU 字段按 host-only 保持未运行）。仍未接入
+`sf-fs`/`namespace`、未新增 IPC/ABI，真实块设备与 QEMU 集成待续。详见
+[WRITABLE_FS](../architecture/WRITABLE_FS.md)。
+
+## 通用可写文件系统格式核心 v1（SFRWFS1）
+
+新增自包含的可写文件系统格式核心：[include/sfrw.h](../../include/sfrw.h)、
+[services/sfrw.c](../../services/sfrw.c)、[tests/host/test_sfrw.c](../../tests/host/test_sfrw.c)，
+并在 [tools/test.py](../../tools/test.py) 的 `test_txn_compat` 后注册
+`host_test('test_sfrw', ...)`。块 4096 B，容量 128..65536 块；主/备超级块、1024
+inode、2 块位图、64 块日志（头 + 16 payload）、数据区自块 100 起。写路径为 COW：
+新块先写并刷盘，旧块只在元数据日志原子提交的位图中释放；提交顺序
+payload→flush→已提交头→flush→应用→flush→清头→flush，任一步失败置未挂载并返回
+`SF_COMMIT_UNCERTAIN`。挂载严格校验超级块/备份回退、日志重放、位图与空闲计数；
+`sf_rw_fsck` 宽松加载、BFS 标记可达 inode、清理不可达 inode、重建位图/计数、修正
+链接、删除坏目录项并分批提交。权限按 owner/other 位（v1 不用组位）、目录 `x`、
+父目录 `w|x`、uid 0 绕过；配额支持默认限值与 8 个覆盖项、跟踪 16 个 uid。
+
+宿主测试在 512 块内存设备上覆盖格式化负例、文件/目录/权限/配额/rename/fsck，
+并以 create+write 与 rename 为样本对每个写/刷盘边界 × 3 种故障模式注入，重挂载
+（必要时 fsck）后断言旧/新状态二选一、内容不混合。结果：`SFRW PASS: 9335
+checks`，`-Wall -Wextra -Werror` 零告警，未引入 `<string.h>`。本轮仅格式核心库，
+**未接入** `sf-fs`/`namespace` 服务，未新增 IPC 操作码或 ABI 常量；真实块设备与
+QEMU 集成待续。详见 [WRITABLE_FS](../architecture/WRITABLE_FS.md)。
 
 ## 候选查询归还后的 Root 回读
 
@@ -331,6 +456,14 @@ E1：`tests/host/test_linux_errno.c` 26 项断言通过。E2：`tests/qemu/qemu_
 `services/linux_compat.c` 把 `clone` 映射为 `SYS_THREAD_CREATE`（子栈顶−256 布置启动块，`_sf_thread_trampoline` 恢复寄存器后以 `rax=0` 返回 syscall 之后），`futex` 相对超时换算为绝对纳秒，`arch_prctl(ARCH_SET_FS)` 转发 `SYS_SET_FSBASE`。`tests/fixtures/linux_thread.c` 提供 pthread 风格垫片并覆盖 TLS 逐线程独立、4×1000 futex 互斥计数、32 线程上限 `EAGAIN`、值不匹配 `EAGAIN`、无等待者 `WAKE=0` 与 20 ms 超时负例。
 
 验证：构建通过；`python3 tools/test.py --skip-build --host-only` 全绿（`THREADS PASS: 372 checks`、`Compat tests passed`），ABI 快照662→673，新增11项且SfThreadRequest大小值24→40（内核同时接受旧/新请求布局）；`tests/qemu/qemu_linux_compat_test.py` 真实启动确认 `LINUX THREAD TLS/MUTEX/LIMIT/FUTEX OK` → `LINUX THREAD TESTS PASSED`，原有 7 个工具、syscall 探针与原生回归不受影响。实施中发现并修复两处旧夹具滞后：S2 `stub/probe` 与 S3 探针需按新 ABI 传翻译器栈顶（`r10`），且 `arch_prctl(SET_FS)` 断言由 `ENOSYS` 改为成功。完整 `python3 tools/test.py` 未跑完即按请求先行推送，完整门禁结果待补。
+
+## Linux 兼容 S5：动态链接与 musl 认证库（E1+E2 通过）
+
+`services/linux_image.c` 扩展为多对象装载：按顺序连续布局，保留各对象内部相对布局，按权限合并相邻页、对象间不跨权限合并，装载期完成全部重定位而不运行 `ld.so`。解析 `PT_INTERP/DT_NEEDED/DT_SONAME`、`GNU_HASH` 符号数推导；共享库 `e_entry=0` 不要求落在 RX 段，主对象入口仍强制 RX；`DT_NEEDED` 在 `DT_STRTAB/DT_STRSZ` 就绪后再校验。段预算 `SF_LINUX_SEGMENT_MAX` 由 8 提到 16（`SfLoadPlan.segments[16]`），对象上限保持 8。
+
+`tools/build_musl.py` 以 `zig cc -target x86_64-linux-musl -fPIC -Os` 真实构建 musl 1.2.5：patch `arch/x86_64/syscall_arch.h` 与 `src/*/x86_64/*.s`，把行首 `syscall` 改为 `int $0x80`；复刻 Makefile 源选择，`-Wl,--strip-all` 后 libc.so 约 857 KiB、嵌入 init 后仍满足 2 MiB 原生镜像预算。`tools/build.py` 把 `libc.so/libm.so/动态 hello` 与 SHA-256 摘要作为 blob 嵌入 `linux_blobs.h`；`services/init.c` 在静态 hello 之后用与 S3 工具相同的端点/命名空间授权启动 3 对象（hello+libc+libm，9 段 + 翻译器 2 段），补 `writev/readv` 以支撑 musl stdio 缓冲。`include/linux_abi.h` 新增 `LX_SYS_READV/WRITEV` 与 `LxIovec`。
+
+验证：构建通过；`LINUX ELF PASS: 5667 checks`（动态夹具含缺库 `SF_DEPENDENCY`、摘要不匹配拒绝、多对象装载）；ABI 快照仍 682 项，仅 `size.SfLoadPlan` 832→1088、`offset.SfLoadPlan.arguments` 304→560、`width.SfLoadPlan.segments` 256→512 三项变化，ABI 九组测试通过。`tests/qemu/qemu_linux_compat_test.py` 真实启动确认 `[PASS] dynamic load reports missing library`、`[PASS] dynamic load rejects digest mismatch`、`[PASS] dynamic musl hello loads`，动态 hello 经 libc `printf` 输出 `MUSL DYNAMIC OK 42` 且退出 0（`dynamic musl hello runs`），原有 7 个工具、syscall 探针、线程/TLS/futex 与原生回归不受影响。调试中定位到根因：动态路径经完整翻译器，`io_init` 需要有效 manager/service，故必须像 S3 工具一样创建回复端点、授权 `fs_ep`、命名空间交接并登记子进程；另一个缺失是翻译器未实现 `writev`，导致 musl stdio 退出刷缓冲丢输出，已补。段预算 8→16 使 `sizeof(SfLoadPlan)` 832→1088，`tests/integration/test_native.py` 的 `out` 固定 1024 字节缓冲因此被 `sf_image_link` 判为 `SF_INVALID`（非环境问题）；已改为按 ABI 快照 `size.SfLoadPlan` 动态分配，保留 16 段最上限布局，8 项全部通过，完整 `--host-only` 全绿。
 
 ## P1 未登记文件对端的附加能力清理（本地完整通过）
 
