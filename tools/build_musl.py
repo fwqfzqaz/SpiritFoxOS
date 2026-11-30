@@ -102,9 +102,9 @@ def _sources():
     base = sorted(SRC.glob('src/*/*.c')) + sorted(SRC.glob('src/malloc/mallocng/*.c'))
     arch = sorted(SRC.glob('src/*/x86_64/*.c')) + sorted(SRC.glob('src/*/x86_64/*.s'))
     arch += sorted(SRC.glob('arch/x86_64/*.c')) + sorted(SRC.glob('arch/x86_64/*.s'))
-    keys = {str(Path(str(p.relative_to(SRC)).replace('/x86_64/', '/')).with_suffix(''))
+    keys = {p.relative_to(SRC).with_suffix('').as_posix().replace('/x86_64/', '/')
             for p in arch}
-    srcs = [p for p in base if str(p.relative_to(SRC).with_suffix('')) not in keys]
+    srcs = [p for p in base if p.relative_to(SRC).with_suffix('').as_posix() not in keys]
     srcs += [p for p in arch if p.suffix == '.c']
     asms = [p for p in arch if p.suffix == '.s']
     return srcs, asms
@@ -163,9 +163,14 @@ def build(zig, force=False):
     objs += [_compile(zig, p) for p in asms]
 
     OUT.mkdir(parents=True, exist_ok=True)
+    # Windows cannot pass the full musl object list in one process command line.
+    # Keep repo-relative paths in the response file so workspace names stay out of it.
+    objects_file = WORK / 'libc-objects.rsp'
+    objects_file.write_text(''.join(f'"{obj.relative_to(ROOT).as_posix()}"\n' for obj in objs),
+                            encoding='utf-8')
     _run([zig, 'cc', '-target', 'x86_64-linux-musl', '-nostdlib', '-shared',
           '-Wl,--strip-all', '-Wl,--no-entry', '-Wl,-soname,libc.so',
-          '-o', OUT / 'libc.so', *objs])
+          '-o', OUT / 'libc.so', '@'+str(objects_file)], cwd=ROOT)
     libm_obj = _compile(zig, LIBM_SRC, 'libm_marker.c.o')
     _run([zig, 'cc', '-target', 'x86_64-linux-musl', '-nostdlib', '-shared',
           '-Wl,--strip-all', '-Wl,--no-entry', '-Wl,-soname,libm.so',
