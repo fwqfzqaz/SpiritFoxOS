@@ -2,6 +2,7 @@
 import hashlib
 import json
 from pathlib import Path
+import re
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -406,6 +407,23 @@ if result.get('echo_health_qemu') is not True or result.get('echo_health_qemu_bo
     raise SystemExit('Run authenticated echo health timeout and protocol failure regressions before packaging')
 if result.get('native_supervision_qemu') is not True or result.get('native_supervision_qemu_boots') != 2:
     raise SystemExit('Run native capacity, lease drain and bounded death/health recovery before packaging')
+native_capacity_report = result.get('native_capacity_qemu')
+native_limit_match = re.search(r'^#define SF_MAX_TASKS (\d+)', (ROOT/'include/sf.h').read_text(encoding='utf-8'), re.M)
+native_process_limit = int(native_limit_match.group(1)) if native_limit_match else 0
+if (not isinstance(native_capacity_report,dict) or native_process_limit < 2 or
+    type(native_capacity_report.get('declared_process_limit')) is not int or
+    native_capacity_report['declared_process_limit'] != native_process_limit or
+    native_capacity_report.get('evidence') != 'E2-live-probes-until-spawn-refusal' or
+    native_capacity_report.get('root_capabilities_restored') is not True or
+    native_capacity_report.get('native_restarted') is not True):
+    raise SystemExit('Record live process capacity and successful native recovery before packaging')
+native_capacity_cases = native_capacity_report.get('cases')
+if (not isinstance(native_capacity_cases,list) or len(native_capacity_cases) != 2 or
+    not all(isinstance(c,dict) and c.get('transport') in ('legacy','modern') and
+            type(c.get('additional_live_processes')) is int and
+            0 < c['additional_live_processes'] < native_process_limit for c in native_capacity_cases) or
+    {c['transport'] for c in native_capacity_cases} != {'legacy','modern'}):
+    raise SystemExit('Record live process capacity on both legacy and modern transport before packaging')
 if result.get('task_pid_host_checks') != 10022:
     raise SystemExit('Run actual task_new PID exhaustion and publication regressions before packaging')
 if result.get('invocation_preflight_qemu') is not True or result.get('invocation_preflight_qemu_boots') != 4:
