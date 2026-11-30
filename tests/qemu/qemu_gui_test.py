@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import queue
 import re
+from statistics import median
 import shutil
 import subprocess
 import sys
@@ -23,7 +24,7 @@ def command(qmp_endpoint):
     return qemu_test.command(vga='std', qmp=qmp_endpoint.argument())
 
 
-def main():
+def main(benchmark=False):
     if not qemu_test.QEMU or not qemu_test.FIRMWARE:
         raise RuntimeError('Linux needs qemu-system-x86_64 and OVMF (ovmf package) installed')
     os.chdir(ROOT)
@@ -46,7 +47,7 @@ def main():
 
     threading.Thread(target=read, daemon=True).start()
     output = bytearray()
-    log = ROOT / 'build/qemu-gui.log'
+    log = ROOT / ('build/qemu-gui-bench.log' if benchmark else 'build/qemu-gui.log')
 
     def pump(text, timeout):
         until = time.monotonic()+timeout
@@ -156,6 +157,31 @@ def main():
         wait_pointer(before+2)
         expect('WM: click '+label, 10)
 
+    def switch_workspace(workspace, x):
+        move_to(x, 16)
+        before_pointer = len(pointer_lines())
+        before_frames = len(wm_lines())
+        before_checksum = last_wm()[4]
+        start = time.perf_counter()
+        qmp.execute('input-send-event', {'events': [{'type': 'btn', 'data': {'button': 'left', 'down': True}}]})
+        if wait_pointer(before_pointer + 1)[2] != 1:
+            raise RuntimeError('workspace click did not press the left button')
+        wait_wm(before_frames + 1)
+        elapsed = time.perf_counter() - start
+        frame = last_wm()
+        if frame[0] != workspace or frame[4] == before_checksum:
+            raise RuntimeError('workspace switch did not redraw the framebuffer: %r' % (frame,))
+        qmp.execute('input-send-event', {'events': [{'type': 'btn', 'data': {'button': 'left', 'down': False}}]})
+        if wait_pointer(before_pointer + 2)[2] != 0:
+            raise RuntimeError('workspace click did not release the left button')
+        return elapsed
+
+    def leave_gui():
+        send(b'\x1d')
+        expect('GUI: stopped', 30)
+        send(b'help\n')
+        expect('help | login', 30)
+
     try:
         expect('BOOT TESTS PASSED', 60)
         expect('Type help.', 30)
@@ -169,6 +195,30 @@ def main():
             raise RuntimeError('unexpected initial layout %r' % (last_wm()[:3],))
 
         qmp = qmp_endpoint.accept()
+
+        if benchmark:
+            dimensions = re.search(rb'WM: fb=(\d+)x(\d+) bpp=(\d+)', output)
+            if not dimensions:
+                raise RuntimeError('WM framebuffer dimensions missing')
+            width, height, bpp = map(int, dimensions.groups())
+            switch_workspace(2, 76)
+            switch_workspace(1, 28)
+            frames = 32
+            start = time.perf_counter()
+            samples = [switch_workspace(2, 76) if i % 2 == 0 else switch_workspace(1, 28)
+                       for i in range(frames)]
+            elapsed = time.perf_counter() - start
+            samples.sort()
+            leave_gui()
+            return {
+                'qemu_wm_width': width,
+                'qemu_wm_height': height,
+                'qemu_wm_bpp': bpp,
+                'qemu_wm_verified_redraws': frames,
+                'qemu_wm_switches_per_s': round(frames / elapsed, 2),
+                'qemu_wm_click_to_redraw_p50_ms': round(median(samples) * 1000, 2),
+                'qemu_wm_click_to_redraw_p95_ms': round(samples[(95 * frames + 99) // 100 - 1] * 1000, 2),
+            }
 
         # 快速滑动：连续相对位移只应增量重画光标，不应产生整屏重绘/状态行。
         drain(.2)
@@ -232,11 +282,8 @@ def main():
 
         if len(set(item[4] for item in wm_lines())) < 2:
             raise RuntimeError('framebuffer checksum never changed')
-        send(b'\x1d')
-        expect('GUI: stopped', 30)
         # 退出后串口 shell 仍然可用。
-        send(b'help\n')
-        expect('help | login', 30)
+        leave_gui()
         print('GUI TEST PASSED: %d status lines, checksums=%d' % (
             len(wm_lines()), len(set(item[4] for item in wm_lines())),), flush=True)
     finally:
@@ -250,4 +297,11 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    import argparse
+    import json
+
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('--benchmark', action='store_true', help='measure verified workspace redraws')
+    metrics = main(benchmark=parser.parse_args().benchmark)
+    if metrics is not None:
+        print(json.dumps(metrics, sort_keys=True))

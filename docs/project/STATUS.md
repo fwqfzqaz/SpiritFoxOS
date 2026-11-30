@@ -49,6 +49,7 @@ SpiritFoxOS 已是可启动、可运行模块与签名应用的 x86_64 UEFI 微�
 | IPC 往返延迟（4096 B 正文） | 392.0 ns/round | E1（宿主 CPU） |
 | guest 内 IPC 往返（含系统调用、调度与跨 vCPU 唤醒） | 373.3 µs/round | E2（256 MiB / q35 / 2 核 TCG） |
 | guest UDP 回显（128 次、单请求、248 B） | 1.59 Mbit/s 接收有效载荷，平均往返 1.25 ms | E2（128 MiB / q35 / 2 核 TCG、slirp） |
+| 图形工作区切换（32 次整屏重绘） | 4.84 次/s，点击至重绘 p50 39.44 ms、p95 46.46 ms | E2（1280 × 800、256 MiB / q35 / 2 核 TCG） |
 | SFRWFS1 顺序写（4 KiB，128 块写回窗口） | 72.2 MiB/s（54 µs/块） | E1（内存设备） |
 | SFRWFS1 写后 fsync | 0.2 ms | E1（内存设备） |
 | SFRWFS1 顺序读 | 6198 MiB/s | E1（内存设备） |
@@ -67,8 +68,9 @@ SpiritFoxOS 已是可启动、可运行模块与签名应用的 x86_64 UEFI 微�
 128 块未提交写入（元数据操作与 `fsync` 仍立即提交）。
 
 `python3 tools/limits.py --network` 同时记录 UDP 回显，宿主仅在回环地址响应，
-guest 校验所有应答并按 10 ms tick 计时。结果包含一次一包往返的开销，TCP 流式吞吐
-和图形帧率仍待测量。
+guest 校验所有应答并按 10 ms tick 计时。结果包含一次一包往返的开销，TCP 流式吞吐仍待测量。
+`python3 tools/limits.py --graphics` 记录工作区切换速度，以及从 QMP 点击到收到校验和的
+时间。工作区号和 framebuffer 校验和都须对应这次重绘。显示器扫描刷新率需要独立实测。
 guest 内延迟在 shell 执行 `bench` 测得（`tools/limits.py` 自动执行），与 E1 数字不可直接比较。
 宿主 IPC 和内存卷基准使用高分辨率单调时钟，报告只接受有限数值。
 
@@ -76,7 +78,7 @@ guest 内延迟在 shell 执行 `bench` 测得（`tools/limits.py` 自动执行�
 
 按 [路线图](../project/ROADMAP.md) 的 U0–U2，当前最优先的缺口是：
 
-1. **上限度量**：`tools/limits.py` 统一记录声明上限、IPC、存储、QEMU 启动和可选的 UDP 回显；TCP 流式吞吐与图形帧率仍缺脚本。
+1. **上限度量**：`tools/limits.py` 统一记录声明上限、IPC、存储、QEMU 启动、UDP 回显和工作区重绘；TCP 流式吞吐与显示器刷新率待测。
 2. **容量预算化**：任务/线程/端点/能力槽仍是固定值；物理内存只覆盖内核页池与已测试范围。
 3. **可写数据主存储**：SFRWFS1 已接入 `/disk` 并完成目录创建/删除/改名与目录内建文件；配额全流程、100 GiB 级卷与 1000 次掉电验证尚未完成。
 4. **安装与恢复**：尚无真机安装器、分区/引导项管理与救援模式。

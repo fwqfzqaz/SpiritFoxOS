@@ -234,6 +234,7 @@ QEMU_DEVICES = [
     ('qemu_net_test.py', '--disk'),
     ('qemu_net_test.py', '--benchmark'),
     ('qemu_gui_test.py',),
+    ('qemu_gui_test.py', '--benchmark'),
     ('qemu_gui_screenshot_test.py',),
     ('qemu_iommu_test.py',),
 ]
