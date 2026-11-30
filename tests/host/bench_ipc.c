@@ -1,10 +1,10 @@
 /* 宿主 IPC 往返延迟基准：直接复用内核 ipc.c，在单进程内模拟两个任务
- * 通过端点收发，测量 SEND+RECV 一轮的 CPU 时间。属于 E1 证据（宿主 CPU
+ * 通过端点收发，测量 SEND+RECV 一轮的宿主耗时。属于 E1 证据（宿主 CPU
  * 上的机制开销），不代表 QEMU/真机上的端到端延迟。 */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
+#include "bench_clock.h"
 #include "../../kernel/ipc.c"
 Task tasks[SF_MAX_THREADS];int cpu_currents[SF_MAX_CPUS];uint64_t ticks;
 void task_wake(Task*t){t->state=T_READY;t->ready_since=ticks;}
@@ -14,7 +14,6 @@ int copy_out(Task*t,uint64_t to,const void*in,size_t n){(void)t;memcpy((void*)(u
 int user_range(Task*t,uint64_t a,uint64_t n,int write){(void)t;(void)a;(void)n;(void)write;return 1;}
 void panic(const char*s){fprintf(stderr,"Unexpected panic: %s\n",s);abort();}
 
-static double now(void){return (double)clock()/CLOCKS_PER_SEC;}
 static void fail(const char*what){fprintf(stderr,"BENCH IPC FAIL: %s\n",what);exit(1);}
 
 int main(int argc,char**argv){
@@ -37,13 +36,13 @@ int main(int argc,char**argv){
  /* 预热一次，确保句柄与端点状态已建立。 */
  current=0;if(ipc_syscall(SYS_SEND,(uint32_t)sender,(uintptr_t)&in,0))fail("warmup send");
  current=1;if(ipc_syscall(SYS_RECV,(uint32_t)receiver,(uintptr_t)&out,0)!=1)fail("warmup recv");
- double start=now();
+ double start=bench_now();
  for(unsigned i=0;i<iterations;i++){
   current=0;if(ipc_syscall(SYS_SEND,(uint32_t)sender,(uintptr_t)&in,0))fail("send");
   current=1;if(ipc_syscall(SYS_RECV,(uint32_t)receiver,(uintptr_t)&out,0)!=1)fail("recv");
  }
- double seconds=now()-start;
- if(seconds<=0)seconds=1e-9;
+ double seconds=bench_now()-start;
+ if(seconds<=0)fail("timer did not advance; increase iterations");
  printf("RESULT ipc_roundtrip_ns=%.1f\n",seconds*1e9/(double)iterations);
  printf("RESULT ipc_roundtrips_per_s=%.0f\n",(double)iterations/seconds);
  printf("RESULT ipc_message_bytes=%u\n",(unsigned)sizeof(SfMessage));

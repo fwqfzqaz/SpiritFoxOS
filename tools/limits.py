@@ -7,10 +7,12 @@
    BOOT TESTS PASSED、DEPENDENCY GENERATION TESTS PASSED、SELFTEST OK 与
    shell 提示符的墙钟时间；随后在 shell 执行 `bench` 记录 guest 内 IPC 往返。
 
-结果写入 build/limits-baseline.json；用 --host-only 跳过 QEMU。
+结果写入 build/limits-baseline.json；用 --host-only 跳过 QEMU，或用 --network
+增测 QEMU 单请求 UDP 回显（有效载荷速率和平均往返时间）。
 """
 import argparse
 import json
+import math
 import os
 import platform
 import re
@@ -26,10 +28,13 @@ import build
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--host-only', action='store_true', help='只跑宿主基准，不启动 QEMU')
+parser.add_argument('--network', action='store_true', help='另外跑 QEMU UDP 回显基准')
 parser.add_argument('--memory', type=int, default=256, help='QEMU 内存 MiB（默认 256）')
 parser.add_argument('--iterations', type=int, default=200000, help='IPC 往返次数（默认 200000）')
 parser.add_argument('--json', default='build/limits-baseline.json', help='结果 JSON 路径')
 args = parser.parse_args()
+if args.host_only and args.network:
+    parser.error('--network needs QEMU and cannot be used with --host-only')
 
 
 def measured(name, sources, link=(), run_args=()):
@@ -51,9 +56,12 @@ def measured(name, sources, link=(), run_args=()):
             if line.startswith(prefix):
                 key, _, raw = line[len(prefix):].partition('=')
                 try:
-                    values[key] = int(raw)
+                    value = int(raw)
                 except ValueError:
-                    values[key] = float(raw)
+                    value = float(raw)
+                if isinstance(value, float) and not math.isfinite(value):
+                    raise SystemExit(f'bench {name} reported nonfinite {key}: {raw}')
+                values[key] = value
     return values
 
 
@@ -136,6 +144,9 @@ metrics.update(measured('bench_sfrw', ['tests/host/bench_sfrw.c', 'services/sfrw
                         link=[str(build.rust_lib('host'))]))
 if not args.host_only:
     metrics.update(measure_qemu(args.memory))
+if args.network:
+    import qemu_net_test
+    metrics.update(qemu_net_test.main(benchmark=True))
 
 report = {
     'generated': time.strftime('%Y-%m-%dT%H:%M:%S%z'),
@@ -147,7 +158,7 @@ report = {
     'metrics': metrics,
 }
 path = ROOT / args.json
-path.write_text(json.dumps(report, indent=1, sort_keys=True) + '\n')
+path.write_text(json.dumps(report, indent=1, sort_keys=True, allow_nan=False) + '\n')
 
 rows = [
     ('任务槽', metrics.get('sf_max_tasks'), '个'),
@@ -162,6 +173,8 @@ rows = [
     ('网络连接', metrics.get('sf_net_conn_max'), '个'),
     ('IPC 往返延迟', metrics.get('ipc_roundtrip_ns'), 'ns'),
     ('guest 内 IPC 往返', metrics.get('qemu_ipc_roundtrip_ns'), 'ns'),
+    ('guest UDP 回显有效载荷', metrics.get('qemu_udp_echo_rx_kbps'), 'kbit/s'),
+    ('guest UDP 回显往返', metrics.get('qemu_udp_echo_mean_us'), 'us'),
     ('SFRWFS1 顺序写', metrics.get('sfrw_write_mib_per_s'), 'MiB/s'),
     ('SFRWFS1 顺序读', metrics.get('sfrw_read_mib_per_s'), 'MiB/s'),
     ('SFRWFS1 每块写入', metrics.get('sfrw_write_us_per_block'), 'us'),
