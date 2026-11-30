@@ -73,6 +73,7 @@ guest 校验所有应答并按 10 ms tick 计时。结果包含一次一包往�
 时间。工作区号和 framebuffer 校验和都须对应这次重绘。显示器扫描刷新率需要独立实测。
 guest 内延迟在 shell 执行 `bench` 测得（`tools/limits.py` 自动执行），与 E1 数字不可直接比较。
 宿主 IPC 和内存卷基准使用高分辨率单调时钟，报告只接受有限数值。
+启动和 IPC 测量分别设有超时，失败时保留 `build/qemu-baseline.log` 供排查。
 
 ## 3. 距离下一档上限的主要缺口
 

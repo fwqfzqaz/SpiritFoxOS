@@ -15,10 +15,12 @@ import json
 import math
 import os
 import platform
+import queue
 import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -66,7 +68,7 @@ def measured(name, sources, link=(), run_args=()):
     return values
 
 
-def measure_qemu(memory):
+def measure_qemu(memory, *, boot_timeout=240, ipc_timeout=60):
     """测量 QEMU 启动到关键标记的墙钟时间；不可用或镜像缺失时返回空。"""
     sys.path.insert(0, str(ROOT / 'tests' / 'qemu'))
     import qemu_test as qemu
@@ -91,17 +93,34 @@ def measure_qemu(memory):
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, bufsize=0)
     start = time.monotonic()
+    chunks = queue.Queue()
+
+    def read_serial():
+        try:
+            while data := process.stdout.read(4096):
+                chunks.put((time.monotonic(), data))
+        finally:
+            chunks.put((time.monotonic(), b''))
+
+    reader = threading.Thread(target=read_serial, daemon=True)
+    reader.start()
     output = bytearray()
     requested_selftest = False
     requested_bench = False
-    bench_at = None
+    deadline = start + boot_timeout
+    timeout_message = 'limits: QEMU 启动测量超时'
     try:
-        while process.poll() is None:
-            data = process.stdout.read(1)
+        while True:
+            try:
+                received, data = chunks.get(timeout=max(0, deadline - time.monotonic()))
+            except queue.Empty:
+                raise SystemExit(timeout_message) from None
             if not data:
-                break
+                raise SystemExit('limits: QEMU 在完成测量前退出')
             output.extend(data)
-            elapsed = (time.monotonic() - start) * 1000.0
+            if received > deadline:
+                raise SystemExit(timeout_message)
+            elapsed = (received - start) * 1000.0
             for key, marker in markers:
                 if key not in seen and marker in output:
                     seen.add(key)
@@ -114,22 +133,25 @@ def measure_qemu(memory):
                 process.stdin.flush()
             if 'qemu_boot_ms_selftest' in seen and not requested_bench:
                 requested_bench = True
-                bench_at = elapsed
+                deadline = time.monotonic() + ipc_timeout
+                timeout_message = 'limits: QEMU IPC 往返测量超时'
                 process.stdin.write(b'bench\n')
                 process.stdin.flush()
             if 'qemu_boot_ms_selftest' in seen and re.search(
                     rb'IPC ROUNDTRIP (?:ns_per_round=\d+ iterations=\d+ ticks=\d+|unavailable|failed)\r?\n',
                     bytes(output)):
                 break
-            if bench_at is not None and elapsed - bench_at > 60000.0:
-                break
-            if elapsed > 240000.0:
-                raise SystemExit('limits: QEMU 启动测量超时')
     finally:
-        if process.poll() is None:
-            process.kill()
+        try:
+            if process.poll() is None:
+                process.kill()
             process.wait(timeout=5)
-    (ROOT / 'build' / 'qemu-baseline.log').write_bytes(bytes(output))
+            reader.join(timeout=1)
+            while not chunks.empty():
+                _, data = chunks.get_nowait()
+                output.extend(data)
+        finally:
+            (ROOT / 'build' / 'qemu-baseline.log').write_bytes(bytes(output))
     results['qemu_memory_mib'] = memory
     bench = re.search(rb'IPC ROUNDTRIP ns_per_round=(\d+) iterations=(\d+) ticks=(\d+)', bytes(output))
     if bench:
