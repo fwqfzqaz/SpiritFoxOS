@@ -408,6 +408,7 @@ result['fpu_context_qemu_boots'] = 0 if args.host_only else 2
 result['fpu_simd_exception_observation'] = {} if args.host_only else json.loads((ROOT/'build/fpu-context-results.json').read_text())['simd_exception_observation']
 result['native_supervision_qemu'] = not args.host_only
 result['native_supervision_qemu_boots'] = 0 if args.host_only else 2
+result['native_capacity_qemu'] = {} if args.host_only else json.loads((ROOT/'build/native-capacity-results.json').read_text(encoding='utf-8'))
 result['echo_health_qemu'] = not args.host_only
 result['echo_health_qemu_boots'] = 0 if args.host_only else 2
 result['supervisor_host_checks'] = 97101

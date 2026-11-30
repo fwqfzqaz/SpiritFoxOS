@@ -75,6 +75,10 @@ guest 内延迟在 shell 执行 `bench` 测得（`tools/limits.py` 自动执行�
 宿主 IPC 和内存卷基准使用高分辨率单调时钟，报告只接受有限数值。
 启动和 IPC 测量分别设有超时，失败时保留 `build/qemu-baseline.log` 供排查。
 
+原生服务容量测试在运行带持久化卷的 legacy/modern QEMU 中各新增 27 个同时存活的探针，
+随后创建进程返回 `SF_NO_SPACE`。清理后 Root 原能力数量恢复，原生运行时重新启动。
+这是该测试配置下的可用余量，内核仍声明 32 个进程槽。原始结果写入 `build/native-capacity-results.json`。
+
 ## 3. 距离下一档上限的主要缺口
 
 按 [路线图](../project/ROADMAP.md) 的 U0–U2，当前最优先的缺口是：
