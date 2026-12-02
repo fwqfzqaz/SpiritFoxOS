@@ -6,6 +6,8 @@ static inline void sf_yield(void){sf_sys(SYS_YIELD,0,0,0);}
 static inline uint64_t sf_ticks(void){return sf_sys(SYS_TICKS,0,0,0);}
 static inline long sf_task_cap_usage(uint64_t pid){return sf_sys(SYS_TASK_CAP_LIMIT,pid,0,SF_LIMIT_USED);}
 static inline long sf_spawn_limited(const SfLoadPlan*plan,uint64_t pages){return sf_sys(SYS_SPAWN_LIMITED,(uint64_t)plan,pages,0);}
+static inline long sf_spawn_grant(uint64_t pid,const SfLoadPlan*plan,uint64_t pages){return sf_sys(SYS_SPAWN_GRANT,pid,(uint64_t)plan,pages);}
+static inline long sf_spawn_redeem(uint64_t ticket){return sf_sys(SYS_SPAWN_REDEEM,ticket,0,0);}
 static inline long sf_task_page_limit(uint64_t pid,uint64_t pages,uint64_t op){return sf_sys(SYS_TASK_PAGE_LIMIT,pid,pages,op);}
 static inline long sf_task_page_usage(uint64_t pid){return sf_task_page_limit(pid,0,SF_LIMIT_USED);}
 static inline long sf_ipc_stats(SfIpcStats*out){return sf_sys(SYS_IPC_STATS,(uint64_t)out,sizeof(*out),0);}

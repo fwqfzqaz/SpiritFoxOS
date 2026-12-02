@@ -28,7 +28,7 @@ int sf_console_identity(const SfConsolePolicy *p,uint32_t *uid,uint32_t *gid,uin
 }
 static int administrative(const char *line){
 #if SF_BOOT_SELFTEST
- if(!strcmp(line,"thread-capacity-test"))return 1;
+ if(!strcmp(line,"thread-capacity-test")||!strcmp(line,"spawn-grant-test"))return 1;
 #endif
  if(!strncmp(line,"netechobench ",sizeof("netechobench ")-1))return 1;
  if(!strcmp(line,"persist-candidate-driver-info"))return 1;

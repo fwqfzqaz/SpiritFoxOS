@@ -45,6 +45,7 @@ host_test('test_cap_limit','tests/host/test_cap_limit.c','kernel/pid.c','kernel/
 host_test('test_memory_quota','tests/host/test_memory_quota.c','kernel/memory.c',no_unused=True)
 host_test('test_capacity','tests/host/test_capacity.c','kernel/memory.c',no_unused=True)
 host_test('test_page_limit','tests/host/test_page_limit.c','kernel/pid.c','kernel/compat.c','services/arguments.c',no_unused=True)
+host_test('test_spawn_grant','tests/host/test_spawn_grant.c','kernel/pid.c','kernel/compat.c','services/arguments.c',no_unused=True)
 host_test('test_ipc_budget','tests/host/test_ipc_budget.c')
 host_test('test_ipc_cancel','tests/host/test_ipc_cancel.c')
 host_test('test_ipc_revocation','tests/host/test_ipc_revocation.c','kernel/ipc.c')
