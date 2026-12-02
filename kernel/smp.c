@@ -26,7 +26,6 @@
 Cpu cpus[SF_MAX_CPUS];
 static uint8_t ap_stacks[SF_MAX_CPUS][16384] __attribute__((aligned(16)));
 void ap_entry_c(void) __attribute__((noreturn));
-typedef struct {uint64_t physical,virtual_address,pages,attribute;uint32_t type,reserved;} BootMemory;
 /* AP 引导映像：SIPI 总是从 0x8000 页首开始执行，因此 +0x00 先跳到代码，
  * 数据区固定放在 +0x10 PML4、+0x14 入口、+0x1C 栈顶、+0x24 BSP GDTR。
  * 0x8000 起 16 位实模式 → 32 位保护模式 → 64 位长模式；本地 GDT 只用于进入

@@ -45,7 +45,7 @@ class AbiSnapshot(unittest.TestCase):
     def test_capture_and_independent_wire_sizes(self):
         self.assertEqual(self.current,self.reference)
         values=self.current['values']
-        self.assertEqual(len(values),683)
+        self.assertEqual(len(values),731)
         self.assertEqual(values['constant.OP_NS_RENAME'],229)
         self.assertEqual(values['constant.OP_PERSIST_CANDIDATE_DRIVER_INFO'],116)
         self.assertEqual(values['constant.OP_PERSIST_CANDIDATE_CAPS'],115)
@@ -91,7 +91,7 @@ class AbiSnapshot(unittest.TestCase):
         self.assertEqual(values['constant.SYS_IRQ_ACQUIRE'],29)
         self.assertEqual(values['constant.SYS_IRQ_RELEASE'],30)
         self.assertEqual(values['constant.SYS_IRQ_WAIT'],31)
-        self.assertEqual(values['constant.SF_MAX_THREADS'],64)
+        self.assertEqual(values['constant.SF_MAX_THREADS'],1024)
         self.assertEqual(values['constant.SF_MAX_CPUS'],8)
         self.assertEqual(values['constant.SF_THREAD_LIMIT_MAX'],32)
         self.assertEqual(values['constant.SF_THREAD_STACK_BASE'],0x40300000)

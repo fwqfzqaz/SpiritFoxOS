@@ -28,9 +28,22 @@
 #define SF_SHM_SLOT_BYTES 0x800000ull
 /* Relocatable images occupy a separate, 2 MiB aligned arena below DMA. */
 static inline int sf_image_base_valid(uint64_t base){return !base||base==SF_BASE||(base>=SF_PIE_MIN&&base<=SF_DMA-SF_IMAGE_MAX&&!(base&(SF_IMAGE_MAX-1)));}
-#define SF_MAX_TASKS 32
-#define SF_MAX_THREADS 64
+/* 容量上限：进程/线程槽在启动期预算内可增长，硬上限由下面的常量给出。
+ * 任务表与页框表都由低端身份映射覆盖（< 1 GiB），不依赖固定 BSS 页池。
+ * 宿主单元测试可用 -D 覆盖为小规模，避免整表 memcpy 拖慢测试；内核构建用默认值。 */
+#ifndef SF_MAX_TASKS
+#define SF_MAX_TASKS 256
+#endif
+#ifndef SF_MAX_THREADS
+#define SF_MAX_THREADS 1024
+#endif
 #define SF_MAX_CPUS 8
+/* 内核仅身份映射低 1 GiB；页框分配器只使用该窗口内的固件可用内存。 */
+#define SF_KERNEL_WINDOW 0x40000000ull
+#define SF_FRAME_BYTES 4096u
+#define SF_FRAME_LIMIT (SF_KERNEL_WINDOW/SF_FRAME_BYTES)
+#define SF_LOW_MEMORY 0x100000ull
+#define SF_ENDPOINT_SLOTS 64
 #define SF_THREAD_LIMIT_MAX 32
 #define SF_THREAD_STACK_BASE 0x40300000ull
 #define SF_THREAD_STACK_BYTES 65536u
@@ -87,6 +100,9 @@ enum { SYS_EXIT, SYS_YIELD, SYS_LOG, SYS_TICKS, SYS_EP_CREATE,
 /* Revoke only this handle's delegation branch, even for an endpoint owner.
  * The original SYS_CAP_REVOKE keeps its owner-wide endpoint semantics. */
 #define SYS_CAP_REVOKE_BRANCH 45
+/* 只读容量查询：返回启动期预算、槽位规模与动态页框池用量。 */
+#define SYS_CAPACITY_INFO 46
+#define SF_CAPACITY_VERSION 1u
 #define SF_FUTEX_WAIT 0u
 #define SF_FUTEX_WAKE 1u
 #define SF_FUTEX_PRIVATE 128u
@@ -103,6 +119,7 @@ enum { OP_ECHO=1, OP_ECHO_DIAGNOSTIC=2, OP_OPEN=10, OP_READ, OP_WRITE, OP_CLOSE,
  OP_BLOCK_FLUSH, OP_BLOCK_WRITE_RANGE, OP_BLOCK_DMA_PROBE,
  OP_NET_INFO=60, OP_NET_PING, OP_NET_UDP, OP_NET_TCP,
  OP_NET_DHCP=64, OP_NET_OPEN, OP_NET_SEND, OP_NET_RECV, OP_NET_CLOSE, OP_NET_LIST,
+ OP_NET_BENCH=70, OP_NET_RXBENCH,
  OP_MODULE_STATUS=70, OP_MODULE_LIST, OP_MODULE_START, OP_MODULE_PREPARE,
  OP_MODULE_CANCEL, OP_MODULE_STOP, OP_MODULE_UNLOAD, OP_MODULE_ACQUIRE,
  OP_MODULE_RELEASE,
@@ -131,7 +148,8 @@ enum { OP_ECHO=1, OP_ECHO_DIAGNOSTIC=2, OP_OPEN=10, OP_READ, OP_WRITE, OP_CLOSE,
 /* 合成器输入与生命周期：sf-init 把串口按键转发给 sf-wm。
  * OP_WM_REGISTER 供 GUI 应用登记目录，data 为 id\0title\0。
  * OP_WM_POINTER 的 handle 携带 SYS_POINTER_READ 的打包指针状态。 */
-enum { OP_WM_INPUT=110, OP_WM_STOP, OP_WM_STATUS, OP_WM_REGISTER, OP_WM_POINTER };
+enum { OP_WM_INPUT=110, OP_WM_STOP, OP_WM_STATUS, OP_WM_REGISTER, OP_WM_POINTER,
+ OP_WM_BENCH=115 };
 enum { SF_FILE_READ_ONLY=1, SF_FILE_MOUNTED=2, SF_FILE_SEEKABLE=4 };
 typedef struct {uint32_t bytes,type,mode,flags;uint64_t size,offset;} SfFileStat;
 _Static_assert(sizeof(SfFileStat)==32,"file stat ABI");
@@ -149,6 +167,18 @@ typedef struct {
 _Static_assert(sizeof(SfIpcHeader)==40,"IPC ABI");
 typedef struct {uint32_t size,version;uint64_t send_bytes,receive_bytes;} SfIpcStats;
 _Static_assert(sizeof(SfIpcStats)==24,"IPC counters ABI");
+/* 容量查询结果：槽位规模是编译期硬上限，task_budget 是启动期按内存折算的
+ * 实际进程预算；页框池数字来自启动期内存图发现。 */
+typedef struct {
+ uint32_t size,version;
+ uint32_t task_slots,task_budget;
+ uint32_t thread_slots,endpoint_slots;
+ uint32_t caps_per_task,page_frames_total;
+ uint32_t page_frames_free,page_frames_used;
+ uint32_t message_bytes,reserved;
+ uint64_t usable_bytes;
+} SfCapacityInfo;
+_Static_assert(sizeof(SfCapacityInfo)==56,"capacity info ABI");
 typedef struct { SfIpcHeader h; int64_t status; uint64_t handle,offset;
  uint32_t length,mode; uint8_t data[SF_MSG_BYTES]; } SfMessage;
 /* 线程标志：TLS 表示 tls 字段生效，COMPAT 表示继承进程的 Linux 兼容入口。 */

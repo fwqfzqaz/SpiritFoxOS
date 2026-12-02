@@ -38,6 +38,33 @@ typedef struct {
  uint32_t ip; uint16_t port; uint16_t bytes; uint8_t data[SF_NET_PAYLOAD_MAX];
 } SfNetPacket;
 _Static_assert(sizeof(SfNetPacket)==256,"net packet ABI");
+/* 吞吐基准：一次请求无应答地发送 count 个固定长度 UDP 数据报。
+ * 只度量 ring-3 驱动到 virtio 队列的发送路径，不等待对端回复；
+ * 对端（宿主或另一 guest）自行统计到达字节数。count 上限由驱动强制。 */
+typedef struct {
+ uint32_t ip; uint16_t port; uint16_t bytes; uint32_t count;
+} SfNetBenchRequest;
+_Static_assert(sizeof(SfNetBenchRequest)==12,"net bench request ABI");
+typedef struct {
+ uint32_t datagrams;      /* 成功交给收发队列的数据报数 */
+ uint32_t payload_bytes;  /* datagrams × bytes */
+ uint64_t ticks;          /* 发送窗口的 10 ms 滴答数 */
+ uint32_t tx_frames;      /* 完成后设备累计发送帧数 */
+ uint32_t reserved;
+} SfNetBenchResult;
+_Static_assert(sizeof(SfNetBenchResult)==24,"net bench result ABI");
+#define SF_NET_BENCH_MAX 8192u
+/* 接收吞吐基准：在给定 tick 预算内接收来自 host_port 的 UDP 数据报，
+ * 计入 local_port。hostfwd 由测试脚本建立，驱动不主动发包。 */
+typedef struct {
+ uint16_t local_port; uint16_t host_port; uint32_t count; uint32_t ticks;
+} SfNetRxBenchRequest;
+_Static_assert(sizeof(SfNetRxBenchRequest)==12,"net rx bench request ABI");
+typedef struct {
+ uint32_t datagrams; uint32_t payload_bytes; uint64_t ticks;
+ uint32_t rx_frames; uint32_t reserved;
+} SfNetRxBenchResult;
+_Static_assert(sizeof(SfNetRxBenchResult)==24,"net rx bench result ABI");
 /* 纯帧构造/解析辅助（Rust 实现：rust/sfcore/src/net.rs，符号同名）。
  * ring-3 驱动与宿主边界测试共用；全部多字节整数按网络序（大端）。 */
 /* Internet 校验和：以 sum 为初值累加大端 16 位字后折叠取反。 */
