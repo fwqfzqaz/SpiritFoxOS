@@ -1725,6 +1725,53 @@ static void threads_test(void){
  sf_assert(sf_thread_limit(pid,0,SF_LIMIT_USED)==SF_NOT_FOUND,"retired thread budget is not configurable");
  sf_log("THREAD TEST PASSED\n");
 }
+#if SF_BOOT_SELFTEST
+static void thread_capacity_test(void){
+ enum { MAX_PROBES=(SF_MAX_THREADS+SF_THREAD_LIMIT_MAX-1)/SF_THREAD_LIMIT_MAX };
+ const char*const words[]={"capacity-probe"};SfArguments args;
+ uint32_t pids[MAX_PROBES];unsigned probes=0,workers=0,live=0;
+ int thread_refused=0;
+ long root_caps=sf_task_cap_usage(1),report=0,status=sf_arguments_pack(&args,words,1);
+ if(root_caps<0){status=root_caps;goto done;}
+ if(status)goto done;
+ report=sf_ep_create();if(report<0){status=report;goto done;}
+ for(;probes<MAX_PROBES;){
+  int pid=spawn_package_policy("threadprobe.sfk",(uint32_t)report,RIGHT_SEND,0,0,0,&args,0,2);
+  if(pid<0){status=pid;goto done;}
+  pids[probes++]=(uint32_t)pid;
+  SfMessage reply;long from=sf_recv((uint32_t)report,&reply,sf_deadline(20000));
+  if(from<0){status=from;goto done;}
+  if(reply.h.cap_count==1)sf_cap_close(reply.handle);
+  if(from!=pid||reply.h.opcode!=OP_HELLO||reply.h.request_id!=1||reply.h.cap_count||reply.length||
+     reply.mode>=SF_THREAD_LIMIT_MAX||(reply.status!=SF_NO_SPACE&&reply.status!=0)||
+     (reply.status==0)!=(reply.mode==SF_THREAD_LIMIT_MAX-1)){status=SF_BAD_FORMAT;goto done;}
+  workers+=reply.mode;
+  if(reply.status==SF_NO_SPACE){thread_refused=1;break;}
+ }
+ if(!thread_refused){status=SF_BAD_FORMAT;goto done;}
+ for(unsigned i=0;i<probes;i++){
+  long count=sf_thread_limit(pids[i],0,SF_LIMIT_USED);
+  if(count<1||count>SF_THREAD_LIMIT_MAX){status=SF_BAD_FORMAT;goto done;}
+  live+=(unsigned)count;
+ }
+ if(live!=workers+probes){status=SF_BAD_FORMAT;goto done;}
+ /* A fresh lightweight process also needs a slot from the same table. */
+ capacity_idle_image();
+ SfLoadPlan plan={0};plan.size=sizeof(plan);plan.count=1;plan.image_base=SF_BASE;
+ plan.segments[0]=(SfLoadSegment){0,4096,(uint64_t)tiny_image,5,0};
+ long extra=sf_spawn_limited(&plan,64);
+ if(extra>0)sf_sys(SYS_KILL,(uint32_t)extra,0,0);
+ if(extra!=SF_NO_SPACE)status=SF_BAD_FORMAT;
+done:
+ for(unsigned i=0;i<probes;i++){
+  if(sf_sys(SYS_KILL,pids[i],0,0)||sf_sys(SYS_TASK_STATUS,pids[i],0,0)!=0)status=SF_BAD_FORMAT;
+ }
+ if((report>0&&sf_cap_revoke((uint32_t)report))||sf_task_cap_usage(1)!=root_caps)status=SF_BAD_FORMAT;
+ if(status){sf_log("THREAD CAPACITY TEST FAILED code=");sf_number(-status);sf_log("\n");return;}
+ sf_log("THREAD CAPACITY TEST PASSED processes=");sf_number(probes);
+ sf_log(" workers=");sf_number(workers);sf_log(" live_slots=");sf_number(live);sf_log(" stop=no_space\n");
+}
+#endif
 static void threads_line(char*line){
  char*words[2];int count=sf_arguments_split(line,words,2);uint32_t pid=0,limit=0;long r=SF_INVALID;
  if((count==1||count==2)&&decimal_u32(words[0],&pid)&&(count==1||decimal_u32(words[1],&limit)))
@@ -1930,6 +1977,9 @@ static void command(char*line){
  else if(!strcmp(line,"ipc-stats"))ipc_stats_line();
  else if(!strcmp(line,"ipc-stats-test"))ipc_stats_test();
  else if(!strcmp(line,"threads-test"))threads_test();
+#if SF_BOOT_SELFTEST
+ else if(!strcmp(line,"thread-capacity-test"))thread_capacity_test();
+#endif
  else if(!strcmp(line,"threads")||!memcmp(line,"threads ",8))threads_line(line+7);
  else if(!strcmp(line,"cpu-budget")||!memcmp(line,"cpu-budget ",11))cpu_budget_line(line+10);
  else if(!strcmp(line,"page-quota-test"))page_quota_test();

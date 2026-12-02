@@ -4,11 +4,14 @@
 `capacity-stress` 用 4 KiB 循环映像填满进程槽，必须返回 SF_NO_SPACE 而非崩溃，
 回收后页框池回到接近基线的占用。
 """
-from qemu_persist_test import VM,ROOT
+import json
 import re
+from qemu_persist_test import VM,ROOT
 
 CAPACITY=re.compile(rb'capacity: tasks=(\d+)/(\d+) threads=(\d+) endpoints=(\d+) caps=(\d+) '
                     rb'pages=(\d+)/(\d+) free=(\d+) usable=(\d+)MiB')
+THREAD_CAPACITY = re.compile(rb'^THREAD CAPACITY TEST PASSED processes=(\d+) workers=(\d+) '
+                             rb'live_slots=(\d+) stop=no_space\r?$', re.M)
 
 def capacity(vm):
     start=vm.send('capacity')
@@ -19,6 +22,8 @@ def capacity(vm):
     return tuple(int(x) for x in match.groups())
 
 def run():
+    report = ROOT/'build/thread-capacity-results.json'
+    report.unlink(missing_ok=True)
     source=(ROOT/'build/persistent.img').read_bytes()
     disk=ROOT/'build'/'capacity.img';disk.write_bytes(source)
     vm=VM(disk,'capacity',memory=256)
@@ -49,7 +54,29 @@ def run():
         print('CAPACITY QEMU PASS: 256 MiB boot; tasks=%d/256 threads=1024 endpoints=64 '
               'pages=%d/%d (%.0f MiB) stress procs=%d explicit SF_NO_SPACE, reclaim used=%d'
               %(budget,total,total,total*4096/1048576,procs,used_after),flush=True)
+        rounds = []
+        for _ in range(2):
+            start = vm.send('thread-capacity-test')
+            vm.expect('stop=no_space',start,timeout=180)
+            vm.expect('fox> ',start)
+            matches = THREAD_CAPACITY.findall(vm.output[start:])
+            assert len(matches)==1, vm.output[start:]
+            processes, workers, live_slots = map(int,matches[0])
+            assert 1 < processes < budget and live_slots==processes+workers
+            assert threads-32 < live_slots < threads, (threads,live_slots)
+            _, _, _, _, _, used_now, total_now, free_now, _ = capacity(vm)
+            assert total_now==total and used_now+free_now==total
+            assert used_now<=used_after+8, ('thread workload leaked pages',used_after,used_now)
+            rounds.append({'processes':processes,'worker_threads':workers,
+                           'live_probe_slots':live_slots,'used_pages_after':used_now})
+        assert rounds[0]['live_probe_slots']==rounds[1]['live_probe_slots'], rounds
+        vm.command('echo','echo: ping')
     finally:
         vm.close()
+    result = {'thread_slots':threads,'total_pages':total,'used_pages_before':used_after,
+              'stop':'SF_NO_SPACE','rounds':rounds}
+    report.write_text(json.dumps(result,indent=2)+'\n',encoding='utf-8')
+    print('THREAD CAPACITY QEMU PASS: %d worker threads across %d live processes, '
+          'two fill/reclaim cycles' % (workers,processes),flush=True)
 
 if __name__=='__main__':run()

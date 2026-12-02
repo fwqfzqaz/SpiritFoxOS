@@ -481,6 +481,22 @@ if result.get('abi_reference_sha256') != hashlib.sha256(abi_reference_bytes).hex
     raise SystemExit('ABI reference or capture changed since validation')
 if json.loads(abi_capture_bytes) != abi_snapshot:
     raise SystemExit('Compiled ABI capture differs from the committed reference')
+thread_capacity = result.get('thread_capacity_qemu', {})
+thread_slots = abi_snapshot['values']['constant.SF_MAX_THREADS']
+thread_rounds = thread_capacity.get('rounds') if isinstance(thread_capacity, dict) else None
+if (not isinstance(thread_rounds, list) or len(thread_rounds) != 2 or
+    thread_capacity.get('thread_slots') != thread_slots or thread_capacity.get('stop') != 'SF_NO_SPACE' or
+    type(thread_capacity.get('used_pages_before')) is not int or
+    not all(isinstance(round_, dict) and
+            all(type(round_.get(key)) is int
+                for key in ('processes', 'worker_threads', 'live_probe_slots', 'used_pages_after')) and
+            1 < round_['processes'] < native_process_limit and
+            round_['live_probe_slots'] == round_['processes'] + round_['worker_threads'] and
+            thread_slots - 32 < round_['live_probe_slots'] < thread_slots and
+            0 < round_['used_pages_after'] <= thread_capacity['used_pages_before'] + 8
+            for round_ in thread_rounds) or
+    thread_rounds[0]['live_probe_slots'] != thread_rounds[1]['live_probe_slots']):
+    raise SystemExit('Run both global thread-slot saturation and reclamation rounds before packaging')
 for name in ['esp/EFI/BOOT/BOOTX64.EFI','storage.img','persistent.img','development.pub','application.pub','backup.pub','trust-policy.json']:
     actual = hashlib.sha256((BUILD/name).read_bytes()).hexdigest()
     if result.get('artifacts_sha256',{}).get(name) != actual:
