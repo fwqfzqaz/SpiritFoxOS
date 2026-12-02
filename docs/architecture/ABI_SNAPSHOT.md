@@ -152,3 +152,13 @@ E1与实际ABI核对通过，后续E2/完整宿主/新head托管与原始产物�
 
 
 2026-11-23 候选驱动查询只追加 `constant.OP_PERSIST_CANDIDATE_DRIVER_INFO=116`，目录共 682 项。既有 681 项逐值保持。请求与回复的详细契约见 [持久化](PERSISTENCE.md)。
+
+2026-11-29 容量预算化：追加只读系统调用 `constant.SYS_CAPACITY_INFO=46`、
+`constant.SF_CAPACITY_VERSION=1`、`constant.SF_ENDPOINT_SLOTS=64` 与页框窗口常量
+`SF_FRAME_BYTES/SF_FRAME_LIMIT/SF_KERNEL_WINDOW/SF_LOW_MEMORY`，以及
+`struct.SfCapacityInfo` 的 align/size 与 13 个成员的 kind/offset/width
+（固定 56 字节，`usable_bytes` 为 8 字节，其余 4 字节）。同时把
+`constant.SF_MAX_TASKS` 32→256、`constant.SF_MAX_THREADS` 64→1024 写入快照；
+既有 `SF_MAX_CPUS/SF_CAP_LIMIT_MAX/SF_MSG_BYTES` 等值不变，旧 682 项无删改。
+目录共 731 项。该调用只读，不新增 wire 结构之外的写路径；语义见
+[实现](IMPLEMENTATION.md) 与 [调度](SCHEDULING.md)。

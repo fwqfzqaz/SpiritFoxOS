@@ -1,6 +1,37 @@
 # SpiritFoxOS 实施进度
 
-更新日期：2026-11-28（Asia/Shanghai）。
+更新日期：2026-11-29（Asia/Shanghai）。
+
+## 容量预算化（U1）
+
+把固定小上限改为按启动期资源发现的预算，并保留失败关闭与回收：
+
+- 槽位与预算：[include/sf.h](../../include/sf.h) 将 `SF_MAX_TASKS` 提到 256、
+  `SF_MAX_THREADS` 提到 1024，新增 `SF_ENDPOINT_SLOTS=64` 与
+  `SF_CAPACITY_VERSION`；新增只读系统调用 `SYS_CAPACITY_INFO=46` 与
+  `SfCapacityInfo`（slots/budget/页框 total/free/used/usable_bytes），
+  ABI 快照同步到 731 项。
+- 动态页框池：[kernel/memory.c](../../kernel/memory.c) 移除静态
+  `pool[4096][4096]`，改为启动期按 EFI 内存图发现页框：接受
+  Conventional(7) 与 BootServicesCode/Data(3/4)，裁剪到 `[1 MiB,1 GiB)` 并
+  避开 `[0,kernel_end)`，用位图 + owner 表管理；进程预算按 `frames/128`
+  夹在 8..256。`memory_init` 在 `validate_boot_info` 之后运行并打印 `[CAP]`。
+- 内核接线：[kernel/core.c](../../kernel/core.c) 的进程上限改用
+  `capacity_task_budget()`；`schedule()` 的 1024 槽就绪表与 `kill_process`
+  的回收列表改为静态数组，避免压在内核栈上；新增 `SYS_CAPACITY_INFO` 分支。
+- 服务面：[services/init.c](../../services/init.c) 新增 `capacity` 查询与
+  `capacity-stress [count]` 压测；压测子进程改为在 futex 上无限期阻塞（而非
+  `jmp $` 自旋），否则 init 只能分到 1/N CPU，铺满槽退化为 O(N²)。
+  同文件 `native_capacity_test` 也改用该阻塞映像。
+- 验证：新增 [tests/host/test_capacity.c](../../tests/host/test_capacity.c)
+  （合成内存图、裁剪、保留区、可回收类型、预算与页配额）与
+  [tests/qemu/qemu_capacity_test.py](../../tests/qemu/qemu_capacity_test.py)。
+  QEMU 256 MiB 实测页框 49442（193 MiB）、`capacity` 快照 tasks=256/256、
+  threads=1024、endpoints=64；压测在 250 进程后返回 `SF_NO_SPACE`，回收后
+  占用回到基线 547 页（E2）。`tools/limits.py` 增加 `[CAP]` 与 `capacity`
+  解析及对应基线行。
+- 已知边界：内核仅身份映射 0–1 GiB、用户窗口 1–2 GiB，因此≥4 GiB RAM 覆盖
+  与 x2APIC/CPU 亲和评估仍属 U1 剩余项。
 
 ## 上限度量基线（U0）
 
@@ -34,6 +65,47 @@
 - 回归：`python3 tools/test.py --host-only` 全通过；`tests/qemu/qemu_test.py`
   与 `tests/qemu/qemu_sfrwfs_test.py` 通过（后者覆盖 SFRWFS1 写入后重启持久化）。
   完整 QEMU 场景矩阵未跑完（人工中止以节省时间），托管门禁需补跑。
+
+## 网络吞吐与图形帧率基准（U0）
+
+补齐 U0 退出条件中最后两项可重复测量。两者都只新增操作码与 shell 命令，
+不改内核 ABI 声明，也不把协议或合成逻辑放回 Core 0：
+
+- 网络（E2）：新增 `OP_NET_BENCH=70`，`SfNetBenchRequest`/`SfNetBenchResult`
+  固定 12/24 B。驱动先完成一次有界 ARP 解析，再连续构造并发送 `count`
+  个固定长度 UDP 数据报（上限 8192，载荷 4–240 B），只统计交付给 virtio
+  发送队列的帧，不等待对端回复。shell 新增
+  `netbench <ip> <port> [count=2000] [bytes=200]`，结果行输出
+  `datagrams/payload_bytes/ticks/tx/kib_per_s`。`net_call` 仅对该操作码
+  放宽到 30 s 完成窗口，普通请求仍为 2 s。
+- 网络接收（E2）：新增 `OP_NET_RXBENCH=71` 与 `SfNetRxBenchRequest/Result`
+  （12/24 B）。驱动在给定 tick 预算内从指定的 host 源端口接收 UDP 数据报，
+  按 `local_port` 过滤并统计 `datagrams/payload_bytes/rx_frames`，不回复 ACK。
+  `wait_udp` 拆出带本地端口的 `wait_udp_on`，DHCP/一次性 UDP 行为不变。
+  shell 新增 `netrxbench <local_port> <host_port> [count=1000] [ticks=500]`；
+  测试脚本通过 `hostfwd=udp:127.0.0.1:56011-:56012` 建立宿主→guest 通道。
+- 图形（E2）：新增 `OP_WM_BENCH=115`，仅接受 PID1。sf-wm 在请求给定的
+  10 ms 滴答预算（10–1000，`gfxbench` 固定 200）内连续调用整屏 `draw()`，
+  统计帧数、窗口与最终 checksum，单次写出 `WM BENCH frames=... ticks=...
+  fps=... checksum=...`；`m.offset=1` 时基准结束即退出，便于无显示测试回收。
+  shell `gfxbench` 启动一次合成器与示例客户端，等待其自行退出后清理。
+- 测量脚本：宿主 `tests/host/bench_net.c` 度量纯内存 UDP/TCP/ARP/DHCP/ICMP
+  构造、UDP/TCP 解析、IPv4 文本解析与 UDP 校验和（E1）；
+  `tests/qemu/qemu_net_bench.py` 用宿主 UDP sink 经 slirp 的 10.0.2.2 回环
+  统计到达字节与墙钟窗口，再用 hostfwd 反向发送并统计 guest 接收；
+  `tests/qemu/qemu_gfx_bench.py`
+  以 `-vga std -display none` 启动并解析合成器结果。两者都注册进
+  `tools/test.py` 的 QEMU 矩阵，`tools/limits.py` 另行启动并汇总指标。
+- 本机实测（2026-11-29，256 MiB / q35 / 2 核 TCG）：2000×200 B UDP
+  到达 2000/2000、0 丢失，5671 datagram/s、1.1 MiB/s（宿主到达口径）；
+  反向接收 2000/2000、0 丢失、315 KiB/s；sf-wm 200 tick 内 331 帧，165.5 fps。
+  宿主 E1：UDP 构造 1.52 M frames/s（291 MiB/s 载荷）、解析 1.54 M
+  frames/s、TCP 构造/解析 1.51 M frames/s、ICMP 1.79 M frames/s、
+  ARP 1.93 M frames/s、DHCP 1.43 M frames/s、IPv4 1.74 M ops/s、
+  UDP 校验和 1045.0 MiB/s。
+- 回归：`python3 tools/test.py --host-only` 全通过；`qemu_net_bench.py`、
+  `qemu_gfx_bench.py`、`qemu_net_test.py`、`qemu_gui_test.py` 均通过；
+  完整 QEMU 矩阵未跑完。
 
 ## SFRWFS1 接入 sf-fs（Phase 1）
 

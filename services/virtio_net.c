@@ -163,12 +163,15 @@ static int ping(uint32_t ip,uint64_t*elapsed){
  }
  if(!r&&elapsed)*elapsed=sf_ticks()-started;return r;
 }
-static int wait_udp(uint32_t ip,uint16_t port,uint8_t*payload,unsigned*payload_bytes,unsigned timeout){
+static int wait_udp_on(uint32_t ip,uint16_t port,uint16_t local_port,uint8_t*payload,unsigned*payload_bytes,unsigned timeout){
  uint64_t deadline=sf_ticks()+timeout;
  for(;;){unsigned bytes;int r=receive(&bytes);
-  if(!r){unsigned count=0;if(sf_net_parse_udp(incoming,bytes,ip,port,SF_NET_UDP_PORT,payload,&count)){*payload_bytes=count;return 0;}}
+  if(!r){unsigned count=0;if(sf_net_parse_udp(incoming,bytes,ip,port,local_port,payload,&count)){*payload_bytes=count;return 0;}}
   else if(r!=SF_WOULD_BLOCK)return r;
   if(sf_ticks()>=deadline)return SF_TIMEOUT;wait_irq();}
+}
+static int wait_udp(uint32_t ip,uint16_t port,uint8_t*payload,unsigned*payload_bytes,unsigned timeout){
+ return wait_udp_on(ip,port,SF_NET_UDP_PORT,payload,payload_bytes,timeout);
 }
 /* One-shot bounded datagram exchange: resolve, send, wait for the peer reply. */
 static int udp_exchange(uint32_t ip,uint16_t port,const uint8_t*payload,unsigned bytes,uint8_t*reply,unsigned*reply_bytes,uint64_t*elapsed){
@@ -183,6 +186,48 @@ static int udp_exchange(uint32_t ip,uint16_t port,const uint8_t*payload,unsigned
  r=transmit(frame,total);if(r)return r;
  r=wait_udp(ip,port,reply,reply_bytes,100);
  if(!r&&elapsed)*elapsed=sf_ticks()-started;return r;
+}
+/* 吞吐基准：先完成一次 ARP 解析，再连续构造并发送 count 个 UDP 数据报。
+ * 不等待对端应答，因此度量的是驱动→virtio 队列的发送路径；每个数据报
+ * 的前 4 字节写入序号，接收端可校验没有重复或乱序注入。tick 精度为
+ * 10 ms，基准要求 count 足够大，使发送窗口显著超过一个 tick。 */
+static int bench_send(uint32_t ip,uint16_t port,unsigned bytes,unsigned count,SfNetBenchResult*out){
+ uint8_t frame[SF_NET_FRAME_MAX];uint8_t payload[SF_NET_PAYLOAD_MAX];unsigned total;int r=SF_TIMEOUT;
+ if(!ip||!port||bytes<4u||bytes>SF_NET_PAYLOAD_MAX||!count||count>SF_NET_BENCH_MAX)return SF_INVALID;
+ for(unsigned attempt=0;attempt<3&&r!=SF_DEVICE_GONE;attempt++){
+  total=sf_net_build_arp_request(frame,our_mac,our_ip,ip);r=transmit(frame,total);if(r)break;
+  r=wait_arp(ip,20);if(!r)break;if(r!=SF_TIMEOUT)break;
+ }
+ if(r)return r;
+ for(unsigned i=0;i<bytes;i++)payload[i]=(uint8_t)(i*31u+7u);
+ uint64_t started=sf_ticks();
+ for(unsigned n=0;n<count;n++){
+  payload[0]=(uint8_t)n;payload[1]=(uint8_t)(n>>8);payload[2]=(uint8_t)(n>>16);payload[3]=(uint8_t)(n>>24);
+  total=sf_net_build_udp(frame,our_mac,target_mac,our_ip,SF_NET_UDP_PORT,ip,port,payload,bytes);
+  if(!total)return SF_INVALID;
+  r=transmit(frame,total);if(r)return r;
+ }
+ out->datagrams=count;
+ out->payload_bytes=(uint32_t)bytes*count;
+ out->ticks=sf_ticks()-started;
+ out->tx_frames=tx_frames;
+ out->reserved=0;
+ return 0;
+}
+/* 接收吞吐基准：在 tick 预算内从 host_port 收包到 local_port。
+ * 只统计到达驱动缓冲的完整 UDP 数据报，不发送 ACK；对端发送量由宿主脚本记录。 */
+static int bench_recv(uint16_t local_port,uint16_t host_port,unsigned count,unsigned ticks,SfNetRxBenchResult*out){
+ if(!local_port||!host_port||!count||count>SF_NET_BENCH_MAX||ticks<10||ticks>2000)return SF_INVALID;
+ uint8_t payload[SF_NET_PAYLOAD_MAX];unsigned received=0;uint32_t bytes=0;uint64_t started=sf_ticks();
+ while(received<count){
+  unsigned n=0;int r=wait_udp_on(SF_NET_GATEWAY,host_port,local_port,payload,&n,5);
+  if(!r){received++;bytes+=n;}
+  else if(r!=SF_TIMEOUT&&r!=SF_WOULD_BLOCK)return r;
+  if(sf_ticks()-started>=ticks)break;
+ }
+ out->datagrams=received;out->payload_bytes=bytes;
+ out->ticks=sf_ticks()-started;out->rx_frames=rx_frames;out->reserved=0;
+ return 0;
 }
 /* Accept one TCP segment from the peer; mask 0 accepts any flags. */
 static int wait_tcp(uint32_t ip,uint16_t port,uint16_t local,uint8_t flags,uint8_t mask,uint32_t*seq,uint32_t*ack,uint8_t*got,uint8_t*payload,unsigned*payload_bytes,unsigned timeout){
@@ -355,6 +400,16 @@ long sf_main(const SfBootArgs*a,size_t size){
   else if(m.h.opcode==OP_NET_LIST){SfNetConnInfo list[SF_NET_CONN_MAX];unsigned n=0;
    for(unsigned i=0;i<SF_NET_CONN_MAX;i++)if(conns[i].used)conn_info(&conns[i],&list[n++]);
    m.length=(unsigned)(n*sizeof(SfNetConnInfo));m.mode=n;memcpy(m.data,list,m.length);}
+  else if(m.h.opcode==OP_NET_BENCH){SfNetBenchRequest req;SfNetBenchResult res;
+   if(m.length!=sizeof(req))result=SF_BAD_FORMAT;
+   else{memcpy(&req,m.data,sizeof(req));memset(&res,0,sizeof(res));
+    result=bench_send(req.ip,req.port,req.bytes,req.count,&res);
+    if(!result){m.length=sizeof(res);memcpy(m.data,&res,sizeof(res));}}}
+  else if(m.h.opcode==OP_NET_RXBENCH){SfNetRxBenchRequest req;SfNetRxBenchResult res;
+   if(m.length!=sizeof(req))result=SF_BAD_FORMAT;
+   else{memcpy(&req,m.data,sizeof(req));memset(&res,0,sizeof(res));
+    result=bench_recv(req.local_port,req.host_port,req.count,req.ticks,&res);
+    if(!result){m.length=sizeof(res);memcpy(m.data,&res,sizeof(res));}}}
   else result=SF_INVALID;
   m.status=result;if(result)m.length=0;sf_send(a->manager,&m);
  }

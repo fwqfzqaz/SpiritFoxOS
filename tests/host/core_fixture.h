@@ -50,6 +50,13 @@ void usb_init(void){}void usb_poll(void){}
 void device_irq_init(void){}int device_irq_acquire(Task*t){(void)t;return SF_DENIED;}int device_irq_release(Task*t){(void)t;return SF_DENIED;}
 int device_irq_wait(Task*t,uint32_t n){(void)t;(void)n;return SF_DENIED;}void device_irq_vector(void){}
 uint8_t kernel_end[1];
+/* 容量接口由 core.c 调用；核心策略测试不建模固件内存图，给出与固定槽位一致的桩。 */
+void memory_init(const SfBootInfo*b){(void)b;}
+int memory_plan(const SfBootInfo*b,SfMemoryPlan*p){(void)b;(void)p;return SF_INVALID;}
+uint32_t page_pool_total(void){return SF_PAGE_LIMIT_MAX;}
+uint32_t page_pool_free(void){return SF_PAGE_LIMIT_MAX;}
+uint32_t page_pool_used(void){return 0;}
+uint32_t capacity_task_budget(void){return SF_MAX_TASKS;}
 static void reset(uint32_t next){memset(tasks,0,sizeof(tasks));tasks[0].pid=1;tasks[0].state=T_READY;tasks[0].main=1;tasks[0].main_slot=0;tasks[0].tid=1;tasks[0].thread_limit=SF_THREAD_LIMIT_MAX;tasks[0].thread_count=1;tasks[0].thread_slots=1;tasks[0].next_tid=1;tasks[0].cpu=-1;tasks[0].cap_limit=SF_CAP_LIMIT_MAX;tasks[0].page_limit=SF_PAGE_LIMIT_MAX;current=0;next_pid=next;allocated=allocation_calls=space_calls=freed=0;freed_pid=0;fail_after=2048;core_map_tick_step=0;core_allow_schedule=0;core_last_arch=0;core_copy_out_denied=0;core_copy_out_calls=0;core_map_deny=0;core_unmap_calls=0;core_unmap_bytes=0;core_page_free_calls=0;}
 static SfLoadPlan plan(void){SfLoadPlan p={0};p.size=sizeof(p);p.count=1;p.image_base=SF_BASE;p.segments[0]=(SfLoadSegment){0,4096,(uint64_t)(uintptr_t)segment,5,0};return p;}
 #endif

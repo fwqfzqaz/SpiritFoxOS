@@ -370,6 +370,30 @@ static void mark_drawn(void){
  redraw_needed=0;
  log_state();
 }
+/* U0 图形帧率：在固定 10 ms 滴答预算内连续整屏重绘，统计软件合成帧率。
+ * 只由 PID1 触发；发送方可在 m.offset 中要求基准结束后退出，
+ * 供无显示 QEMU 测试回收合成器进程。 */
+static void bench_frames(uint32_t budget_ticks){
+ if(budget_ticks<10)budget_ticks=10;
+ if(budget_ticks>1000)budget_ticks=1000;
+ uint64_t start=sf_ticks();uint32_t frames=0;
+ for(;;){
+  draw();frames++;
+  if(sf_ticks()-start>=budget_ticks)break;
+ }
+ uint64_t ticks=sf_ticks()-start;
+ uint32_t fps_x100=ticks?(uint32_t)((uint64_t)frames*10000u/ticks):0;
+ Stat s;s.n=0;s.b[0]=0;
+ stat_add(&s,"WM BENCH frames=");stat_num(&s,frames);
+ stat_add(&s," ticks=");stat_num(&s,(uint32_t)ticks);
+ stat_add(&s," fps=");stat_num(&s,fps_x100/100u);
+ stat_add(&s,".");
+ uint32_t frac=fps_x100%100u;char decimals[3];
+ decimals[0]=(char)('0'+frac/10u);decimals[1]=(char)('0'+frac%10u);decimals[2]=0;
+ stat_add(&s,decimals);
+ stat_add(&s," checksum=");stat_hex(&s,checksum());
+ stat_add(&s,"\n");sf_log(s.b);
+}
 /* 列宽预设循环（niri 的 1/3、1/2、2/3、全宽）。 */
 static int width_preset(TileLayout*l){
  TileWorkspace*w=&l->workspaces[l->active];
@@ -641,6 +665,11 @@ long sf_main(const SfBootArgs*a,size_t size){
   if(m.length>SF_MSG_BYTES)m.length=SF_MSG_BYTES;
   if(m.h.opcode==OP_WM_REGISTER){register_app(&m);continue;}
   if(sender!=1)continue;
+  if(m.h.opcode==OP_WM_BENCH){
+   bench_frames((uint32_t)m.mode);
+   if(m.offset){draw();mark_drawn();return 0;}
+   continue;
+  }
   if(m.h.opcode==OP_WM_STOP){draw();mark_drawn();sf_log("WM: stopped\n");return 0;}
   if(m.h.opcode==OP_WM_STATUS){log_state();continue;}
   if(m.h.opcode==OP_WM_POINTER){
