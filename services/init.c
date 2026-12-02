@@ -147,10 +147,13 @@ static int spawn_storage_package(const char*name,uint32_t service,uint32_t right
 static int spawn_package(const char*name,uint32_t service,uint32_t rights){return spawn_package_device(name,service,rights,0,0);}
 static int net_call(SfMessage*m){
  if(!net_pid||sf_sys(SYS_TASK_STATUS,net_pid,0,0)!=SF_TASK_RUNNING)return SF_DEVICE_GONE;
+ /* The driver returns the request header with its reply. Both directions
+  * need the longer benchmark deadline so IPC accepts a completed result. */
+ uint64_t bench_deadline=0;
+ if(m->h.opcode==OP_NET_BENCH||m->h.opcode==OP_NET_RXBENCH)
+  m->h.deadline_ns=bench_deadline=sf_deadline(30000);
  uint64_t id=++requests;m->h.request_id=id;int r=sf_send(net_ep,m);if(r)return r;
- /* 吞吐基准一次发送上千个帧，给足完成窗口；普通请求保持 2 s 上限。 */
- unsigned timeout=(m->h.opcode==OP_NET_BENCH||m->h.opcode==OP_NET_RXBENCH)?30000:2000;
- long from=sf_recv(net_reply,m,sf_deadline(timeout));if(from<0){sf_sys(SYS_KILL,net_pid,SF_DEVICE_GONE,0);return(int)from;}
+ long from=sf_recv(net_reply,m,bench_deadline?bench_deadline:sf_deadline(2000));if(from<0){sf_sys(SYS_KILL,net_pid,SF_DEVICE_GONE,0);return(int)from;}
  if(from!=(long)net_pid||m->h.request_id!=id)return SF_STALE_HANDLE;return(int)m->status;
 }
 /* Kernel grants up to two devices concurrently, each with its own DMA arena and
