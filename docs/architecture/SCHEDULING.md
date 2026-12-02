@@ -63,10 +63,13 @@ python tests/qemu/qemu_smp_test.py --cpus 4 8 --report build/smp-matrix-results.
 python tests/qemu/qemu_net_test.py --disk --cpus 8
 ```
 
-本次 QEMU 的 max CPU 对象报告 `x2apic=true`。Core 0 当前读取 MADT type 0，
-通过 xAPIC MMIO 访问 LAPIC 和发送 IPI，IOAPIC 的 PCI INTx 以向量 `0x50` 投递到 BSP。
-调度器从全局可运行线程中选任务。x2APIC 后端需要 MSR 访问与 32 位 APIC ID；
-还需纳入 MADT type 9 与高位中断目的地的验证。[Intel SDM](https://cdrdv2-public.intel.com/874240/325462-090-sdm-vol-1-2abcd-3abcd-4.pdf#page=3589)
+本次 QEMU 的 max CPU 对象报告 `x2apic=true`。MADT 解析保留 type 9 的完整 32 位 APIC ID，
+并在串口报告有效记录数。宿主 11 项断言覆盖 RSDT、XSDT、重复和禁用记录、表长度与校验和。
+启动路径使用 MADT type 0，通过 xAPIC MMIO 访问 LAPIC 和发送 IPI。
+2 核与 8 核启动回归通过，IOAPIC 的 PCI INTx 以向量 `0x50` 投递到 BSP。
+调度器从全局可运行线程中选任务。x2APIC 后端仍需 MSR 访问与高位中断目标验证。
+[Intel SDM](https://cdrdv2-public.intel.com/874240/325462-090-sdm-vol-1-2abcd-3abcd-4.pdf#page=3589)
+[ACPI MADT 记录定义](https://github.com/torvalds/linux/blob/master/include/acpi/actbl2.h)
 
 尚未实现：线程 join/等待返回值、x2APIC、CPU 热插拔与亲和性绑定；每 CPU 预算窗口只在 BSP 推进，严格硬实时与优先级继承不在当前范围。原有固定期限 RPC 的等待会受新调度影响，协议没有自动延长期限。
 

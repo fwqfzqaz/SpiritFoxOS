@@ -115,7 +115,8 @@ void smp_init(SfBootInfo*b){
  space_apic_init();write_gs(&cpus[0]);lapic_init(0);cpus[0].apic_id=lapic_id();
  serial("SMP: bsp apic=");hex(cpus[0].apic_id);serial("\n");
  SfMadtInfo info;unsigned count=1;
- if(!sf_acpi_madt(firmware_read,b,b->acpi_rsdp,&info)&&info.count){
+ if(!sf_acpi_madt(firmware_read,b,b->acpi_rsdp,&info)){
+  if(info.x2apic_count){serial("SMP: MADT x2APIC entries=");decimal(info.x2apic_count);serial("\n");}
   for(unsigned i=0;i<info.count&&count<SF_MAX_CPUS;i++)if(info.apic_ids[i]!=cpus[0].apic_id){cpus[count].index=count;cpus[count].apic_id=info.apic_ids[i];cpus[count].online=0;cpus[count].bsp=0;count++;}
  }
  Gdtr gd;__asm__ volatile("sgdt %0":"=m"(gd));

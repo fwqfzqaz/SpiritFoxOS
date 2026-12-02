@@ -10,7 +10,11 @@
 typedef int (*SfPhysRead)(void*,uint64_t,void*,size_t);
 typedef struct {uint64_t base;uint8_t covered[256];} SfDmarInfo;
 int sf_acpi_dmar(SfPhysRead,void*,uint64_t,SfDmarInfo*);
-typedef struct {uint64_t lapic_base;uint32_t apic_ids[SF_MAX_CPUS];uint32_t count;} SfMadtInfo;
+typedef struct {
+ uint64_t lapic_base;
+ uint32_t apic_ids[SF_MAX_CPUS],count;
+ uint32_t x2apic_ids[SF_MAX_CPUS],x2apic_count;
+} SfMadtInfo;
 int sf_acpi_madt(SfPhysRead,void*,uint64_t,SfMadtInfo*);
 typedef struct {
  uint64_t root[512],context[512];
