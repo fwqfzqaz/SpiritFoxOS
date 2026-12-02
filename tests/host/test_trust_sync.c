@@ -18,6 +18,7 @@ static void sf_number(uint64_t);
 static unsigned checks,sends,recvs,closes,loads,stages,mutations,dirty_begins,dirty_ends,dirty_active,queries;
 static unsigned corrupt,sys_calls,sys_fail,revokes,spawn_calls;
 static int send_error,recv_error,query_status,mount_status,mutation_status,mutation_send_error,mutation_recv_error,device_up=1,driver_up,spawn_result=12;
+static int recovering_mount;
 static uint32_t list_bytes;
 static uint8_t list_data[SF_TRUST_MAX*32],scratch[SF_STORAGE_SNAPSHOT_BYTES],app_id[32];
 static SfMessage reply;
@@ -58,7 +59,10 @@ static long sf_send(uint32_t ep,SfMessage*m){
  }return 0;
 }
 static long sf_recv(uint32_t ep,SfMessage*m,uint64_t until){
- CHECK(ep==persist_reply&&until==sf_deadline(10000));recvs++;if(recv_error)return recv_error;*m=reply;m->h.flags=persist_pid;
+ int recovery=recovering_mount&&reply.h.opcode==OP_PERSIST_MOUNT;
+ uint64_t expected=sf_deadline(recovery?15000:10000);
+ CHECK(ep==persist_reply&&until==expected&&(!recovery||reply.h.deadline_ns==expected));
+ recvs++;if(recv_error)return recv_error;*m=reply;m->h.flags=persist_pid;
  if(reply.h.opcode==OP_PERSIST_REVOKE&&mutation_recv_error)return mutation_recv_error;
  if(reply.h.opcode!=OP_PERSIST_REVOKED)return persist_pid;
  switch(corrupt){
@@ -80,6 +84,13 @@ static void reset(void){
 static void ids(unsigned count){list_bytes=count*32;for(unsigned i=0;i<count;i++)memset(list_data+i*32,(int)(i+1),32);}
 static int spawn_service(const char*name,uint32_t ep,uint32_t rights,uint32_t dev,uint32_t dev_rights,uint32_t back){
  CHECK(!strcmp(name,"sf-persist.sfmod")&&ep==persist_ep&&rights==RIGHT_RECV&&!dev&&!dev_rights&&back==persist_reply);CHECK(!sf_persist_security_error());spawn_calls++;return spawn_result;
+}
+static int mount_persist(SfNamespace*ns){
+ /* Only the public recovery mount extends the ordinary exchange deadline. */
+ recovering_mount=1;
+ int status=sf_persist_mount(ns);
+ recovering_mount=0;
+ return status;
 }
 int main(void){
  CHECK(sf_trust_store.count>=2);sf_sha256(app_id,sf_trust_store.keys[1].public_key,32);
@@ -114,9 +125,9 @@ int main(void){
   CHECK(sf_persist_start(spawn_service)==(bad<=2?SF_NO_SPACE:SF_DENIED));CHECK(!ready()&&sf_persist_security_error()==SF_DEVICE_GONE);CHECK(revokes==(bad==1?0:bad==2?1:2));
  }
  reset();persist_ep=persist_reply=persist_pid=0;driver_up=1;CHECK(!sf_persist_start(spawn_service)&&sf_persist_security_error()==SF_DEVICE_GONE&&spawn_calls==1&&closes==2);
- SfNamespace*ns=sf_ns_default();sf_ns_init(ns,0);CHECK(!sf_persist_mount(ns)&&!sf_persist_security_error()&&!sf_persist_uncertain()&&dirty_begins==1&&dirty_ends==1&&!dirty_active);
- reset();sf_ns_init(ns,0);mount_status=SF_BAD_FORMAT;CHECK(sf_persist_mount(ns)==SF_BAD_FORMAT&&sf_persist_security_error()==SF_DEVICE_GONE&&!sf_persist_uncertain()&&!dirty_active);
- reset();sf_ns_init(ns,0);corrupt=12;CHECK(sf_persist_mount(ns)==SF_BAD_FORMAT&&sf_persist_security_error()==SF_BAD_FORMAT&&!sf_persist_uncertain()&&!dirty_active);
+ SfNamespace*ns=sf_ns_default();sf_ns_init(ns,0);CHECK(!mount_persist(ns)&&!sf_persist_security_error()&&!sf_persist_uncertain()&&dirty_begins==1&&dirty_ends==1&&!dirty_active);
+ reset();sf_ns_init(ns,0);mount_status=SF_BAD_FORMAT;CHECK(mount_persist(ns)==SF_BAD_FORMAT&&sf_persist_security_error()==SF_DEVICE_GONE&&!sf_persist_uncertain()&&!dirty_active);
+ reset();sf_ns_init(ns,0);corrupt=12;CHECK(mount_persist(ns)==SF_BAD_FORMAT&&sf_persist_security_error()==SF_BAD_FORMAT&&!sf_persist_uncertain()&&!dirty_active);
  reset();trust_error=SF_BAD_FORMAT;old=sends;CHECK(sf_persist_begin()==SF_BAD_FORMAT&&sf_persist_install("fixture")==SF_BAD_FORMAT&&sf_persist_revoke("fixture")==SF_BAD_FORMAT&&sends==old&&!loads);
  CHECK(!sf_persist_finish(0)&&sf_persist_security_error()==SF_BAD_FORMAT&&!dirty_active); /* Existing trial cleanup remains allowed. */
  char note[5]={0};CHECK(ext_read(0,note,4)==4&&!memcmp(note,"note",4)&&sf_persist_security_error()==SF_BAD_FORMAT);
