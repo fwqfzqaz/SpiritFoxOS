@@ -420,8 +420,10 @@ if (not isinstance(native_capacity_report,dict) or native_process_limit < 2 or
 native_capacity_cases = native_capacity_report.get('cases')
 if (not isinstance(native_capacity_cases,list) or len(native_capacity_cases) != 2 or
     not all(isinstance(c,dict) and c.get('transport') in ('legacy','modern') and
+            type(c.get('task_budget')) is int and
             type(c.get('additional_live_processes')) is int and
-            0 < c['additional_live_processes'] < native_process_limit for c in native_capacity_cases) or
+            0 < c['additional_live_processes'] < c['task_budget'] <= native_process_limit
+            for c in native_capacity_cases) or
     {c['transport'] for c in native_capacity_cases} != {'legacy','modern'}):
     raise SystemExit('Record live process capacity on both legacy and modern transport before packaging')
 if result.get('task_pid_host_checks') != 10022:

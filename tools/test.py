@@ -25,7 +25,7 @@ if not args.skip_build:
     # Windows a loaded DLL blocks the trust-policy tests from rebuilding it.
     subprocess.run([sys.executable, str(ROOT / 'tools' / 'build.py')], check=True)
 def host_test(name,*sources,no_unused=False,include_services=False):
-    flags=['-target',build.HOST,'-g0','-O2','-Wall','-Wextra','-Werror','-DSF_HOST_TEST']
+    flags=['-target',build.HOST,'-g0','-O2','-Wall','-Wextra','-Werror','-DSF_HOST_TEST','-DSF_MAX_TASKS=32','-DSF_MAX_THREADS=64']
     if no_unused: flags.append('-Wno-unused-parameter')
     if include_services: flags.append('-Iservices')
     # 追加 Rust 宿主静态库：argparse/net_proto/sha256/sched_policy 已迁入
@@ -43,6 +43,7 @@ host_test('test_scheduler','tests/host/test_scheduler.c','kernel/pid.c','kernel/
 host_test('test_sched_ipc','tests/host/test_sched_ipc.c')
 host_test('test_cap_limit','tests/host/test_cap_limit.c','kernel/pid.c','kernel/compat.c','services/arguments.c',no_unused=True)
 host_test('test_memory_quota','tests/host/test_memory_quota.c','kernel/memory.c',no_unused=True)
+host_test('test_capacity','tests/host/test_capacity.c','kernel/memory.c',no_unused=True)
 host_test('test_page_limit','tests/host/test_page_limit.c','kernel/pid.c','kernel/compat.c','services/arguments.c',no_unused=True)
 host_test('test_ipc_budget','tests/host/test_ipc_budget.c')
 host_test('test_ipc_cancel','tests/host/test_ipc_cancel.c')
@@ -118,6 +119,7 @@ host_test('test_trust_sync','tests/host/test_trust_sync.c','services/storage_rep
 host_test('test_version','tests/host/test_version.c','services/version.c')
 # 网络帧逻辑：services/net_proto.c → rust/sfcore/src/net.rs
 host_test('test_net','tests/host/test_net.c')
+host_test('bench_net','tests/host/bench_net.c')
 host_test('test_sdk','tests/host/test_sdk.c','services/sdk.c')
 host_test('test_iommu','tests/host/test_iommu.c','kernel/acpi.c','kernel/vtd_tables.c',no_unused=True)
 # 类 niri 可滚动平铺布局核心（services/tiling.c）。
@@ -180,6 +182,7 @@ QEMU_BASELINE = [
     'qemu_priority_test.py',
     'qemu_cap_limit_test.py',
     'qemu_page_quota_test.py',
+    'qemu_capacity_test.py',
     'qemu_ipc_cancel_test.py',
     'qemu_ipc_revocation_test.py',
     'qemu_ipc_branch_test.py',
@@ -234,9 +237,11 @@ QEMU_DEVICES = [
     ('qemu_net_test.py',),
     ('qemu_net_test.py', '--disk'),
     ('qemu_net_test.py', '--benchmark'),
+    ('qemu_net_bench.py',),
     ('qemu_gui_test.py',),
     ('qemu_gui_test.py', '--benchmark'),
     ('qemu_gui_screenshot_test.py',),
+    ('qemu_gfx_bench.py',),
     ('qemu_iommu_test.py',),
 ]
 QEMU_SYSTEM = [

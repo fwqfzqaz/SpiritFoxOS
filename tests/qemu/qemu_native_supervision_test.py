@@ -2,6 +2,7 @@
 import json
 import re
 import time
+from qemu_capacity_test import capacity
 from qemu_persist_test import VM,ROOT
 
 
@@ -25,14 +26,17 @@ def run():
         vm=VM(disk,'native-supervision-'+label,iommu=iommu)
         try:
             vm.boot();vm.command('write /persist/notes NATIVE-PRESERVED','write: OK');before=disk.read_bytes()
+            budget,slots,*_ = capacity(vm)
+            assert 0<budget<=slots==process_limit,(budget,slots,process_limit)
             start=vm.send('native-capacity-test')
             marker='NATIVE CAPACITY TEST PASSED live_probes='
-            vm.expect(marker,start)
+            vm.expect(marker,start,timeout=180)
             row_start=vm.output.index(marker.encode(),start)
             vm.expect('fox> ',row_start)
             matches=re.findall(rb'^NATIVE CAPACITY TEST PASSED live_probes=(\d+)\r?$',vm.output[row_start:],re.M)
-            assert len(matches)==1 and 0<int(matches[0])<process_limit, matches
-            measurements.append({'transport':label,'additional_live_processes':int(matches[0])})
+            assert len(matches)==1 and 0<int(matches[0])<budget, (matches,budget)
+            measurements.append({'transport':label,'task_budget':budget,
+                                 'additional_live_processes':int(matches[0])})
             status(vm,'RUNNING',0)
             start=vm.send('native-drain-test');vm.expect('NATIVE DRAIN TEST PASSED',start);vm.expect('native: recovered',start);status(vm,'RUNNING',1)
             vm.command('stop native','native: STOPPED');time.sleep(.75);status(vm,'STOPPED',0)

@@ -148,7 +148,9 @@ static int spawn_package(const char*name,uint32_t service,uint32_t rights){retur
 static int net_call(SfMessage*m){
  if(!net_pid||sf_sys(SYS_TASK_STATUS,net_pid,0,0)!=SF_TASK_RUNNING)return SF_DEVICE_GONE;
  uint64_t id=++requests;m->h.request_id=id;int r=sf_send(net_ep,m);if(r)return r;
- long from=sf_recv(net_reply,m,sf_deadline(2000));if(from<0){sf_sys(SYS_KILL,net_pid,SF_DEVICE_GONE,0);return(int)from;}
+ /* 吞吐基准一次发送上千个帧，给足完成窗口；普通请求保持 2 s 上限。 */
+ unsigned timeout=(m->h.opcode==OP_NET_BENCH||m->h.opcode==OP_NET_RXBENCH)?30000:2000;
+ long from=sf_recv(net_reply,m,sf_deadline(timeout));if(from<0){sf_sys(SYS_KILL,net_pid,SF_DEVICE_GONE,0);return(int)from;}
  if(from!=(long)net_pid||m->h.request_id!=id)return SF_STALE_HANDLE;return(int)m->status;
 }
 /* Kernel grants up to two devices concurrently, each with its own DMA arena and
@@ -207,19 +209,24 @@ static int parse_port(const char*text,uint16_t*out){
  while(*text){if(*text<'0'||*text>'9')return SF_INVALID;value=value*10u+(unsigned)(*text-'0');if(value>65535u)return SF_INVALID;text++;}
  if(!value)return SF_INVALID;*out=(uint16_t)value;return SF_OK;
 }
+static int parse_uint(const char*text,unsigned max,unsigned*out){
+ if(!text||!*text)return SF_INVALID;unsigned value=0;
+ while(*text){if(*text<'0'||*text>'9')return SF_INVALID;value=value*10u+(unsigned)(*text-'0');if(value>max)return SF_INVALID;text++;}
+ *out=value;return SF_OK;
+}
 static char* split_space(char*text){while(*text&&*text!=' ')text++;return *text?text:0;}
 /* One in-flight UDP request at a time. Exclude the warmup and console I/O. */
-static void net_bench_line(const char*text){
+static void net_echo_bench_line(const char*text){
  enum { ROUNDS=128, MAX_TICKS=3000 };
  uint16_t port;
- if(parse_port(text,&port)){sf_log("netbench: invalid port\n");return;}
- if(!net_ready||!net_info.gateway){sf_log("netbench: network unavailable\n");return;}
+ if(parse_port(text,&port)){sf_log("netechobench: invalid port\n");return;}
+ if(!net_ready||!net_info.gateway){sf_log("netechobench: network unavailable\n");return;}
 
  SfNetPacket sent={.ip=net_info.gateway,.port=port,.bytes=SF_NET_PAYLOAD_MAX};
  uint64_t start=0;
  for(unsigned round=0;round<=ROUNDS;round++){
   if(round==1)start=sf_ticks();
-  if(round>1&&sf_ticks()-start>=MAX_TICKS){sf_log("netbench: timed out\n");return;}
+  if(round>1&&sf_ticks()-start>=MAX_TICKS){sf_log("netechobench: timed out\n");return;}
   for(unsigned i=0;i<sizeof(sent.data);i++)sent.data[i]=(uint8_t)(round+i);
   SfMessage message;
   sf_message(&message,OP_NET_UDP,0);
@@ -227,11 +234,11 @@ static void net_bench_line(const char*text){
   memcpy(message.data,&sent,sizeof(sent));
   int result=net_call(&message);
   if(result||message.length!=sizeof(sent)||memcmp(message.data,&sent,sizeof(sent))){
-   sf_log("netbench: exchange failed\n");return;
+   sf_log("netechobench: exchange failed\n");return;
   }
  }
  uint64_t ticks=sf_ticks()-start;
- if(!ticks||ticks>MAX_TICKS){sf_log("netbench: invalid measurement time\n");return;}
+ if(!ticks||ticks>MAX_TICKS){sf_log("netechobench: invalid measurement time\n");return;}
  sf_log("UDP ECHO BENCH rounds=");sf_number(ROUNDS);
  sf_log(" payload=");sf_number(sizeof(sent.data));
  sf_log(" ticks=");sf_number(ticks);sf_log("\n");
@@ -258,6 +265,83 @@ static void net_packet_line(char*line,uint32_t opcode,const char*name){
  char from[16];sf_net_format_ipv4(packet.ip,from);char text[SF_NET_PAYLOAD_MAX+1];
  memcpy(text,packet.data,packet.bytes);text[packet.bytes]=0;
  sf_log(name);sf_log(": reply from ");sf_log(from);sf_log(":");sf_number(packet.port);sf_log(" \"");sf_log(text);sf_log("\" in ");sf_number((uint64_t)m.mode*10);sf_log(" ms\n");
+}
+/* U0 网络吞吐：无应答发送固定长度 UDP 数据报，宿主 sink 统计到达字节。
+ * 用法：netbench <ip> <port> [count=2000] [bytes=200]。tick 为 10 ms，
+ * 结果同时给出 guest 侧发送窗口与按 payload 计算的 KiB/s。 */
+static void net_bench_line(char*line){
+ if(!net_ready){sf_log("netbench: net DOWN\n");return;}
+ char*second=split_space(line);
+ if(!second){sf_log("netbench: expected <ip> <port> [count] [bytes]\n");return;}
+ *second=0;uint32_t ip=0;
+ if(sf_net_parse_ipv4(line,&ip)){sf_log("netbench: invalid address\n");return;}
+ char*rest=second+1;while(*rest==' ')rest++;
+ char*third=split_space(rest);
+ if(!third){sf_log("netbench: expected <ip> <port> [count] [bytes]\n");return;}
+ *third=0;uint16_t port=0;
+ if(parse_port(rest,&port)){sf_log("netbench: invalid port\n");return;}
+ unsigned count=2000,bytes=200;
+ char*count_text=third+1;while(*count_text==' ')count_text++;
+ if(*count_text){
+  char*fourth=split_space(count_text);
+  if(fourth)*fourth=0;
+  if(parse_uint(count_text,SF_NET_BENCH_MAX,&count)||!count){sf_log("netbench: invalid count\n");return;}
+  if(fourth){
+   const char*bytes_text=fourth+1;while(*bytes_text==' ')bytes_text++;
+   if(parse_uint(bytes_text,SF_NET_PAYLOAD_MAX,&bytes)||bytes<4){sf_log("netbench: invalid bytes\n");return;}
+  }
+ }
+ SfNetBenchRequest req;memset(&req,0,sizeof(req));
+ req.ip=ip;req.port=port;req.bytes=(uint16_t)bytes;req.count=count;
+ SfMessage m;sf_message(&m,OP_NET_BENCH,0);m.length=sizeof(req);memcpy(m.data,&req,sizeof(req));
+ int r=net_call(&m);
+ if(r||m.length!=sizeof(SfNetBenchResult)){sf_log("netbench: failed code=");sf_number(r<0?-r:r);sf_log("\n");return;}
+ SfNetBenchResult res;memcpy(&res,m.data,sizeof(res));
+ if(res.datagrams!=count||res.payload_bytes!=(uint32_t)bytes*count){sf_log("netbench: bad reply\n");return;}
+ char ip_text[16];sf_net_format_ipv4(ip,ip_text);
+ sf_log("NET BENCH peer=");sf_log(ip_text);sf_log(":");sf_number(port);
+ sf_log(" datagrams=");sf_number(res.datagrams);
+ sf_log(" payload_bytes=");sf_number(res.payload_bytes);
+ sf_log(" ticks=");sf_number(res.ticks);
+ sf_log(" tx=");sf_number(res.tx_frames);
+ sf_log(" kib_per_s=");sf_number(res.ticks?(uint64_t)res.payload_bytes*100u/1024u/res.ticks:0);
+ sf_log("\n");
+}
+/* U0 网络接收吞吐：宿主经 hostfwd 发往 guest 的 UDP 数据报计数。
+ * 用法：netrxbench <local_port> <host_port> [count=1000] [ticks=500]。 */
+static void net_rx_bench_line(char*line){
+ if(!net_ready){sf_log("netrxbench: net DOWN\n");return;}
+ char*second=split_space(line);
+ if(!second){sf_log("netrxbench: expected <local_port> <host_port> [count] [ticks]\n");return;}
+ *second=0;uint16_t local_port=0,host_port=0;
+ if(parse_port(line,&local_port)){sf_log("netrxbench: invalid local port\n");return;}
+ char*rest=second+1;while(*rest==' ')rest++;
+ char*third=split_space(rest);
+ if(!third){sf_log("netrxbench: expected <local_port> <host_port> [count] [ticks]\n");return;}
+ *third=0;if(parse_port(rest,&host_port)){sf_log("netrxbench: invalid host port\n");return;}
+ unsigned count=1000,ticks=500;
+ char*count_text=third+1;while(*count_text==' ')count_text++;
+ if(*count_text){
+  char*fourth=split_space(count_text);
+  if(fourth)*fourth=0;
+  if(parse_uint(count_text,SF_NET_BENCH_MAX,&count)||!count){sf_log("netrxbench: invalid count\n");return;}
+  if(fourth){
+   const char*ticks_text=fourth+1;while(*ticks_text==' ')ticks_text++;
+   if(parse_uint(ticks_text,2000,&ticks)||ticks<10){sf_log("netrxbench: invalid ticks\n");return;}
+  }
+ }
+ SfNetRxBenchRequest req;memset(&req,0,sizeof(req));
+ req.local_port=local_port;req.host_port=host_port;req.count=count;req.ticks=ticks;
+ SfMessage m;sf_message(&m,OP_NET_RXBENCH,0);m.length=sizeof(req);memcpy(m.data,&req,sizeof(req));
+ int r=net_call(&m);
+ if(r||m.length!=sizeof(SfNetRxBenchResult)){sf_log("netrxbench: failed code=");sf_number(r<0?-r:r);sf_log("\n");return;}
+ SfNetRxBenchResult res;memcpy(&res,m.data,sizeof(res));
+ sf_log("NET RX BENCH datagrams=");sf_number(res.datagrams);
+ sf_log(" payload_bytes=");sf_number(res.payload_bytes);
+ sf_log(" ticks=");sf_number(res.ticks);
+ sf_log(" rx=");sf_number(res.rx_frames);
+ sf_log(" kib_per_s=");sf_number(res.ticks?(uint64_t)res.payload_bytes*100u/1024u/res.ticks:0);
+ sf_log("\n");
 }
 static void net_conn_line(char*line,uint32_t opcode){
  if(opcode==OP_NET_OPEN){
@@ -492,6 +576,23 @@ static void echo_capacity_test(void){
  while(used)sf_assert(!sf_sys(SYS_CAP_REVOKE,held[--used],0,0),"echo capacity test reclaims temporary endpoint");
  sf_assert(!echo_start_service()&&!echo_call(echo_ep,echo_pid),"echo restarts after endpoint allocation failures");sf_supervisor_enable(&echo_watch,sf_ticks(),1);echo_health_at=echo_after(sf_ticks(),100);sf_log("ECHO CAPACITY TEST PASSED\n");
 }
+/* 容量压测子进程映像：进入 futex WAIT（期望值 0，deadline 0 表示无限期）后
+ * 永久阻塞。这样进程槽被占满但不消耗 CPU；若子进程纯自旋，init 只能分到
+ * 1/N 的 CPU，铺满槽的耗时会退化为 O(N²)。映像固定装载到 SF_BASE，futex
+ * 地址取映像页内全零区（SF_BASE+0x800）。 */
+static void capacity_idle_image(void){
+ static const uint8_t code[]={
+  0xb8,0x2c,0x00,0x00,0x00, /* mov eax,SYS_FUTEX(44) */
+  0xbf,0x00,0x08,0x00,0x40, /* mov edi,SF_BASE+0x800（全零、可读、4 字节对齐） */
+  0x31,0xf6,               /* xor esi,esi（SF_FUTEX_WAIT=0） */
+  0x31,0xd2,               /* xor edx,edx（期望值 0） */
+  0x45,0x31,0xd2,          /* xor r10d,r10d（deadline 0=无限等待） */
+  0xcd,0x80,               /* int 0x80 */
+  0xeb,0xfe                /* jmp .（若意外返回则停住） */
+ };
+ memset(tiny_image,0,sizeof(tiny_image));
+ memcpy(tiny_image,code,sizeof(code));
+}
 static void native_capacity_test(void){
  long root_caps=sf_task_cap_usage(1);
  sf_assert(root_caps>=0,"native capacity records root capability usage");
@@ -503,9 +604,12 @@ static void native_capacity_test(void){
  sf_assert(native_start_service()==SF_NO_SPACE&&manager.modules[runtime_slot].state==MOD_STOPPED&&!runtime_reply&&!runtime_ep&&!runtime_pid,"native service allocation failure reclaims reply");
  while(used)sf_assert(!sf_sys(SYS_CAP_REVOKE,held[--used],0,0),"native capacity releases held endpoint");
  int shared=sf_sys(SYS_EP_CREATE,0,0,0);sf_assert(shared>0,"native capacity creates shared idle receiver");uint32_t pids[SF_MAX_TASKS+8];unsigned count=0;
- /* 每个实例的回复端点都只由它自己持有；关闭根句柄以腾出能力槽，
-  * 否则 32 个能力槽会先于 32 个进程槽耗尽，测不到真正的进程上限。 */
- while(count<SF_MAX_TASKS+8&&(r=spawn_echo("echo.sfmod",shared,RIGHT_RECV))>0){pids[count++]=r;EchoPeer*p=echo_peer(r);if(p)sf_sys(SYS_CAP_CLOSE,p->reply,0,0);}
+ /* 用 4 KiB 循环映像铺满进程槽，而不是加载 256 个模块：这里验证的是进程预算
+  * 与超限错误码本身，模块装载吞吐另有独立测试；否则 256 预算下会慢到不可用。 */
+ capacity_idle_image();
+ SfLoadPlan plan={0};plan.size=sizeof(plan);plan.count=1;plan.image_base=SF_BASE;
+ plan.segments[0]=(SfLoadSegment){0,4096,(uint64_t)tiny_image,5,0};
+ while(count<SF_MAX_TASKS+8&&(r=(int)sf_spawn_limited(&plan,64))>0)pids[count++]=(uint32_t)r;
  sf_assert(r==SF_NO_SPACE&&count>0,"native capacity fills actual process resources");
  for(unsigned i=0;i<count;i++)
   sf_assert(sf_sys(SYS_TASK_STATUS,pids[i],0,0)==SF_TASK_RUNNING,"capacity probes are simultaneously live");
@@ -515,7 +619,6 @@ static void native_capacity_test(void){
  for(unsigned i=0;i<count;i++){
   uint32_t pid=pids[i];
   sf_assert(!sf_sys(SYS_KILL,pid,0,0)&&!sf_sys(SYS_TASK_STATUS,pid,0,0),"capacity probe exits and is observed");
-  echo_forget(pid);
  }
  sf_assert(!sf_sys(SYS_CAP_REVOKE,shared,0,0),"capacity test retires shared endpoint");
  sf_assert(!native_start_service(),"native starts after real capability and process exhaustion");
@@ -801,6 +904,38 @@ static void run_line(char*line,int directory){
 }
 static int parse_size(const char*text,uint64_t*out){
  if(!*text)return SF_INVALID;uint64_t n=0;for(;*text;text++){if(*text<'0'||*text>'9')return SF_INVALID;unsigned digit=*text-'0';if(n>(UINT64_MAX-digit)/10)return SF_INVALID;n=n*10+digit;}*out=n;return 0;
+}
+/* 容量查询：只读内核预算/页框池快照，不改变任何策略。 */
+static void capacity_line(void){
+ SfCapacityInfo info;memset(&info,0,sizeof(info));
+ long r=sf_sys(SYS_CAPACITY_INFO,(uint64_t)&info,sizeof(info),0);
+ if(r<0){sf_log("capacity: failed code=");sf_number((uint64_t)(-r));sf_log("\n");return;}
+ sf_log("capacity: tasks=");sf_number(info.task_budget);sf_log("/");sf_number(info.task_slots);
+ sf_log(" threads=");sf_number(info.thread_slots);
+ sf_log(" endpoints=");sf_number(info.endpoint_slots);
+ sf_log(" caps=");sf_number(info.caps_per_task);
+ sf_log(" pages=");sf_number(info.page_frames_used);sf_log("/");sf_number(info.page_frames_total);
+ sf_log(" free=");sf_number(info.page_frames_free);
+ sf_log(" usable=");sf_number(info.usable_bytes>>20);sf_log("MiB\n");
+}
+/* 容量压测：用 4 KiB 循环镜像快速铺满进程槽，验证超限返回 SF_NO_SPACE
+ * 而不是崩溃；可选参数限制铺满数量。结束后全部回收。 */
+static void capacity_stress_line(const char*arg){
+ uint64_t target=0;
+ if(arg&&*arg&&(parse_size(arg,&target)||target>SF_MAX_TASKS+8)){sf_log("capacity-stress: usage capacity-stress [count]\n");return;}
+ capacity_idle_image();
+ SfLoadPlan plan={0};plan.size=sizeof(plan);plan.count=1;plan.image_base=SF_BASE;
+ plan.segments[0]=(SfLoadSegment){0,4096,(uint64_t)tiny_image,5,0};
+ uint32_t pids[SF_MAX_TASKS+8];unsigned limit=target?(unsigned)target:(unsigned)(sizeof(pids)/sizeof(*pids));
+ unsigned count=0;int r=0;
+ sf_log("capacity-stress: spawning limit=");sf_number(limit);sf_log("\n");
+ while(count<limit&&(r=(int)sf_spawn_limited(&plan,64))>0)pids[count++]=(uint32_t)r;
+ int exhausted=r==SF_NO_SPACE;
+ sf_log("capacity-stress: spawned=");sf_number(count);sf_log(" exhausted=");sf_number((uint64_t)exhausted);sf_log("\n");
+ if(count!=limit&&!exhausted){sf_log("CAPACITY STRESS FAILED code=");sf_number((uint64_t)(-r));sf_log("\n");}
+ else{sf_log("CAPACITY STRESS PASSED procs=");sf_number(count);sf_log(exhausted?" stop=no_space\n":" stop=limit\n");}
+ while(count)sf_sys(SYS_KILL,pids[--count],0,0);
+ sf_log("capacity-stress: reaped\n");
 }
 static void run_environment_line(char*line,int directory){
  char*words[SF_ARGUMENT_MAX+SF_ENVIRONMENT_MAX+2];unsigned start=directory?1:0;int count=sf_arguments_split(line,words,SF_ARGUMENT_MAX+SF_ENVIRONMENT_MAX+1+directory),status=0;SfArguments arguments;
@@ -1613,8 +1748,8 @@ static void help_text(void){
  sf_log("help | login <user> [password] | logout | whoami | users | sessions | ls [path] | cat <path> | write <path> <text> | truncate <path> <bytes> | stat <path> | rm <path> | mkdir <path> | rmdir <path> | mv <from> <to>\n");
  sf_log("run <app or installed> [args] | runat <read-only-dir> <app> [args]\nrunenv [NAME=VALUE ...] -- <app> [args] | runenvat <dir> [NAME=VALUE ...] -- <app> [args]\n");
  sf_log("Administrator only: priority <pid> [0..3] | cap-limit <pid> [0..32] | page-limit <pid> [0..4096] | threads <pid> [1..8] | cpu-budget <pid> [0..100] | ipc-stats-test | trust | revoke-key /disk/pkg\n");
- sf_log("install /disk/bin/app.sfk | persist | namespace-status | namespace-crash | namespace-recover | stop echo | start echo | echo-status | echo-crash | echo-hang | echo-bad-reply | echo-bad-op | mkfs /disk | mount /disk | unmount /disk | stop disk | start disk | gui | selftest | bench | shutdown\n");
- sf_log("ifconfig | dhcp | ping <ip> | udp <ip> <port> <text> | tcp <ip> <port> <text> | open <ip> <port> | send <handle> <text> | recv <handle> | close <handle> | conns | stop native | start native | native-status | native-crash | native-hang | native-bad-reply | native-bad-op\n");
+ sf_log("install /disk/bin/app.sfk | persist | namespace-status | namespace-crash | namespace-recover | stop echo | start echo | echo-status | echo-crash | echo-hang | echo-bad-reply | echo-bad-op | mkfs /disk | mount /disk | unmount /disk | stop disk | start disk | gui | gfxbench | capacity | capacity-stress [count] | selftest | bench | shutdown\n");
+ sf_log("ifconfig | dhcp | ping <ip> | udp <ip> <port> <text> | tcp <ip> <port> <text> | netbench <ip> <port> [count] [bytes] | netrxbench <local_port> <host_port> [count] [ticks] | open <ip> <port> | send <handle> <text> | recv <handle> | close <handle> | conns | stop native | start native | native-status | native-crash | native-hang | native-bad-reply | native-bad-op\n");
 }
 static void login_attempt(const char*name,const char*password){
  uint32_t id=0;int r=sf_console_login(console_policy,name,password,&id);
@@ -1737,6 +1872,23 @@ static void gui_line(void){
  gui_cleanup();
  sf_log("GUI: stopped\n");
 }
+/* U0 图形帧率：启动一次合成器，发送 2 s 有界重绘基准并等待它自行退出。
+ * 结果行 "WM BENCH ..." 由 sf-wm 在退出前单次写出；这里只负责生命周期。 */
+static void gfx_bench_line(void){
+ if(wm_slot>=0&&manager.modules[wm_slot].state==MOD_ACTIVE){sf_log("gfxbench: gui busy\n");return;}
+ int r=gui_start();
+ if(r){sf_log("gfxbench: unavailable code=");sf_number(r<0?-(int64_t)r:r);sf_log("\n");return;}
+ SfMessage m;sf_message(&m,OP_WM_BENCH,++requests);m.mode=200;m.offset=1;
+ r=sf_send(wm_ep,&m);
+ if(r){sf_log("gfxbench: send failed code=");sf_number(-r);sf_log("\n");gui_cleanup();return;}
+ uint64_t until=sf_ticks()+3000;
+ while(sf_ticks()<until&&sf_sys(SYS_TASK_STATUS,wm_pid,0,0)==SF_TASK_RUNNING){
+  echo_supervise();native_supervise();manager_serve();sf_yield();
+ }
+ int exited=sf_sys(SYS_TASK_STATUS,wm_pid,0,0)!=SF_TASK_RUNNING;
+ gui_cleanup();
+ sf_log(exited?"gfxbench: done\n":"gfxbench: timeout\n");
+}
 static void command(char*line){
  if(!*line)return;
  if(!strcmp(line,"help")){help_text();return;}
@@ -1792,11 +1944,13 @@ static void command(char*line){
  else if(!strcmp(line,"modules")){sf_log("sf-init ACTIVE pinned; sf-native ");sf_log(manager.modules[runtime_slot].state==MOD_ACTIVE?"ACTIVE":"STOPPED");sf_log("; echo ");sf_log(manager.modules[echo_slot].state==MOD_ACTIVE?"ACTIVE\n":"STOPPED\n");}
  else if(!strcmp(line,"echo")){sf_log(echo_call(echo_ep,echo_pid)==0?"echo: ping\n":"echo: service unavailable\n");}
  else if(!strcmp(line,"ifconfig"))net_status();
- else if(!memcmp(line,"netbench ",9))net_bench_line(line+9);
+ else if(!memcmp(line,"netechobench ",13))net_echo_bench_line(line+13);
  else if(!strcmp(line,"dhcp"))net_dhcp_line();
  else if(!memcmp(line,"ping ",5))net_ping_line(line+5);
  else if(!memcmp(line,"udp ",4))net_packet_line(line+4,OP_NET_UDP,"udp");
  else if(!memcmp(line,"tcp ",4))net_packet_line(line+4,OP_NET_TCP,"tcp");
+ else if(!memcmp(line,"netbench ",9))net_bench_line(line+9);
+ else if(!memcmp(line,"netrxbench ",11))net_rx_bench_line(line+11);
  else if(!memcmp(line,"open ",5))net_conn_line(line+5,OP_NET_OPEN);
  else if(!memcmp(line,"send ",5))net_conn_line(line+5,OP_NET_SEND);
  else if(!memcmp(line,"recv ",5))net_conn_line(line+5,OP_NET_RECV);
@@ -1820,6 +1974,9 @@ static void command(char*line){
  else if(!strcmp(line,"echo-capacity-test")){echo_capacity_test();}
  else if(!strcmp(line,"native-status"))native_status();
  else if(!strcmp(line,"native-capacity-test"))native_capacity_test();
+ else if(!strcmp(line,"capacity"))capacity_line();
+ else if(!strcmp(line,"capacity-stress"))capacity_stress_line(0);
+ else if(!strncmp(line,"capacity-stress ",16))capacity_stress_line(line+16);
  else if(!strcmp(line,"native-drain-test"))native_drain_test();
  else if(!strcmp(line,"cpu-state-test")){
   int a=launch_app("fpprobe.sfk"),b=launch_app("fpprobe.sfk");
@@ -1848,6 +2005,7 @@ static void command(char*line){
  else if(!memcmp(line,"write ",6)){char*p=line+6,*text=p;while(*text&&*text!=' ')text++;uint32_t uid,gid,owner;int ir=session_identity(&uid,&gid,&owner);
   if(ir)sf_log("write: error\n");else if(*text){*text++=0;int h=shell_open(p,2);if(h==SF_NOT_FOUND){sf_ns_create_owned(ns,p,NODE_FILE,0,uid,gid,0644);h=shell_open(p,2);}long n=h<0?h:sf_ns_write(ns,owner,h,text,strlen(text));sf_log(n>=0?"write: OK\n":"write: error\n");if(h>=0)sf_ns_close(ns,owner,h);}else sf_log("write: expected path and text\n");}
  else if(!strcmp(line,"gui")){gui_line();}
+ else if(!strcmp(line,"gfxbench")){gfx_bench_line();}
  else if(!strcmp(line,"selftest")){if(!sf_ns_client_healthy()){sf_log("namespace: unavailable; use namespace-recover\n");return;}object_tests();sf_assert(!echo_call(echo_ep,echo_pid),"shell echo health");sf_log("SELFTEST OK\n");}
  else if(!strcmp(line,"bench")){ipc_bench();}
  else if(!strcmp(line,"shutdown")){sf_log("SHUTDOWN OK\n");sf_sys(SYS_SHUTDOWN,0,0,0);}

@@ -18,9 +18,9 @@ pub const SF_ENVIRONMENT_MAX: usize = 8;
 /// 参数字符串区总容量 512 字节（含偏移表与 NUL 终止符）。
 pub const SF_ARGUMENT_BYTES: usize = 512;
 /// 进程上限（`Task::main` 为 1 的槽位数量上限）。
-pub const SF_MAX_TASKS: c_int = 32;
+pub const SF_MAX_TASKS: c_int = 256;
 /// 线程槽总量（调度器遍历边界）。
-pub const SF_MAX_THREADS: c_int = 64;
+pub const SF_MAX_THREADS: c_int = 1024;
 /// 单进程线程数上限。
 pub const SF_THREAD_LIMIT_MAX: u32 = 32;
 /// CPU 时间配额窗口（100 Hz 下 1 秒）。

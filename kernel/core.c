@@ -5,6 +5,8 @@
  * 内核不解析路径/ELF/CBOR/包格式，只提供内存、IPC、设备与 ACPI/VT-d 机制。 */
 Task tasks[SF_MAX_THREADS];int cpu_currents[SF_MAX_CPUS];KernelLock kernel_lock;uint64_t ticks;
 static uint64_t cpu_window_end;
+/* 每 CPU 就绪表：1024 槽不能放在 16 KiB 内核栈上；调度时持内核锁，按 CPU 分开。 */
+static SfSchedEntry sched_entries[SF_MAX_CPUS][SF_MAX_THREADS];
 static uint32_t next_pid=1;static uint64_t bundle_phys,bundle_bytes,boot_cr3;
 /* Framebuffer：固件提供的显示内存，经 PID1 授权后可被单一客户端映射。 */
 static uint64_t fb_physical,fb_bytes,fb_width,fb_height,fb_pitch;
@@ -22,8 +24,7 @@ enum {
  VEC_COMPAT_SYSCALL=0x81, /* Linux 兼容翻译器上行调用 */
  VEC_SPURIOUS=255,        /* LAPIC 伪中断 */
 };
-/* UEFI 传递的内存描述符（与 boot/efi_stub 的 SfBootInfo.memory_map 对齐）。 */
-typedef struct {uint64_t physical,virtual_address,pages,attribute;uint32_t type,reserved;} BootMemory;
+/* UEFI 传递的内存描述符结构见 kernel.h（BootMemory）。 */
 extern uint8_t kernel_end[];
 /* 校验 [start,start+bytes) 是否落在固件标记为可用（type 1/2）且预留的内存区间内，
  * 同时强制低于 1 GiB 线——内核只信任固件已保留的低端内存。 */
@@ -56,7 +57,7 @@ int task_new_limited(const SfLoadPlan*p,int bootstrap,uint32_t pages){
  Task*parent=bootstrap?0:&tasks[current];if(!valid_plan(p,parent)||(!parent&&p->image_base&&p->image_base!=SF_BASE))return SF_INVALID;uint64_t image_base=p->image_base?p->image_base:SF_BASE;
  int result=SF_NO_SPACE;
  unsigned procs=0;for(unsigned i=0;i<SF_MAX_THREADS;i++)if(tasks[i].main&&(tasks[i].state==T_READY||tasks[i].state==T_BLOCKED))procs++;
- if(!bootstrap&&procs>=SF_MAX_TASKS)return SF_NO_SPACE;
+ if(!bootstrap&&procs>=capacity_task_budget())return SF_NO_SPACE;
  int slot=-1;for(unsigned i=0;i<SF_MAX_THREADS;i++)if(tasks[i].state==T_EMPTY||tasks[i].state==T_DEAD){slot=i;break;}if(slot<0)return SF_NO_SPACE;
  long pid=sf_pid_take(&next_pid);if(pid<0)return (int)pid;
  Task*t=&tasks[slot];/* Preserve capability generations across slot reuse. */
@@ -115,22 +116,23 @@ static void kill_process(uint32_t pid,int status){
 #ifndef SF_HOST_TEST
  if(cpu_currents[ci]>=0&&tasks[cpu_currents[ci]].pid==pid)__asm__ volatile("mov %0,%%cr3"::"r"(boot_cr3):"memory");
 #endif
- Task*killed[SF_MAX_THREADS];unsigned nk=0;
+ /* 调用方始终持内核锁，因此单份静态列表即可；避免 1024 槽数组压在 16 KiB 内核栈上。 */
+ static Task*kill_list[SF_MAX_THREADS];unsigned nk=0;
  for(unsigned i=0;i<SF_MAX_THREADS;i++){
   Task*x=&tasks[i];if(x->pid!=pid||x->state==T_EMPTY||x->state==T_DEAD)continue;
   x->state=T_DEAD;x->exit_status=status;
   if(x->cpu==ci){x->cpu=-1;continue;}
-  killed[nk++]=x;
+  kill_list[nk++]=x;
  }
  smp_preempt_all();
  for(unsigned k=0;k<nk;k++){
-  for(unsigned spin=0;killed[k]->cpu>=0;spin++){
+  for(unsigned spin=0;kill_list[k]->cpu>=0;spin++){
    if(spin>10000000u)panic("thread stop timeout");
    kernel_lock_release();__asm__ volatile("pause");kernel_lock_acquire();
   }
  }
  for(unsigned k=0;k<nk;k++){
-  if(!killed[k]->main){space_unmap_range(killed[k],thread_stack(killed[k]),SF_THREAD_STACK_BYTES);if(killed[k]->compat_frame)space_unmap_range(killed[k],killed[k]->compat_frame,SF_PAGE);m->thread_slots&=~(1u<<killed[k]->thread_slot);if(m->thread_count)m->thread_count--;}
+  if(!kill_list[k]->main){space_unmap_range(kill_list[k],thread_stack(kill_list[k]),SF_THREAD_STACK_BYTES);if(kill_list[k]->compat_frame)space_unmap_range(kill_list[k],kill_list[k]->compat_frame,SF_PAGE);m->thread_slots&=~(1u<<kill_list[k]->thread_slot);if(m->thread_count)m->thread_count--;}
  }
  m->thread_slots=1;m->thread_count=1;task_dead(m,status);
 }
@@ -157,7 +159,7 @@ void idle_loop(void){
 Frame *schedule(void){
  int ci=(int)cpu_index(),prev=cpu_currents[ci];
  if(prev>=0){Task*cur=&tasks[prev];if(cur->state==T_READY)cur->ready_since=ticks;cur->cpu=-1;}
- for(;;){SfSchedEntry entries[SF_MAX_THREADS];
+ for(;;){SfSchedEntry*entries=sched_entries[ci];
   for(unsigned j=0;j<SF_MAX_THREADS;j++)entries[j]=(SfSchedEntry){tasks[j].ready_since,tasks[j].priority,(uint32_t)task_schedulable(&tasks[j])};
   int i=sf_sched_pick(entries,SF_MAX_THREADS,prev,ticks);if(i>=0){
    Task*t=&tasks[i];uint64_t rsp=t->frame->rsp;
@@ -200,6 +202,18 @@ static long syscall(Frame*f){Task*t=&tasks[current];uint64_t a=f->rdi,b=f->rsi,c
  case SYS_LOG:{if(b>512||!user_range(t,a,b,0))return SF_DENIED;char buf[513];copy_in(t,buf,a,b);buf[b]=0;serial(buf);return b;}
  case SYS_TICKS:return ticks;
  case SYS_IPC_STATS:{if(t->pid!=1)return SF_DENIED;if(b!=sizeof(SfIpcStats)||c)return SF_INVALID;SfIpcStats info;ipc_stats_snapshot(&info);return copy_out(t,a,&info,sizeof(info));}
+ case SYS_CAPACITY_INFO:{
+  if(b!=sizeof(SfCapacityInfo)||c)return SF_INVALID;
+  SfCapacityInfo info;memset(&info,0,sizeof(info));
+  info.size=sizeof(info);info.version=SF_CAPACITY_VERSION;
+  info.task_slots=SF_MAX_TASKS;info.task_budget=capacity_task_budget();
+  info.thread_slots=SF_MAX_THREADS;info.endpoint_slots=SF_ENDPOINT_SLOTS;
+  info.caps_per_task=SF_CAP_LIMIT_MAX;
+  info.page_frames_total=page_pool_total();info.page_frames_free=page_pool_free();
+  info.page_frames_used=page_pool_used();info.message_bytes=SF_MSG_BYTES;
+  info.usable_bytes=(uint64_t)page_pool_total()*SF_FRAME_BYTES;
+  return copy_out(t,a,&info,sizeof(info));
+ }
  case SYS_TASK_PAGE_LIMIT:{
   if(t->pid!=1)return SF_DENIED;
   if(!a||a>INT32_MAX||(c!=SF_LIMIT_QUERY&&c!=SF_LIMIT_SET&&c!=SF_LIMIT_USED)||b>SF_PAGE_LIMIT_MAX||(c!=SF_LIMIT_SET&&b))return SF_INVALID;
@@ -461,6 +475,12 @@ void kernel_main(SfBootInfo*b){
  if((uint64_t)b<0x40000000ull&&b->magic==0x5f1f0f05)console_fb_init(b->framebuffer_base,b->framebuffer_size,b->width,b->height,b->pitch,b->bpp);
  serial("\nSpiritFoxOS Core 0 / ABI 1\n");
  validate_boot_info(b);
+ /* 页框池必须在任何 task_new/page_alloc 之前建立：从固件内存图发现低 1 GiB
+  * 可用区间；未初始化前分配失败关闭。 */
+ memory_init(b);
+ serial("[CAP] page_frames=");hex(page_pool_total());serial(" free=");hex(page_pool_free());
+ serial(" tasks=");hex(capacity_task_budget());serial(" threads=");hex(SF_MAX_THREADS);
+ serial(" endpoints=");hex(SF_ENDPOINT_SLOTS);serial("\n");
  save_framebuffer(b);
  bundle_phys=b->bundle;bundle_bytes=b->bundle_bytes;
  arch_init();ps2_mouse_init((uint32_t)fb_width,(uint32_t)fb_height);

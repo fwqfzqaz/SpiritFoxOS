@@ -177,7 +177,7 @@ def main(disk=False, benchmark=False):
             raise RuntimeError('IOAPIC route was not established\n' + output[-2500:].decode(errors='replace'))
         if benchmark:
             wait('fox> ', len(output))
-            result = command('netbench %d' % benchmark_port, 'fox> ', 45)
+            result = command('netechobench %d' % benchmark_port, 'fox> ', 45)
             match = re.search(rb'^UDP ECHO BENCH rounds=(\d+) payload=(\d+) ticks=(\d+)\r?$', result, re.M)
             if not match:
                 raise RuntimeError('UDP echo benchmark did not complete: ' + repr(result))
@@ -257,7 +257,7 @@ def main(disk=False, benchmark=False):
             process.wait(timeout=5)
         while not chunks.empty():
             output.extend(chunks.get())
-        log = 'qemu-net-bench' if benchmark else 'qemu-net'
+        log = 'qemu-net-echo-bench' if benchmark else 'qemu-net'
         if disk:
             log += '-disk'
         (ROOT / 'build' / (log + '.log')).write_bytes(output)

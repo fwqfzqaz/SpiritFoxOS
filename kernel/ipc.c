@@ -4,7 +4,7 @@
  * 每条能力保存派生树锚点：显式 CAP_REVOKE 只撤销自己持有的那一支，
  * 端点所有者撤销仍回收整个端点。cap_count=1 的 SEND 附带一条能力，
  * 接收方在 RECV 时安装同权新句柄；发送方需要 RIGHT_DELEGATE。 */
-#define ENDPOINTS 64
+#define ENDPOINTS SF_ENDPOINT_SLOTS
 #define QUEUE 8
 typedef struct {
  uint32_t owner,epoch,head,count;

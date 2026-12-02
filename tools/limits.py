@@ -2,10 +2,13 @@
 
 三类测量：
 1. 声明上限：从源码常量生成（tests/host/limits_probe.c），避免文档漂移。
-2. 宿主实测（E1）：内核 IPC 往返延迟、SFRWFS1 顺序写/读与元数据吞吐。
+2. 宿主实测（E1）：内核 IPC 往返延迟、SFRWFS1 顺序写/读与元数据吞吐、
+   网络帧构造/解析吞吐。
 3. QEMU 实测（E2）：默认 256 MiB / q35 / 2 核 TCG 下，从 QEMU 启动到
    BOOT TESTS PASSED、DEPENDENCY GENERATION TESTS PASSED、SELFTEST OK 与
-   shell 提示符的墙钟时间；随后在 shell 执行 `bench` 记录 guest 内 IPC 往返。
+   shell 提示符的墙钟时间；随后在 shell 执行 `bench` 记录 guest 内 IPC 往返，
+   并执行 `capacity` 抓取启动期页框池/进程预算快照。
+   另起两次启动分别测量 virtio-net UDP 发送吞吐与 sf-wm 软件合成帧率。
 
 结果写入 build/limits-baseline.json；用 --host-only 跳过 QEMU。
 --network 增测 UDP 回显，--graphics 增测工作区重绘。
@@ -109,6 +112,9 @@ def measure_qemu(memory, *, boot_timeout=240, ipc_timeout=60):
     requested_bench = False
     deadline = start + boot_timeout
     timeout_message = 'limits: QEMU 启动测量超时'
+    ipc_line = re.compile(rb'IPC ROUNDTRIP (?:ns_per_round=\d+ iterations=\d+ ticks=\d+|unavailable|failed)\r?\n')
+    capacity_line = re.compile(rb'capacity: tasks=(\d+)/(\d+) threads=(\d+) endpoints=(\d+) caps=(\d+) '
+                               rb'pages=(\d+)/(\d+) free=(\d+) usable=(\d+)MiB\r?\n')
     try:
         while True:
             try:
@@ -134,12 +140,11 @@ def measure_qemu(memory, *, boot_timeout=240, ipc_timeout=60):
             if 'qemu_boot_ms_selftest' in seen and not requested_bench:
                 requested_bench = True
                 deadline = time.monotonic() + ipc_timeout
-                timeout_message = 'limits: QEMU IPC 往返测量超时'
-                process.stdin.write(b'bench\n')
+                timeout_message = 'limits: QEMU IPC 或容量测量超时'
+                # 同一次启动里再取一次容量快照，避免为只读查询多启动一次 QEMU。
+                process.stdin.write(b'bench\ncapacity\n')
                 process.stdin.flush()
-            if 'qemu_boot_ms_selftest' in seen and re.search(
-                    rb'IPC ROUNDTRIP (?:ns_per_round=\d+ iterations=\d+ ticks=\d+|unavailable|failed)\r?\n',
-                    bytes(output)):
+            if requested_bench and ipc_line.search(output) and capacity_line.search(output):
                 break
     finally:
         try:
@@ -157,7 +162,48 @@ def measure_qemu(memory, *, boot_timeout=240, ipc_timeout=60):
     if bench:
         results['qemu_ipc_roundtrip_ns'] = int(bench.group(1))
         results['qemu_ipc_iterations'] = int(bench.group(2))
+    # 启动期页框池发现（`[CAP]` 为十六进制）与 shell `capacity` 快照（十进制）。
+    boot_cap = re.search(rb'\[CAP\] page_frames=([0-9a-f]+) free=([0-9a-f]+) '
+                         rb'tasks=([0-9a-f]+) threads=([0-9a-f]+) endpoints=([0-9a-f]+)',
+                         bytes(output))
+    if boot_cap:
+        results['qemu_page_frames_total'] = int(boot_cap.group(1), 16)
+        results['qemu_page_frames_free'] = int(boot_cap.group(2), 16)
+        results['qemu_task_budget'] = int(boot_cap.group(3), 16)
+        results['qemu_thread_slots'] = int(boot_cap.group(4), 16)
+        results['qemu_endpoint_slots'] = int(boot_cap.group(5), 16)
+    cap = capacity_line.search(output)
+    if cap:
+        results['qemu_capacity_task_budget'] = int(cap.group(1))
+        results['qemu_capacity_task_slots'] = int(cap.group(2))
+        results['qemu_capacity_pages_used'] = int(cap.group(6))
+        results['qemu_capacity_pages_total'] = int(cap.group(7))
+        results['qemu_capacity_pages_free'] = int(cap.group(8))
+        results['qemu_capacity_usable_mib'] = int(cap.group(9))
     return results
+
+
+def measure_qemu_devices():
+    """网络吞吐与图形帧率各自需要专用设备配置，独立启动、独立计时。"""
+    sys.path.insert(0, str(ROOT / 'tests' / 'qemu'))
+    import qemu_gfx_bench
+    import qemu_net_bench
+    if not qemu_net_bench.qemu_test.QEMU or not qemu_net_bench.qemu_test.FIRMWARE:
+        print('limits: QEMU/OVMF 不可用，跳过网络与图形基准')
+        return {}
+    if not (ROOT / 'build' / 'esp').exists():
+        print('limits: build/esp 不存在，跳过网络与图形基准（先运行 tools/build.py）')
+        return {}
+    metrics = {}
+    try:
+        metrics.update(qemu_net_bench.run())
+    except Exception as exc:
+        raise SystemExit('limits: 网络吞吐基准失败: ' + str(exc))
+    try:
+        metrics.update(qemu_gfx_bench.run())
+    except Exception as exc:
+        raise SystemExit('limits: 图形帧率基准失败: ' + str(exc))
+    return metrics
 
 
 metrics = {}
@@ -165,8 +211,11 @@ metrics.update(measured('limits_probe', ['tests/host/limits_probe.c']))
 metrics.update(measured('bench_ipc', ['tests/host/bench_ipc.c'], run_args=[str(args.iterations)]))
 metrics.update(measured('bench_sfrw', ['tests/host/bench_sfrw.c', 'services/sfrw.c'],
                         link=[str(build.rust_lib('host'))]))
+metrics.update(measured('bench_net', ['tests/host/bench_net.c'],
+                        link=[str(build.rust_lib('host'))]))
 if not args.host_only:
     metrics.update(measure_qemu(args.memory))
+    metrics.update(measure_qemu_devices())
 if args.network:
     import qemu_net_test
     metrics.update(qemu_net_test.main(benchmark=True))
@@ -191,7 +240,13 @@ rows = [
     ('线程槽', metrics.get('sf_max_threads'), '个'),
     ('CPU 核上限', metrics.get('sf_max_cpus'), '个'),
     ('每任务能力句柄', metrics.get('sf_cap_limit_max'), '个'),
-    ('内核页池', metrics.get('sf_kernel_pool_bytes', 0) // (1024 * 1024), 'MiB'),
+    ('内核页框窗口', metrics.get('sf_kernel_pool_bytes', 0) // (1024 * 1024), 'MiB'),
+    ('启动页框总数', metrics.get('qemu_page_frames_total'), '帧'),
+    ('启动页框可用', metrics.get('qemu_page_frames_free'), '帧'),
+    ('进程预算(实测)', metrics.get('qemu_capacity_task_budget'), '个'),
+    ('线程槽(实测)', metrics.get('qemu_thread_slots'), '个'),
+    ('端点槽(实测)', metrics.get('qemu_endpoint_slots'), '个'),
+    ('可用内存(实测)', metrics.get('qemu_capacity_usable_mib'), 'MiB'),
     ('IPC 正文', metrics.get('sf_msg_bytes'), 'B'),
     ('命名空间节点', metrics.get('sf_ns_node_max'), '个'),
     ('SFRWFS1 卷容量', metrics.get('sf_rw_max_volume_bytes', 0) // (1024 * 1024), 'MiB'),
@@ -215,6 +270,22 @@ rows = [
     ('SFRWFS1 目录改名', metrics.get('sfrw_dir_rename_per_s'), 'ops/s'),
     ('SFRWFS1 rmdir', metrics.get('sfrw_rmdir_per_s'), 'ops/s'),
     ('SFRWFS1 fsck', metrics.get('sfrw_fsck_ms'), 'ms'),
+    ('宿主 UDP 构造', metrics.get('net_udp_build_frames_per_s'), 'frames/s'),
+    ('宿主 UDP 解析', metrics.get('net_udp_parse_frames_per_s'), 'frames/s'),
+    ('宿主 UDP 校验和', metrics.get('net_checksum_mib_per_s'), 'MiB/s'),
+    ('宿主 TCP 构造/解析', metrics.get('net_tcp_build_frames_per_s'), 'frames/s'),
+    ('宿主 ICMP 构造/解析', metrics.get('net_icmp_build_frames_per_s'), 'frames/s'),
+    ('宿主 TCP 校验和', metrics.get('net_tcp_checksum_mib_per_s'), 'MiB/s'),
+    ('宿主 ARP 构造/解析', metrics.get('net_arp_build_frames_per_s'), 'frames/s'),
+    ('宿主 DHCP 构造', metrics.get('net_dhcp_build_frames_per_s'), 'frames/s'),
+    ('宿主 IPv4 解析', metrics.get('net_ipv4_ops_per_s'), 'ops/s'),
+    ('虚拟机 UDP 到达', metrics.get('qemu_net_udp_datagrams_per_s'), 'datagram/s'),
+    ('虚拟机 UDP 吞吐', metrics.get('qemu_net_udp_payload_mib_per_s'), 'MiB/s'),
+    ('虚拟机 UDP 丢失', metrics.get('qemu_net_bench_loss'), '个'),
+    ('虚拟机 UDP 接收', metrics.get('qemu_net_rx_datagrams'), 'datagram'),
+    ('虚拟机 UDP 接收吞吐', metrics.get('qemu_net_rx_kib_per_s'), 'KiB/s'),
+    ('虚拟机 UDP 接收丢失', metrics.get('qemu_net_rx_loss'), '个'),
+    ('虚拟机图形帧率', metrics.get('qemu_gfx_fps'), 'fps'),
     ('启动到依赖生成完成', metrics.get('qemu_boot_ms_dependency_tests'), 'ms'),
     ('启动到 BOOT TESTS', metrics.get('qemu_boot_ms_boot_tests'), 'ms'),
     ('启动到 shell 提示符', metrics.get('qemu_boot_ms_shell_prompt'), 'ms'),

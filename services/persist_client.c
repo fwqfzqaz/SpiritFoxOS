@@ -63,7 +63,10 @@ static int pf_call(SfMessage*m){
  if(dirty){int r=sf_storage_transaction(1);if(r)return r;}
  uint64_t id=++requests,deadline=m->h.deadline_ns,offset=m->offset;uint32_t requested=m->length;m->h.request_id=id;
  int r=sf_send(persist_ep,m);if(r){if(dirty&&(r>0||sf_storage_transaction(0)))uncertain_commit=1;return r>0?SF_BAD_FORMAT:r;}
- long from=sf_recv(persist_reply,m,sf_deadline(10000));if(from<0){if(dirty)uncertain_commit=1;return(int)from;}
+ /* Wait at least as long as the request itself may live: a completion the
+  * provider is still allowed to authenticate must not be abandoned early. */
+ uint64_t wait=sf_deadline(10000);if(deadline>wait)wait=deadline;
+ long from=sf_recv(persist_reply,m,wait);if(from<0){if(dirty)uncertain_commit=1;return(int)from;}
  /* RECV installed any transferred capability before returning. None of
   * these replies consumes one, including non-mutating reads and failures. */
  if(m->h.cap_count==1)sf_cap_close(m->handle);
@@ -845,7 +848,11 @@ int sf_persist_mount(SfNamespace*ns){
  if(!ns)return SF_INVALID;
  if(!ready()){trust_error=SF_DEVICE_GONE;return SF_DEVICE_GONE;}
  if(!sf_storage_writable())return SF_READ_ONLY;
- SfMessage m;sf_message(&m,OP_PERSIST_MOUNT,0);int r=pf_call(&m);if(r){if(!transient(r))trust_error=SF_DEVICE_GONE;return r;}
+ SfMessage m;sf_message(&m,OP_PERSIST_MOUNT,0);
+ /* Recovery can rescan whole transaction banks before the provider finishes;
+  * this is the only request whose bounded budget tracks the volume size. */
+ m.h.deadline_ns=sf_deadline(15000);
+ int r=pf_call(&m);if(r){if(!transient(r))trust_error=SF_DEVICE_GONE;return r;}
  r=project_notes(ns,m.handle);int secure=trust_sync(1);return secure?secure:r;
 }
 int sf_persist_notes_size(uint64_t*out){

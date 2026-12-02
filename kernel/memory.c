@@ -1,11 +1,23 @@
 #include "kernel.h"
-/* 物理页与用户地址空间管理：静态私有页池、页表构建、映射与用户指针校验。
- * 所有页池页分配时清零、归还时清零，杜绝跨任务数据残留。 */
-#define POOL_PAGES SF_PAGE_LIMIT_MAX
-/* PTE 第 9 位：设备 MMIO 标记（user_range 据此拒绝把设备寄存器当 RAM 缓冲）。 */
+/* 物理页框与用户地址空间管理。
+ * 页框池不再占用固定 BSS：启动期从固件内存图发现低 1 GiB 内的可用区间
+ * （EfiConventionalMemory），用位图 + 归属表管理；所有页分配时清零、归还
+ * 时清零，杜绝跨任务数据残留。宿主测试保留 16 MiB 后备数组，语义一致。 */
 #define PTE_MMIO (1ull<<9)
-static uint8_t pool[POOL_PAGES][4096] __attribute__((aligned(4096)));
-static uint32_t owner[POOL_PAGES];
+#ifdef SF_HOST_TEST
+#define POOL_PAGES SF_PAGE_LIMIT_MAX
+static uint8_t host_pool[POOL_PAGES][SF_FRAME_BYTES] __attribute__((aligned(4096)));
+static uint32_t host_owner[POOL_PAGES];
+static uint32_t frame_total=POOL_PAGES,frame_free=POOL_PAGES,frame_cursor;
+static uint32_t host_plan_frames;static uint64_t host_plan_bytes;
+#define FRAME_SCAN ((uint32_t)POOL_PAGES)
+#else
+static uint64_t frame_used[SF_FRAME_LIMIT/64];
+static uint32_t frame_owner[SF_FRAME_LIMIT];
+static uint32_t frame_total,frame_free,frame_cursor;
+static int frame_ready;
+#define FRAME_SCAN ((uint32_t)SF_FRAME_LIMIT)
+#endif
 static uint64_t kernel_pd[512] __attribute__((aligned(4096)));
 /* 内核侧 MMIO 虚拟窗口（0xfed90000=VT-d 寄存器基址；511 项=按设备动态窗口）。 */
 static uint64_t mmio_pd[512] __attribute__((aligned(4096))),mmio_pt[512] __attribute__((aligned(4096)));
@@ -103,6 +115,140 @@ int space_device_mmio(uint64_t physical){
  device_pt[0]=physical|0x1b|NX;mmio_pd[511]=(uint64_t)device_pt|3;boot_mmio_pd[511]=(uint64_t)device_pt|3;
  uint64_t cr3;__asm__ volatile("mov %%cr3,%0":"=r"(cr3));__asm__ volatile("mov %0,%%cr3"::"r"(cr3):"memory");return 0;
 }
+/* 页框地址与索引：guest 走低 1 GiB 身份映射，host 走静态后备数组。 */
+static void *frame_ptr(uint32_t i){
+#ifdef SF_HOST_TEST
+ return host_pool[i];
+#else
+ return (void*)((uint64_t)i*SF_FRAME_BYTES);
+#endif
+}
+static int frame_index(uint64_t physical,uint32_t*out){
+#ifdef SF_HOST_TEST
+ uint64_t base=(uint64_t)host_pool;
+ if(physical<base||physical>=base+sizeof(host_pool))return 0;
+ *out=(uint32_t)((physical-base)/SF_FRAME_BYTES);return 1;
+#else
+ if(physical>=SF_KERNEL_WINDOW||(physical&(SF_FRAME_BYTES-1)))return 0;
+ *out=(uint32_t)(physical/SF_FRAME_BYTES);return 1;
+#endif
+}
+static int frame_is_used(uint32_t i){
+#ifdef SF_HOST_TEST
+ return host_owner[i]!=0;
+#else
+ return(int)((frame_used[i>>6]>>(i&63))&1u);
+#endif
+}
+static uint32_t frame_owner_get(uint32_t i){
+#ifdef SF_HOST_TEST
+ return host_owner[i];
+#else
+ return frame_owner[i];
+#endif
+}
+static void frame_claim(uint32_t i,uint32_t pid){
+#ifdef SF_HOST_TEST
+ host_owner[i]=pid;
+#else
+ frame_used[i>>6]|=1ull<<(i&63);frame_owner[i]=pid;
+#endif
+ if(frame_free)frame_free--;
+}
+static void frame_release(uint32_t i){
+#ifdef SF_HOST_TEST
+ host_owner[i]=0;
+#else
+ frame_used[i>>6]&=~(1ull<<(i&63));frame_owner[i]=0;
+#endif
+ frame_free++;
+}
+/* 把一条固件内存描述符裁剪为可用帧区间：接受 EfiConventionalMemory(7) 以及
+ * ExitBootServices 后固件保证不再使用的 EfiBootServicesCode/Data(3/4)，
+ * 位于 [1 MiB, 1 GiB) 且不与内核镜像 [0,kernel_end) 重叠。LoaderCode/Data
+ * (1/2) 是本内核与启动对象的实体，Runtime/ACPI/MMIO 一律不碰。 */
+static int frame_type_usable(uint32_t type){return type==3u||type==4u||type==7u;}
+static int frame_range(const BootMemory*m,uint64_t kend,uint64_t*lo,uint64_t*hi){
+ if(!m||!frame_type_usable(m->type)||!m->pages||m->pages>UINT64_MAX/SF_FRAME_BYTES)return 0;
+ uint64_t start=m->physical,n=m->pages*SF_FRAME_BYTES;
+ if(start>=SF_KERNEL_WINDOW)return 0;
+ if(n>SF_KERNEL_WINDOW-start)n=SF_KERNEL_WINDOW-start;
+ uint64_t end=start+n;
+ if(end<=SF_LOW_MEMORY)return 0;
+ if(start<SF_LOW_MEMORY)start=SF_LOW_MEMORY;
+ if(kend&&start<kend){
+  if(end<=kend)return 0;
+  start=(kend+SF_FRAME_BYTES-1)&~(uint64_t)(SF_FRAME_BYTES-1);
+ }
+ if(end<=start)return 0;
+ *lo=start;*hi=end;return 1;
+}
+/* 纯规划：统计启动期可用的物理帧数与字节数，不修改分配器状态。 */
+int memory_plan(const SfBootInfo*b,SfMemoryPlan*plan){
+ if(!plan)return SF_INVALID;
+ plan->bytes=0;plan->frames=0;plan->reserved=0;
+ if(!b||!b->memory_map||!b->memory_map_entry_count||b->memory_map_entry_count>2048)return SF_INVALID;
+ uint64_t kend=0;
+#ifndef SF_HOST_TEST
+ kend=(uint64_t)kernel_end;
+#endif
+ BootMemory*map=(void*)b->memory_map;
+ for(uint64_t i=0;i<b->memory_map_entry_count;i++){
+  uint64_t lo,hi;if(!frame_range(&map[i],kend,&lo,&hi))continue;
+  plan->bytes+=hi-lo;plan->frames+=(uint32_t)((hi-lo)/SF_FRAME_BYTES);
+ }
+ plan->reserved=(uint32_t)(SF_FRAME_LIMIT-plan->frames);
+ return SF_OK;
+}
+/* 启动期初始化：先把窗口内全部帧标为占用，再释放固件声明可回收的区间。
+ * 未调用前 guest 分配一律失败（失败关闭），不会误用固件/内核内存。 */
+void memory_init(const SfBootInfo*b){
+#ifdef SF_HOST_TEST
+ SfMemoryPlan p;host_plan_frames=0;host_plan_bytes=0;
+ if(b&&memory_plan(b,&p)==SF_OK){host_plan_frames=p.frames;host_plan_bytes=p.bytes;}
+ for(uint32_t i=0;i<FRAME_SCAN;i++)host_owner[i]=0;
+ frame_total=POOL_PAGES;frame_free=POOL_PAGES;frame_cursor=0;
+#else
+ for(uint32_t i=0;i<FRAME_SCAN/64;i++)frame_used[i]=~0ull;
+ for(uint32_t i=0;i<FRAME_SCAN;i++)frame_owner[i]=0;
+ frame_total=0;frame_free=0;frame_cursor=0;
+ SfMemoryPlan plan;
+ if(memory_plan(b,&plan)==SF_OK){
+  uint64_t kend=(uint64_t)kernel_end;BootMemory*map=(void*)b->memory_map;
+  for(uint64_t e=0;e<b->memory_map_entry_count;e++){
+   uint64_t lo,hi;if(!frame_range(&map[e],kend,&lo,&hi))continue;
+   for(uint64_t a=lo;a<hi;a+=SF_FRAME_BYTES){
+    uint32_t i=(uint32_t)(a/SF_FRAME_BYTES);
+    frame_used[i>>6]&=~(1ull<<(i&63));frame_owner[i]=0;frame_free++;
+   }
+  }
+  frame_total=plan.frames;
+ }
+ frame_ready=1;
+#endif
+}
+uint32_t page_pool_total(void){
+#ifdef SF_HOST_TEST
+ return host_plan_frames?host_plan_frames:frame_total;
+#else
+ return frame_total;
+#endif
+}
+uint32_t page_pool_free(void){
+#ifdef SF_HOST_TEST
+ if(host_plan_frames){uint32_t used=POOL_PAGES-frame_free;return host_plan_frames>used?host_plan_frames-used:0;}
+ uint32_t n=0;for(uint32_t i=0;i<FRAME_SCAN;i++)if(!host_owner[i])n++;return n;
+#else
+ return frame_free;
+#endif
+}
+uint32_t page_pool_used(void){uint32_t total=page_pool_total(),free=page_pool_free();return total>free?total-free:0;}
+/* 启动期进程预算：约每 128 页（512 KiB）槽位保留一个进程，夹在 8..SF_MAX_TASKS。
+ * 256 MiB 机器即可达到 256；极小内存回落到 8 以上，避免零预算。 */
+uint32_t capacity_task_budget(void){
+ uint32_t frames=page_pool_total();if(!frames)return SF_MAX_TASKS;
+ uint32_t b=frames/128;if(b<8)b=8;if(b>SF_MAX_TASKS)b=SF_MAX_TASKS;return b;
+}
 /* 校验 PID 归属：页配额记在进程主线程上。 */
 static Task *page_owner(uint32_t pid){
  if(!pid||pid>INT32_MAX)return 0;
@@ -112,18 +258,29 @@ static Task *page_owner(uint32_t pid){
 /* 分配一页：计入任务页配额（超限返回 0），清零后返回内核虚拟地址。 */
 void *page_alloc(uint32_t pid){
  Task*t=page_owner(pid);if(!t||t->page_count>=t->page_limit)return 0;
- for(unsigned i=0;i<POOL_PAGES;i++)if(!owner[i]){owner[i]=pid;t->page_count++;memset(pool[i],0,4096);return pool[i];}return 0;
+#ifndef SF_HOST_TEST
+ if(!frame_ready)return 0;
+#endif
+ uint32_t start=frame_cursor,total=FRAME_SCAN;
+ for(uint32_t n=0;n<total;n++){
+  uint32_t i=start+n;if(i>=total)i-=total;
+  if(frame_is_used(i))continue;
+  frame_claim(i,pid);frame_cursor=(i+1>=total)?0:i+1;
+  t->page_count++;memset(frame_ptr(i),0,SF_FRAME_BYTES);return frame_ptr(i);
+ }
+ return 0;
 }
 /* 归还单个已分配但尚未映射的页（线程创建失败路径）。 */
 void page_free_phys(uint32_t pid,uint64_t physical){
- if(!pid||physical<(uint64_t)pool||physical>=(uint64_t)pool+sizeof(pool))return;
- unsigned i=(unsigned)((physical-(uint64_t)pool)/4096);if(owner[i]!=pid)return;
- memset(pool[i],0,4096);owner[i]=0;Task*m=page_owner(pid);if(m&&m->page_count)m->page_count--;
+ uint32_t i;if(!pid||!frame_index(physical,&i))return;
+ if(frame_owner_get(i)!=pid)return;
+ memset(frame_ptr(i),0,SF_FRAME_BYTES);frame_release(i);
+ Task*m=page_owner(pid);if(m&&m->page_count)m->page_count--;
 }
 /* 归还任务全部页：逐页清零防泄漏；同时把该 PID 任务页计数归零。 */
 void pages_free(uint32_t pid){
  if(!pid||pid>INT32_MAX)return;
- for(unsigned i=0;i<POOL_PAGES;i++)if(owner[i]==pid){memset(pool[i],0,4096);owner[i]=0;}
+ for(uint32_t i=0;i<FRAME_SCAN;i++)if(frame_owner_get(i)==pid){memset(frame_ptr(i),0,SF_FRAME_BYTES);frame_release(i);}
  /* task_dead marks DEAD before freeing; construction rollback is EMPTY. */
  for(unsigned i=0;i<SF_MAX_THREADS;i++)if(tasks[i].pid==pid)tasks[i].page_count=0;
 }
@@ -183,10 +340,9 @@ int space_unmap_range(Task*t,uint64_t v,uint64_t bytes){
  if((v&4095)||(bytes&4095)||!bytes||v<SF_BASE||v>=0x80000000ull||bytes>0x80000000ull-v)return SF_INVALID;
  Task*m=task_main(t);int freed=0;
  for(uint64_t a=v;a<v+bytes;a+=4096){uint64_t*p=pte(t,a,0);if(!p||!(*p&1))continue;
-  uint64_t physical=*p&0x000ffffffffff000ull;
-  if(physical>=(uint64_t)pool&&physical<(uint64_t)pool+sizeof(pool)){
-   unsigned i=(unsigned)((physical-(uint64_t)pool)/4096);
-   if(owner[i]==t->pid){memset(pool[i],0,4096);owner[i]=0;if(m->page_count)m->page_count--;freed=1;}
+  uint64_t physical=*p&0x000ffffffffff000ull;uint32_t fi;
+  if(frame_index(physical,&fi)&&frame_owner_get(fi)==t->pid){
+   memset(frame_ptr(fi),0,SF_FRAME_BYTES);frame_release(fi);if(m->page_count)m->page_count--;freed=1;
   }
   *p=0;
 #ifndef SF_HOST_TEST

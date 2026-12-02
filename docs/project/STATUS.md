@@ -27,8 +27,8 @@ SpiritFoxOS 已是可启动、可运行模块与签名应用的 x86_64 UEFI 微�
 | 上限 | 当前 | 下一档目标 |
 | --- | --- | --- |
 | CPU | 最多 8 核，QEMU 2 核 | ≥ 4 核真机稳定，x2APIC 与中断亲和 |
-| 任务/线程 | 32 任务 / 64 线程固定槽 | ≥ 256 进程 / ≥ 1024 线程，按预算配置 |
-| 物理内存 | 内核页池 16 MiB；已验证 128–512 MiB | 整机 RAM ≥ 4 GiB，按需分配与回收 |
+| 任务/线程 | 256 任务槽 / 1024 线程槽；进程预算按启动页框数（`frames/128`，夹在 8..256） | ≥ 256 进程 / ≥ 1024 线程，按预算配置 |
+| 物理内存 | 启动期从 EFI 内存图发现可用页框（256 MiB 机型约 193 MiB）；内核窗口固定 1 GiB | 整机 RAM ≥ 4 GiB，按需分配与回收 |
 | 能力/IPC | 32 句柄/任务、64 端点、4096 B 正文 | 按任务预算配置；大消息走共享内存 |
 | 存储容量 | SFRWFS1 最大 256 MiB | ≥ 100 GiB 卷、≥ 100k 文件 |
 | 存储可靠性 | 随机掉电采样、fsck、只读降级 | 1000 次掉电注入、E4 证据 |
@@ -38,7 +38,7 @@ SpiritFoxOS 已是可启动、可运行模块与签名应用的 x86_64 UEFI 微�
 | 性能 | `tools/limits.py` 可重复基线（宿主 IPC/存储 + QEMU 启动） | 启动 ≤ 10 s / 图形 ≤ 20 s；回退 > 10% 阻断 |
 | 可靠性 | QEMU 故障注入 | 72h soak、真机升级回滚、内核转储 |
 
-### 2.1 本机实测基线（2026-11-28）
+### 2.1 本机实测基线（2026-11-29）
 
 `python3 tools/limits.py`（或 `make limits`）一次生成声明上限、宿主基准与 QEMU 启动耗时，
 原始结果写入 `build/limits-baseline.json`，串口输出写入 `build/qemu-baseline.log`。
@@ -57,9 +57,17 @@ SpiritFoxOS 已是可启动、可运行模块与签名应用的 x86_64 UEFI 微�
 | SFRWFS1 mkdir / dir-rename / rmdir | 3637 / 4143 / 4208 ops/s | E1 |
 | SFRWFS1 readdir（899 项，128 目录 × 4 文件） | 1.70 M entry/s | E1 |
 | SFRWFS1 fsck（32 MiB 卷） | 0.5 ms | E1 |
+| 宿主 UDP 帧构造（200 B 载荷） | 1.52 M frames/s（291 MiB/s 载荷） | E1 |
+| 宿主 UDP 帧解析 | 1.54 M frames/s（294 MiB/s 载荷） | E1 |
+| 宿主 UDP 校验和 | 1045.0 MiB/s | E1 |
+| guest UDP 发送（virtio-net + slirp，2000 × 200 B） | 5671 datagram/s、1.1 MiB/s、丢失 0 | E2（256 MiB / q35 / 2 核 TCG） |
+| guest UDP 接收（hostfwd，2000 × 200 B） | 2000/2000、315 KiB/s、丢失 0 | E2（256 MiB / q35 / 2 核 TCG） |
+| guest 软件合成帧率（sf-wm 整屏重绘） | 165.5 fps（200 tick 窗口） | E2（256 MiB / q35 / 2 核 TCG） |
 | QEMU 加电到系统就绪（产品构建） | 5.49 s | E2（256 MiB / q35 / 2 核 TCG） |
 | QEMU 启动到 shell 提示符 | 5.49 s | E2 |
 | QEMU 启动到 `SELFTEST OK`（shell 命令） | 5.55 s | E2 |
+| 容量上限快照（256 MiB QEMU） | 页框 49442（193 MiB）、进程预算 256、线程 1024、端点 64 | E2 |
+| 容量压测（4 KiB 阻塞映像） | 250 个进程后返回 `SF_NO_SPACE`，回收至基线 547 页 | E2 |
 
 产品构建（`make build`）不编译启动自检，`make test` 以测试构建打开
 `SF_BOOT_SELFTEST=1` 运行同一批自检，因此启动数字不含测试开销，测试覆盖不丢失。
@@ -73,24 +81,30 @@ guest 校验所有应答并按 10 ms tick 计时。结果包含一次一包往�
 时间。工作区号和 framebuffer 校验和都须对应这次重绘。显示器扫描刷新率需要独立实测。
 guest 内延迟在 shell 执行 `bench` 测得（`tools/limits.py` 自动执行），与 E1 数字不可直接比较。
 宿主 IPC 和内存卷基准使用高分辨率单调时钟，报告只接受有限数值。
-启动和 IPC 测量分别设有超时，失败时保留 `build/qemu-baseline.log` 供排查。
+启动阶段和 IPC、容量采样阶段各有超时，失败时保留 `build/qemu-baseline.log` 供排查。
 
-原生服务容量测试在运行带持久化卷的 legacy/modern QEMU 中各新增 27 个同时存活的探针，
-随后创建进程返回 `SF_NO_SPACE`。清理后 Root 原能力数量恢复，原生运行时重新启动。
-这是该测试配置下的可用余量，内核仍声明 32 个进程槽。原始结果写入 `build/native-capacity-results.json`。
+网络与图形基准分别由 `tests/qemu/qemu_net_bench.py`、`tests/qemu/qemu_gfx_bench.py`
+独立启动 QEMU 测量，笔记中的数字为 2026-11-29 本机结果；网络包含单向 UDP 发送与接收，
+图形为无显示 std VGA 下的软件合成口径，均不含物理网卡、GPU 或垂直同步。
+
+原生服务容量测试在 legacy/modern QEMU 中读取启动期进程预算，再记录额外同时存活的探针数。
+创建进程达到容量边界时返回 `SF_NO_SPACE`。探针退出后核对 Root 能力计数和原生运行时重启。
+每种配置的实测预算与余量写入 `build/native-capacity-results.json`。
 
 ## 3. 距离下一档上限的主要缺口
 
 按 [路线图](../project/ROADMAP.md) 的 U0–U2，当前最优先的缺口是：
 
-1. **上限度量**：`tools/limits.py` 统一记录声明上限、IPC、存储、QEMU 启动、UDP 回显和工作区重绘；TCP 流式吞吐与显示器刷新率待测。
-2. **容量预算化**：任务/线程/端点/能力槽仍是固定值；物理内存只覆盖内核页池与已测试范围。
+1. **上限度量**：`tools/limits.py` 已统一测量声明上限、宿主 IPC/存储/网络帧路径、guest 内 IPC 往返、UDP 吞吐与回显、图形帧率、工作区重绘与 QEMU 启动耗时。待补 TCP 流式吞吐、显示器刷新率和参考真机基线（E3）。
+2. **容量预算化**：任务/线程/端点槽已预算化并纳入启动期页框发现（`SYS_CAPACITY_INFO` 可查），进程预算随页框数伸缩；剩余缺口是 ≥ 4 GiB 物理内存映射（内核身份映射仍为 0–1 GiB、用户窗口 1–2 GiB）与 x2APIC/CPU 亲和评估。
 3. **可写数据主存储**：SFRWFS1 已接入 `/disk` 并完成目录创建/删除/改名与目录内建文件；配额全流程、100 GiB 级卷与 1000 次掉电验证尚未完成。
 4. **安装与恢复**：尚无真机安装器、分区/引导项管理与救援模式。
 5. **真机矩阵**：真机启动、NVMe/AHCI、xHCI、IOMMU 与电源管理仍以 QEMU 证据为主（E2），未达到 E3/E4。
 
 ## 4. 最近交付
 
+- **2026-11-29**：U1 容量预算化：`SF_MAX_TASKS=256`、`SF_MAX_THREADS=1024`、`SF_ENDPOINT_SLOTS=64`，新增 `SYS_CAPACITY_INFO=46` 与 `SfCapacityInfo`；内核页池由固定 4096 页改为启动期按 EFI 内存图发现（可回收 BootServicesCode/Data 与 Conventional，裁剪到 `[1 MiB,1 GiB)` 并避开内核镜像），进程预算按 `frames/128` 夹在 8..256；新增 `capacity` 查询与 `capacity-stress` 压测命令（用 futex 阻塞映像铺满进程槽，避免自旋导致的 O(N²)）。QEMU 256 MiB 实测 49442 帧 ≈193 MiB、250 进程后 `SF_NO_SPACE`、回收无泄漏（E2）。
+- **2026-11-29**：U0 网络与图形基线补齐：新增 `OP_NET_BENCH=70`（无应答 UDP 批量发送）、`OP_NET_RXBENCH=71`（hostfwd 接收计数）与 `OP_WM_BENCH=115`（2 s 有界整屏重绘），shell 增加 `netbench`、`netrxbench` 与 `gfxbench`；新增宿主 `bench_net`、`qemu_net_bench.py`（宿主 UDP sink 统计到达）与 `qemu_gfx_bench.py`，`make limits` 自动汇总。实测 guest UDP 发送 5671 datagram/s（1.1 MiB/s，0 丢失）、接收 315 KiB/s（0 丢失）、软件合成 165.5 fps（E2）。
 - **2026-11-28**：SFRWFS1 目录操作端到端（Phase 2）：`/disk` 支持 `mkdir/rmdir/mv` 与目录内建文件，namespace 钩子先落盘再改树；追加 `OP_NS_RENAME=229`，ABI 683 项；新增宿主 `test_namespace_rw`（40 项断言）并扩展 `qemu_sfrwfs_test.py` 跨四次启动验证。
 - **2026-11-28**：新增 shell `bench` 与 guest 内 IPC 往返基准，`make limits` 在 `SELFTEST OK` 后自动执行并记录（QEMU/TCG 373.3 µs/round，E2）。
 - **2026-11-28**：启动路径收敛：启动自检改为测试构建专属（`SF_BOOT_SELFTEST`，`make test` 打开），splash 等待 2 s→0.1 s；产品构建加电到系统就绪 17.49 s→5.49 s。

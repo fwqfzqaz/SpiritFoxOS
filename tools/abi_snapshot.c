@@ -112,5 +112,12 @@ int main(void){
  value("offset.SfThreadRequest.clear_tid",offsetof(SfThreadRequest,clear_tid));
  value("width.SfThreadRequest.clear_tid",sizeof(((SfThreadRequest*)0)->clear_tid));
  U(SYS_IPC_STATS);U(SF_IPC_STATS_VERSION);L(SfIpcStats);F(SfIpcStats,size);F(SfIpcStats,version);F(SfIpcStats,send_bytes);F(SfIpcStats,receive_bytes);
+ U(SYS_CAPACITY_INFO);U(SF_CAPACITY_VERSION);
+ U(SF_KERNEL_WINDOW);U(SF_FRAME_BYTES);U(SF_FRAME_LIMIT);U(SF_LOW_MEMORY);U(SF_ENDPOINT_SLOTS);
+ L(SfCapacityInfo);
+ F(SfCapacityInfo,size);F(SfCapacityInfo,version);F(SfCapacityInfo,task_slots);F(SfCapacityInfo,task_budget);
+ F(SfCapacityInfo,thread_slots);F(SfCapacityInfo,endpoint_slots);F(SfCapacityInfo,caps_per_task);
+ F(SfCapacityInfo,page_frames_total);F(SfCapacityInfo,page_frames_free);F(SfCapacityInfo,page_frames_used);
+ F(SfCapacityInfo,message_bytes);F(SfCapacityInfo,reserved);F(SfCapacityInfo,usable_bytes);
  puts("}}");return 0;
 }
