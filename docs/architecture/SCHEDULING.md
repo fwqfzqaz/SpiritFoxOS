@@ -12,7 +12,7 @@
 
 每个线程还持有自己的 `fs_base`（切换时写入 `IA32_FS_BASE`）、兼容入口/帧页/翻译器栈，以及 `clear_tid`（退出时写 0 并唤醒的 futex 地址）。兼容线程的帧页固定在 `SF_COMPAT_FRAME_BASE(0x40500000)` 起每槽 4 KiB 的窗口内，翻译器栈复用该线程用户栈顶；因此多线程可同时停留在上行调用中而互不覆盖。线程退出先把 tid 清零并 `futex_wake`，再解映射用户栈与帧页并释放物理页。
 
-`smp_preempt_all()` 只在在线 CPU 数大于 1 时发送 LAPIC 广播 IPI（vector 33）；BSP 的 PIT 仍只在自己的核上推进 `ticks` 并调用预算窗口重置，AP 由 IPI 进入调度。所有 CPU 的调度、任务表修改、能力的授予/回收都在全局 ticket 自旋锁 `kernel_lock` 内完成；获取锁先 `cli`，因此临界区不可被同核中断重入。
+`smp_preempt_all()` 只在在线 CPU 数大于 1 时发送 LAPIC 广播 IPI（向量 `0x70`）；BSP 的 PIT 在自己的核上推进 `ticks` 并调用预算窗口重置，AP 由 IPI 进入调度。所有 CPU 的调度、任务表修改、能力的授予/回收都在全局 ticket 自旋锁 `kernel_lock` 内完成；获取锁先 `cli`，因此临界区不可被同核中断重入。
 
 ### 选择与唤醒
 
@@ -54,6 +54,20 @@ threads-test         # 创建/回收线程并检查配额与预算
 
 `test_scheduler`、`test_sched_ipc` 覆盖原有选择/老化/唤醒路径；`test_threads` 用实际 `task_new`/`SYS_THREAD_CREATE` 路径覆盖线程创建、共享地址空间、配额拒绝与预算过滤。`qemu_priority_test.py` 在真实 VM 验证优先级；`qemu_smp_test.py` 分别以 `-smp 1` 与 `-smp 2` 启动产品镜像，检查 `SMP: cpus=2`、线程/预算命令输出与关机路径。
 
+2026-12-03 扩展评估使用 QEMU 11.0.92、q35、TCG 和 max CPU。4 核与 8 核均全部上线，
+两轮线程探针和预算操作通过，磁盘字节一致。8 核存储与 virtio-net 共存 VM 通过 INTx、
+DHCP、ARP、ICMP、UDP 和 TCP。可用以下命令复测。
+
+```text
+python tests/qemu/qemu_smp_test.py --cpus 4 8 --report build/smp-matrix-results.json
+python tests/qemu/qemu_net_test.py --disk --cpus 8
+```
+
+本次 QEMU 的 max CPU 对象报告 `x2apic=true`。Core 0 当前读取 MADT type 0，
+通过 xAPIC MMIO 访问 LAPIC 和发送 IPI，IOAPIC 的 PCI INTx 以向量 `0x50` 投递到 BSP。
+调度器从全局可运行线程中选任务。x2APIC 后端需要 MSR 访问与 32 位 APIC ID；
+还需纳入 MADT type 9 与高位中断目的地的验证。[Intel SDM](https://cdrdv2-public.intel.com/874240/325462-090-sdm-vol-1-2abcd-3abcd-4.pdf#page=3589)
+
 尚未实现：线程 join/等待返回值、x2APIC、CPU 热插拔与亲和性绑定；每 CPU 预算窗口只在 BSP 推进，严格硬实时与优先级继承不在当前范围。原有固定期限 RPC 的等待会受新调度影响，协议没有自动延长期限。
 
 ## CPU 上下文边界
@@ -74,11 +88,11 @@ Core 0 的每个执行流（任务主线程或同进程线程）拥有私有、1
 
 ### 多核上下文（SMP）
 
-BSP 在 `smp_init` 中先建立 `cpus[0]` 记录、启用 LAPIC 并把 `GS_BASE`（MSR `0xC0000101`）指向本核 `Cpu`，`cpu_index()` 由此读取核索引，不依赖共享全局。AP 通过 0x8000 的 16→32→64 位 trampoline 进入 `ap_entry_c`，建立自己的 GDT/TSS/故障栈后置 `online`；每 CPU 的 GDT 槽位固定（0x08 代码、0x10 数据、0x28 TSS），TSS 的 `rsp0` 在 `arch_task` 切换时指向该任务的内核栈。IDT 全核共享，定时器中断仍只走 BSP 的 8259/PIT，AP 通过 LAPIC IPI（vector 33/34）参与抢占与 TLB 刷新。
+BSP 在 `smp_init` 中先建立 `cpus[0]` 记录、启用 LAPIC 并把 `GS_BASE`（MSR `0xC0000101`）指向本核 `Cpu`，`cpu_index()` 由此读取核索引，不依赖共享全局。AP 通过 0x8000 的 16→32→64 位 trampoline 进入 `ap_entry_c`，建立自己的 GDT/TSS/故障栈后置 `online`；每 CPU 的 GDT 槽位固定（0x08 代码、0x10 数据、0x28 TSS），TSS 的 `rsp0` 在 `arch_task` 切换时指向该任务的内核栈。IDT 全核共享，定时器中断仍只走 BSP 的 8259/PIT，AP 通过 LAPIC IPI（向量 `0x70` 和 `0x71`）参与抢占与 TLB 刷新。
 
 切换上下文时 `arch_task` 更新 `rsp0`、CR3、FNINIT/FLDENV/FXRSTOR，再 `iretq` 进入用户帧。空闲等待不继续使用刚换出任务的内核栈：每 CPU 有独立 16 KiB 空闲栈，进入前先切到内核地址空间，因此 LAPIC MMIO 页始终可写，进程页表回收不会影响空闲核。LAPIC 基址固定为 `0xFEE00000`，在启动页表、AP 页表和每个任务空间的 3–4 GiB MMIO 窗口中都建立映射；AP 的 LINT0 屏蔽，BSP 保持 ExtINT。
 
-SMP 机制的当前边界：x2APIC、CPU 热插拔、每核独立定时器、中断亲和性与跨核实时保证未实现；验证范围是 `-smp 1` 与 `-smp 2` 的 QEMU q35 TCG。
+SMP 机制的验证范围为 QEMU q35 TCG 的 1、2、4 和 8 核。x2APIC、CPU 热插拔、每核独立定时器、中断亲和性与跨核实时保证待补。
 
 ### 验证范围
 
