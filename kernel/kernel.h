@@ -32,6 +32,13 @@ _Static_assert(SF_CAP_LIMIT_MAX==sizeof(((Task*)0)->caps)/sizeof(Cap),"capabilit
 /* 每 CPU 运行态；cpu_index() 经 GS_BASE 定位本核。 */
 typedef struct {uint32_t index,apic_id,online,bsp;uint64_t boot_stack;} Cpu;
 typedef struct {uint32_t ticket,serving;} KernelLock;
+/* UEFI 传递的内存描述符（与 boot/efi_stub 的 SfBootInfo.memory_map 对齐）。 */
+typedef struct {uint64_t physical,virtual_address,pages,attribute;uint32_t type,reserved;} BootMemory;
+/* 启动期可用内存规划：只统计身份映射窗口 (<1 GiB) 内、低 1 MiB 以上的
+ * 可回收区间（EfiConventionalMemory=7 与 ExitBootServices 后的 BootServices 3/4），
+ * 并排除内核镜像自身。 */
+typedef struct {uint64_t bytes;uint32_t frames,reserved;} SfMemoryPlan;
+extern uint8_t kernel_end[];
 extern Task tasks[SF_MAX_THREADS];extern int cpu_currents[SF_MAX_CPUS];extern uint64_t ticks;
 extern KernelLock kernel_lock;extern Cpu cpus[SF_MAX_CPUS];
 #ifdef SF_HOST_TEST
@@ -69,6 +76,10 @@ void arch_init(void);void arch_cpu_init(unsigned);void arch_load_idt(void);void 
 void idle_loop(void) __attribute__((noreturn));
 void enter_idle(uint64_t,int*,uint64_t) __attribute__((noreturn));
 void *page_alloc(uint32_t);void page_free_phys(uint32_t,uint64_t);void pages_free(uint32_t);uint64_t space_new(uint32_t);
+/* 动态页框池：启动期从固件可用内存发现，分配单位 4 KiB，全部位于 <1 GiB 身份映射。 */
+void memory_init(const SfBootInfo*);int memory_plan(const SfBootInfo*,SfMemoryPlan*);
+uint32_t page_pool_total(void);uint32_t page_pool_free(void);uint32_t page_pool_used(void);
+uint32_t capacity_task_budget(void);
 int space_map(Task*,uint64_t,uint64_t,uint32_t);int user_range(Task*,uint64_t,uint64_t,int);
 void *user_phys(Task*,uint64_t);int copy_in(Task*,void*,uint64_t,size_t);int copy_out(Task*,uint64_t,const void*,size_t);
 int space_unmap_range(Task*,uint64_t,uint64_t);int user_exec(Task*,uint64_t);

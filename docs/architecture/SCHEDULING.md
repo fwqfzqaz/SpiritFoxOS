@@ -4,7 +4,7 @@
 
 ## 任务、线程与 SMP 调度
 
-内核同时支持多 CPU（MADT/LAPIC，`SF_MAX_CPUS=8`）与同进程多线程（`SF_MAX_THREADS=64`，进程上限为 `SF_MAX_TASKS=32`）。调度仍为 100 Hz 抢占、0–3 基础优先级与每四 tick 等待老化，但就绪集合、选中任务和 CPU 归属都带核索引：每个 CPU 在全局内核锁下独立扫描任务表并切换上下文。
+内核同时支持多 CPU（MADT/LAPIC，`SF_MAX_CPUS=8`）与同进程多线程（`SF_MAX_THREADS=1024` 线程槽，`SF_MAX_TASKS=256` 任务槽；进程预算按启动页框数 `frames/128` 推导并夹在 8..256，经 `SYS_CAPACITY_INFO` 只读可见）。调度仍为 100 Hz 抢占、0–3 基础优先级与每四 tick 等待老化，但就绪集合、选中任务和 CPU 归属都带核索引：每个 CPU 在全局内核锁下独立扫描任务表并切换上下文。
 
 ### 线程模型
 

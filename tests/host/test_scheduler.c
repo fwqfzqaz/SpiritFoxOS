@@ -45,7 +45,7 @@ int main(void){
   * one timer tick per actual dispatch, independently of syscall traffic. */
  uint32_t seed=0x591ac7u;unsigned longest=0;
  for(unsigned scenario=0;scenario<1000;scenario++){
-  seed=1664525u*seed+1013904223u;unsigned count=2+seed%(SF_MAX_TASKS-1);ready(count);
+  seed=1664525u*seed+1013904223u;unsigned count=2+seed%31;ready(count);
   uint64_t last[SF_MAX_TASKS]={0};unsigned runs[SF_MAX_TASKS]={0};
   for(unsigned i=0;i<count;i++){seed=1664525u*seed+1013904223u;tasks[i].priority=seed%4;}
   for(unsigned step=1;step<=200;step++){
