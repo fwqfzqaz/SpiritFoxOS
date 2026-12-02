@@ -37,8 +37,8 @@ static long shm_map(Shm*s,Task*t,uint32_t pid){
  if(!owner&&!shm_has(s->grants,s->grant_count,pid))return SF_DENIED;
  uint64_t base=shm_base(s);
  for(uint32_t i=0;i<s->count;i++){
-  void*cur=user_phys(t,base+(uint64_t)i*4096);
-  if(cur){if((uint64_t)cur!=s->phys[i])return SF_INVALID;continue;}
+  uint64_t physical;
+  if(space_lookup(t,base+(uint64_t)i*4096,&physical)){if(physical!=s->phys[i])return SF_INVALID;continue;}
   int r=space_map(t,base+(uint64_t)i*4096,s->phys[i],owner?3:1);
   if(r)return r;
  }
@@ -55,7 +55,7 @@ long shm_syscall(uint64_t nr,uint64_t a,uint64_t b,uint64_t c){
   for(uint32_t i=0;i<n;i++){
    void*p=page_alloc(pid);
    if(!p){for(uint32_t j=0;j<i;j++)page_free_phys(pid,s->phys[j]);return SF_NO_SPACE;}
-   s->phys[i]=(uint64_t)p;
+   s->phys[i]=page_physical(p);
   }
   s->used=1;s->owner=pid;s->slot=(uint32_t)slot;s->count=n;return slot+1;
  }

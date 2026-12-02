@@ -74,9 +74,9 @@ int task_new_limited(const SfLoadPlan*p,int bootstrap,uint32_t pages){
  memset(t->kstack,0,sizeof(t->kstack));
  memset(t->fxstate,0,sizeof(t->fxstate));t->fxstate[0]=0x7f;t->fxstate[1]=3;t->fxstate[24]=0x80;t->fxstate[25]=0x1f;
  t->cr3=space_new(t->pid);if(!t->cr3)goto fail;
- for(unsigned i=0;i<p->count;i++){const SfLoadSegment*s=&p->segments[i];for(uint64_t off=0;off<s->bytes;off+=4096){void*page=page_alloc(t->pid);if(!page||space_map(t,image_base+s->rva+off,(uint64_t)page,s->flags))goto fail;size_t n=s->bytes-off;if(n>4096)n=4096;if(parent){if(copy_in(parent,page,s->data+off,n))goto fail;}else memcpy(page,(void*)(s->data+off),n);}}
- for(uint64_t off=4096;off<=65536;off+=4096){void*page=page_alloc(t->pid);if(!page||space_map(t,SF_STACK-off,(uint64_t)page,3))goto fail;}
- void*arg_page=page_alloc(t->pid);if(!arg_page||space_map(t,SF_ARGS,(uint64_t)arg_page,1))goto fail;
+ for(unsigned i=0;i<p->count;i++){const SfLoadSegment*s=&p->segments[i];for(uint64_t off=0;off<s->bytes;off+=4096){void*page=page_alloc(t->pid);if(!page||space_map(t,image_base+s->rva+off,page_physical(page),s->flags))goto fail;size_t n=s->bytes-off;if(n>4096)n=4096;if(parent){if(copy_in(parent,page,s->data+off,n))goto fail;}else memcpy(page,(void*)(s->data+off),n);}}
+ for(uint64_t off=4096;off<=65536;off+=4096){void*page=page_alloc(t->pid);if(!page||space_map(t,SF_STACK-off,page_physical(page),3))goto fail;}
+ void*arg_page=page_alloc(t->pid);if(!arg_page||space_map(t,SF_ARGS,page_physical(arg_page),1))goto fail;
  SfBootArgs*args=arg_page;args->size=sizeof(*args)+p->arguments.bytes;args->abi_major=1;args->pid=t->pid;args->stdout_cap=1;args->stderr_cap=1;
  args->argc=p->arguments.count;args->envc=p->arguments.env_count;
  if(args->argc)args->argv_offset=sizeof(*args);if(args->envc)args->env_offset=sizeof(*args)+args->argc*4;
@@ -279,12 +279,13 @@ static long syscall(Frame*f){Task*t=&tasks[current];uint64_t a=f->rdi,b=f->rsi,c
   n->fs_base=(r.flags&SF_THREAD_FLAG_TLS)?r.tls:t->fs_base;
   memset(n->kstack,0,sizeof(n->kstack));memset(n->fxstate,0,sizeof(n->fxstate));n->fxstate[0]=0x7f;n->fxstate[1]=3;n->fxstate[24]=0x80;n->fxstate[25]=0x1f;
   uint64_t base=thread_stack(n);unsigned mapped=0;
-  for(uint64_t off=0;off<SF_THREAD_STACK_BYTES;off+=4096){void*p=page_alloc(n->pid);if(!p){space_unmap_range(n,base,mapped);n->state=T_DEAD;return SF_NO_SPACE;}if(space_map(n,base+off,(uint64_t)p,3)){page_free_phys(n->pid,(uint64_t)p);space_unmap_range(n,base,mapped);n->state=T_DEAD;return SF_NO_SPACE;}mapped+=4096;}
+  for(uint64_t off=0;off<SF_THREAD_STACK_BYTES;off+=4096){void*p=page_alloc(n->pid);if(!p){space_unmap_range(n,base,mapped);n->state=T_DEAD;return SF_NO_SPACE;}uint64_t physical=page_physical(p);if(space_map(n,base+off,physical,3)){page_free_phys(n->pid,physical);space_unmap_range(n,base,mapped);n->state=T_DEAD;return SF_NO_SPACE;}mapped+=4096;}
   /* 兼容线程各有一页帧页与一段翻译器栈；主线程由翻译器自行注册。 */
   if(r.flags&SF_THREAD_FLAG_COMPAT){
    void*p=page_alloc(n->pid);if(!p){space_unmap_range(n,base,mapped);n->state=T_DEAD;return SF_NO_SPACE;}
    uint64_t page=SF_COMPAT_FRAME_BASE+(uint64_t)ts*SF_PAGE;
-   if(space_map(n,page,(uint64_t)p,3)){page_free_phys(n->pid,(uint64_t)p);space_unmap_range(n,base,mapped);n->state=T_DEAD;return SF_NO_SPACE;}
+   uint64_t physical=page_physical(p);
+   if(space_map(n,page,physical,3)){page_free_phys(n->pid,physical);space_unmap_range(n,base,mapped);n->state=T_DEAD;return SF_NO_SPACE;}
    n->compat_handler=m->compat_handler;n->compat_frame=page;n->compat_stack=base+SF_THREAD_STACK_BYTES-16;
   }
   n->frame=(Frame*)(n->kstack+sizeof(n->kstack)-sizeof(Frame));memset(n->frame,0,sizeof(Frame));n->frame->rip=r.entry;n->frame->cs=0x1b;n->frame->ss=0x23;n->frame->rflags=0x202;n->frame->rsp=base+SF_THREAD_STACK_BYTES-8;n->frame->rdi=r.argument;
@@ -338,7 +339,7 @@ static long syscall(Frame*f){Task*t=&tasks[current];uint64_t a=f->rdi,b=f->rsi,c
   if(!fb_bytes)return SF_NOT_FOUND;
   if(!user_range(t,a,sizeof(SfFbInfo),1))return SF_INVALID;
   /* 以本任务页表为准判断是否已映射：PID 槽位复用时不会误跳过映射。 */
-  if(!user_phys(t,SF_FB)){int r=space_map_fb(t,SF_FB,fb_physical,fb_bytes);if(r)return r;}
+  if(!space_lookup(t,SF_FB,0)){int r=space_map_fb(t,SF_FB,fb_physical,fb_bytes);if(r)return r;}
   SfFbInfo info={sizeof(info),(uint32_t)fb_width,(uint32_t)fb_height,(uint32_t)fb_pitch,fb_bpp,0,fb_bytes};
   return copy_out(t,a,&info,sizeof(info));
  }

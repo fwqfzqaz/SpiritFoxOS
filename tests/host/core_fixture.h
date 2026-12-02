@@ -23,6 +23,7 @@ void*page_alloc(uint32_t owner){
  if(!t||t->page_count>=t->page_limit)return 0;t->page_count++;
  void*p=mock_pages[allocated++];memset(p,0,4096);return p;
 }
+uint64_t page_physical(const void*address){return (uint64_t)(uintptr_t)address;}
 void page_free_phys(uint32_t owner,uint64_t physical){(void)physical;core_page_free_calls++;for(unsigned i=0;i<SF_MAX_THREADS;i++)if(tasks[i].main&&tasks[i].pid==owner&&tasks[i].page_count)tasks[i].page_count--;}
 void pages_free(uint32_t owner){freed++;freed_pid=owner;for(unsigned i=0;i<SF_MAX_THREADS;i++)if(tasks[i].pid==owner)tasks[i].page_count=0;}uint64_t space_new(uint32_t owner){(void)owner;space_calls++;return 4096;}
 int space_map(Task*t,uint64_t a,uint64_t b,uint32_t flags){(void)t;(void)a;(void)b;(void)flags;ticks+=core_map_tick_step;return core_map_deny?SF_NO_SPACE:0;}
@@ -31,7 +32,7 @@ int user_exec(Task*t,uint64_t v){(void)t;return v>=SF_BASE&&v<SF_BASE+0x1000;}
 int user_range(Task*t,uint64_t a,uint64_t n,int write){(void)t;(void)a;(void)n;(void)write;return 1;}
 /* Core-only tests do not model framebuffer mappings. Fail if a test starts
  * using those paths; actual mappings are exercised by the GUI VM tests. */
-void*user_phys(Task*t,uint64_t v){(void)t;(void)v;abort();}
+int space_lookup(Task*t,uint64_t v,uint64_t*physical){(void)t;(void)v;(void)physical;abort();}
 int space_map_fb(Task*t,uint64_t v,uint64_t physical,uint64_t bytes){(void)t;(void)v;(void)physical;(void)bytes;abort();}
 int copy_in(Task*t,void*d,uint64_t s,size_t n){(void)t;memcpy(d,(void*)(uintptr_t)s,n);return 0;}
 int copy_out(Task*t,uint64_t d,const void*s,size_t n){(void)t;core_copy_out_calls++;if(core_copy_out_denied)return SF_DENIED;memcpy((void*)(uintptr_t)d,s,n);return 0;}
