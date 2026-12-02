@@ -110,6 +110,7 @@ def measure_qemu(memory, *, boot_timeout=240, ipc_timeout=60):
     output = bytearray()
     requested_selftest = False
     requested_bench = False
+    requested_capacity = False
     deadline = start + boot_timeout
     timeout_message = 'limits: QEMU 启动测量超时'
     ipc_line = re.compile(rb'IPC ROUNDTRIP (?:ns_per_round=\d+ iterations=\d+ ticks=\d+|unavailable|failed)\r?\n')
@@ -141,10 +142,17 @@ def measure_qemu(memory, *, boot_timeout=240, ipc_timeout=60):
                 requested_bench = True
                 deadline = time.monotonic() + ipc_timeout
                 timeout_message = 'limits: QEMU IPC 或容量测量超时'
-                # 同一次启动里再取一次容量快照，避免为只读查询多启动一次 QEMU。
-                process.stdin.write(b'bench\ncapacity\n')
+                process.stdin.write(b'bench\n')
                 process.stdin.flush()
-            if requested_bench and ipc_line.search(output) and capacity_line.search(output):
+            if requested_bench and not requested_capacity:
+                ipc_result = ipc_line.search(output)
+                if ipc_result and b'fox> ' in output[ipc_result.end():]:
+                    # While bench is running the guest may drop buffered serial
+                    # input. Wait for the next prompt before sending capacity.
+                    requested_capacity = True
+                    process.stdin.write(b'capacity\n')
+                    process.stdin.flush()
+            if requested_capacity and capacity_line.search(output):
                 break
     finally:
         try:
