@@ -171,8 +171,8 @@ def measure_qemu(memory, *, boot_timeout=240, ipc_timeout=60):
         results['qemu_ipc_roundtrip_ns'] = int(bench.group(1))
         results['qemu_ipc_iterations'] = int(bench.group(2))
     # 启动期页框池发现（`[CAP]` 为十六进制）与 shell `capacity` 快照（十进制）。
-    boot_cap = re.search(rb'\[CAP\] page_frames=([0-9a-f]+) free=([0-9a-f]+) '
-                         rb'tasks=([0-9a-f]+) threads=([0-9a-f]+) endpoints=([0-9a-f]+)',
+    boot_cap = re.search(rb'\[CAP\] page_frames=(?:0x)?([0-9a-f]+) free=(?:0x)?([0-9a-f]+) '
+                         rb'tasks=(?:0x)?([0-9a-f]+) threads=(?:0x)?([0-9a-f]+) endpoints=(?:0x)?([0-9a-f]+)',
                          bytes(output))
     if boot_cap:
         results['qemu_page_frames_total'] = int(boot_cap.group(1), 16)
