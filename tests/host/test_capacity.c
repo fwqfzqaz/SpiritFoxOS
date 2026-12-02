@@ -1,4 +1,4 @@
-/* U1 容量规划：验证启动期内存图解析、低 1 MiB/1 GiB 裁剪、保留区排除、
+/* U1 容量规划：验证启动期内存图解析、物理地址窗口裁剪、保留区排除、
  * 进程预算折算与页配额失败关闭。宿主用与内核相同的 memory.c 代码路径。 */
 #include <stdio.h>
 #include <string.h>
@@ -19,16 +19,17 @@ int main(void){
  entry(1,0x08000000ull,8192,7);
  entry(2,0x00100000ull,256,7);
  entry(3,0x3ff00000ull,4096,7);
- /* 保留类型与 1 GiB 以上的可用内存都必须排除。 */
+ /* 排除保留类型，加入超过 1 GiB 和 4 GiB 的可用内存。 */
  entry(4,0x02000000ull,4096,2);
  entry(5,0x41000000ull,8192,7);
- info.memory_map_entry_count=6;
+ entry(6,0x100000000ull,4096,7);
+ info.memory_map_entry_count=7;
  SfMemoryPlan plan;
  CHECK(memory_plan(&info,&plan)==SF_OK);
- /* 16 + 32 + 1 + 1 = 50 MiB。 */
- CHECK(plan.bytes==50ull*1024*1024);
- CHECK(plan.frames==12800);
- CHECK(plan.reserved==(uint32_t)(SF_FRAME_LIMIT-12800));
+ /* 16 + 32 + 1 + 16 + 32 + 16 = 113 MiB。 */
+ CHECK(plan.bytes==113ull*1024*1024);
+ CHECK(plan.frames==28928);
+ CHECK(plan.reserved==(uint32_t)(SF_PHYSICAL_FRAME_LIMIT-28928));
  /* 空/异常输入必须拒绝，而不是给出乐观结果。 */
  SfBootInfo bad=info;bad.memory_map=0;
  CHECK(memory_plan(&bad,&plan)==SF_INVALID);
@@ -55,12 +56,14 @@ int main(void){
  CHECK(memory_plan(&info,&plan)==SF_BAD_FORMAT&&!plan.frames);
  entry(0,0x01004000ull,0,7);
  CHECK(memory_plan(&info,&plan)==SF_BAD_FORMAT&&!plan.frames);
- /* 整段落在低 1 MiB 或 1 GiB 以上的区间不贡献任何帧。 */
+ /* 排除低 1 MiB 和 8 GiB 以上，保留跨上界描述符的最后一帧。 */
  memset(map,0,sizeof(map));
  entry(0,0x0ull,256,7);
- entry(1,0x40000000ull,4096,7);
+ entry(1,SF_RAM_MAP_LIMIT,4096,7);
  info.memory_map_entry_count=2;
  CHECK(memory_plan(&info,&plan)==SF_OK&&!plan.frames&&!plan.bytes);
+ entry(1,SF_RAM_MAP_LIMIT-SF_FRAME_BYTES,2,7);
+ CHECK(memory_plan(&info,&plan)==SF_OK&&plan.frames==1&&plan.bytes==SF_FRAME_BYTES);
  /* ExitBootServices 后的 BootServicesData(4) 可回收，必须计入。 */
  memset(map,0,sizeof(map));
  entry(0,0x01000000ull,256,4);
@@ -91,6 +94,6 @@ int main(void){
  info.memory_map_entry_count=1;
  memory_init(&info);
  CHECK(page_pool_total()==64&&capacity_task_budget()==8);
- printf("CAPACITY PASS: %u checks; plan/frames/low-1MiB/1GiB clip/reserved/budget/quota\n",checks);
+ printf("CAPACITY PASS: %u checks; high RAM, address windows, reserved ranges, budget and quota\n",checks);
  return 0;
 }

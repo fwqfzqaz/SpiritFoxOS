@@ -38,7 +38,7 @@ static inline int sf_image_base_valid(uint64_t base){return !base||base==SF_BASE
 #define SF_MAX_THREADS 1024
 #endif
 #define SF_MAX_CPUS 8
-/* 内核仅身份映射低 1 GiB；页框分配器只使用该窗口内的固件可用内存。 */
+/* 低位身份映射窗口与其页数。高位 RAM 由内核另行映射。 */
 #define SF_KERNEL_WINDOW 0x40000000ull
 #define SF_FRAME_BYTES 4096u
 #define SF_FRAME_LIMIT (SF_KERNEL_WINDOW/SF_FRAME_BYTES)

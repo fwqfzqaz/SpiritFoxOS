@@ -1,7 +1,7 @@
 /* 上限清单探针：从源码常量生成容量基线，避免文档与代码漂移。
  * tools/limits.py 编译并运行本文件，输出 LIMIT name=value 行。 */
 #include <stdio.h>
-#include "sf.h"
+#include "../../kernel/kernel.h"
 #include "namespace.h"
 #include "sfrw.h"
 #include "net.h"
@@ -15,6 +15,7 @@ int main(void){
  printf("LIMIT sf_task_page_bytes=%llu\n",(unsigned long long)SF_PAGE_LIMIT_MAX*SF_PAGE);
  printf("LIMIT sf_frame_limit=%u\n",(unsigned)SF_FRAME_LIMIT);
  printf("LIMIT sf_kernel_pool_bytes=%llu\n",(unsigned long long)SF_FRAME_LIMIT*SF_FRAME_BYTES);
+ printf("LIMIT sf_ram_map_limit_bytes=%llu\n",(unsigned long long)SF_RAM_MAP_LIMIT);
  printf("LIMIT sf_endpoint_slots=%u\n",SF_ENDPOINT_SLOTS);
  printf("LIMIT sf_msg_bytes=%u\n",SF_MSG_BYTES);
  printf("LIMIT sf_ns_node_max=%u\n",SF_NS_NODE_MAX);

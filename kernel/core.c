@@ -84,7 +84,9 @@ int task_new_limited(const SfLoadPlan*p,int bootstrap,uint32_t pages){
  if(bootstrap||p->grant_bundle){for(uint64_t off=0;off<bundle_bytes;off+=4096)if(space_map(t,SF_BUNDLE+off,bundle_phys+off,1))goto fail;args->bundle=SF_BUNDLE;args->bundle_bytes=bundle_bytes;}
  if(parent){int h;if(p->grant_manager){h=ipc_grant(parent,t,p->grant_manager,RIGHT_SEND);if(h<0)goto fail;args->manager=h;}if(p->grant_service){if(p->service_rights&~7)goto fail;h=ipc_grant(parent,t,p->grant_service,p->service_rights);if(h<0)goto fail;args->service=h;}}
  if(p->grant_device){int r=device_grant(t,p->grant_device,p->device_rights,args);if(r){result=r;goto fail;}}
- t->frame=(Frame*)(t->kstack+sizeof(t->kstack)-sizeof(Frame));memset(t->frame,0,sizeof(Frame));t->frame->rip=image_base+p->entry;t->frame->cs=0x1b;t->frame->ss=0x23;t->frame->rflags=0x202;t->frame->rsp=SF_STACK-8;t->frame->rdi=SF_ARGS;t->frame->rsi=args->size;t->ready_since=ticks;t->state=T_READY;t->exit_status=0;return t->pid;
+ t->frame=(Frame*)(t->kstack+sizeof(t->kstack)-sizeof(Frame));memset(t->frame,0,sizeof(Frame));t->frame->rip=image_base+p->entry;t->frame->cs=0x1b;t->frame->ss=0x23;t->frame->rflags=0x202;t->frame->rsp=SF_STACK-8;t->frame->rdi=SF_ARGS;t->frame->rsi=args->size;t->ready_since=ticks;t->state=T_READY;t->exit_status=0;
+ if(bootstrap){serial("[CAP] bootstrap CR3=");hex(t->cr3);serial("\n");}
+ return t->pid;
 fail: device_release(t);ipc_cleanup(t);pages_free(t->pid);device_forget(t);t->state=T_DEAD;t->exit_status=result;return result;
 }
 int task_new(const SfLoadPlan*p,int bootstrap){return task_new_limited(p,bootstrap,SF_PAGE_LIMIT_MAX);}
@@ -476,8 +478,7 @@ void kernel_main(SfBootInfo*b){
  if((uint64_t)b<0x40000000ull&&b->magic==0x5f1f0f05)console_fb_init(b->framebuffer_base,b->framebuffer_size,b->width,b->height,b->pitch,b->bpp);
  serial("\nSpiritFoxOS Core 0 / ABI 1\n");
  validate_boot_info(b);
- /* 页框池必须在任何 task_new/page_alloc 之前建立：从固件内存图发现低 1 GiB
-  * 可用区间；未初始化前分配失败关闭。 */
+ /* 从固件内存图建立页框池，然后才允许 task_new/page_alloc。 */
  memory_init(b);
  serial("[CAP] page_frames=");hex(page_pool_total());serial(" free=");hex(page_pool_free());
  serial(" tasks=");hex(capacity_task_budget());serial(" threads=");hex(SF_MAX_THREADS);

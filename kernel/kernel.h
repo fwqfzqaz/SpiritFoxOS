@@ -77,7 +77,9 @@ void idle_loop(void) __attribute__((noreturn));
 void enter_idle(uint64_t,int*,uint64_t) __attribute__((noreturn));
 void *page_alloc(uint32_t);uint64_t page_physical(const void*);
 void page_free_phys(uint32_t,uint64_t);void pages_free(uint32_t);uint64_t space_new(uint32_t);
-/* 动态页框池：启动期从固件可用内存发现，分配单位 4 KiB，全部位于 <1 GiB 身份映射。 */
+/* 动态页框池：启动期从固件可用内存发现，分配单位 4 KiB。 */
+#define SF_RAM_MAP_LIMIT (8ull<<30)
+#define SF_PHYSICAL_FRAME_LIMIT (SF_RAM_MAP_LIMIT/SF_FRAME_BYTES)
 void memory_init(const SfBootInfo*);int memory_plan(const SfBootInfo*,SfMemoryPlan*);
 uint32_t page_pool_total(void);uint32_t page_pool_free(void);uint32_t page_pool_used(void);
 uint32_t capacity_task_budget(void);
