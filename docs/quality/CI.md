@@ -154,6 +154,8 @@ python3 tools/test.py --host-only
 
 Linux 如需完整 VM 验证，改用 `python3 tools/test.py`；只有完整测试通过才运行 `python3 tools/package_release.py`。`--skip-build` 仅适合已用完全相同源码/策略构建的本地复测，不能用来绕过 CI 的初始构建。两个工作流均没有 `workflow_dispatch`：通过 push/PR 自动触发，或对相同旧提交使用 Actions 的 Re-run；旧失败提交的重跑不会包含新修复。
 
+`tools/test.py` 在整个测试进程树中启用 `SPIRITFOX_BOOT_SELFTEST=1`。信任策略用例的临时构建和恢复构建继承同一设置；直接运行 `tools/build.py` 仍默认生成关闭启动自检的产品镜像。用 `--skip-build` 跑 QEMU 前，应先准备相同源码和信任策略的测试镜像。
+
 ## 判断失败发生在哪一层
 
 1. 打开最新提交对应的 Actions run，确认提交 SHA、事件与 attempt，展开第一个失败步骤；后续跳过的打包步骤通常不是根因。
