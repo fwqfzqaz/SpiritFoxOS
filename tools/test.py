@@ -17,12 +17,13 @@ parser.add_argument('--skip-build', action='store_true')
 parser.add_argument('--host-only', action='store_true')
 args = parser.parse_args()
 started = time.time()
+# Trust-policy scenarios rebuild and restore images through nested subprocesses.
+# Keep the same boot selftests enabled for the initial and all fixture builds.
+os.environ['SPIRITFOX_BOOT_SELFTEST'] = '1'
 if not args.skip_build:
     # Keep Crypto()/sfcrypto.dll out of this long-lived parent process: on
     # Windows a loaded DLL blocks the trust-policy tests from rebuilding it.
-    # 完整测试门禁使用测试构建：启动自检随镜像编译，产品构建默认关闭。
-    env = dict(os.environ, SPIRITFOX_BOOT_SELFTEST='1')
-    subprocess.run([sys.executable, str(ROOT / 'tools' / 'build.py')], check=True, env=env)
+    subprocess.run([sys.executable, str(ROOT / 'tools' / 'build.py')], check=True)
 def host_test(name,*sources,no_unused=False,include_services=False):
     flags=['-target',build.HOST,'-g0','-O2','-Wall','-Wextra','-Werror','-DSF_HOST_TEST']
     if no_unused: flags.append('-Wno-unused-parameter')
