@@ -21,6 +21,20 @@ def capacity(vm):
     assert match,'malformed capacity line'
     return tuple(int(x) for x in match.groups())
 
+def check_large_guest(source):
+    disk = ROOT/'build/capacity-large.img'
+    disk.write_bytes(source)
+    vm = VM(disk,'capacity-large',memory=1536)
+    try:
+        vm.boot()
+        budget, slots, threads, _, _, used, total, free, usable = capacity(vm)
+        assert (budget,slots,threads)==(256,256,1024)
+        assert 131072 < total and used+free==total
+        vm.command('echo','echo: ping')
+    finally:
+        vm.close()
+    return {'guest_memory_mib':1536,'page_frames_total':total,'usable_mib':usable}
+
 def run():
     report = ROOT/'build/thread-capacity-results.json'
     report.unlink(missing_ok=True)
@@ -74,7 +88,7 @@ def run():
     finally:
         vm.close()
     result = {'thread_slots':threads,'total_pages':total,'used_pages_before':used_after,
-              'stop':'SF_NO_SPACE','rounds':rounds}
+              'stop':'SF_NO_SPACE','rounds':rounds,'large_guest_boot':check_large_guest(source)}
     report.write_text(json.dumps(result,indent=2)+'\n',encoding='utf-8')
     print('THREAD CAPACITY QEMU PASS: %d worker threads across %d live processes, '
           'two fill/reclaim cycles' % (workers,processes),flush=True)
