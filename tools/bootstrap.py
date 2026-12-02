@@ -15,6 +15,12 @@ STORE.mkdir(exist_ok=True)
 os.environ['TEMP'] = os.environ['TMP'] = str(ROOT / '.cache')
 LINUX = os.uname().sysname == 'Linux' if hasattr(os, 'uname') else False
 ZIG_BIN = STORE / 'zig' / ('zig' if LINUX else 'zig.exe')
+# The publisher rotates builds out of the top-level Windows directory.
+QEMU_WINDOWS_URL = 'https://qemu.weilnetz.de/w64/2026/qemu-w64-setup-20260729.exe'
+QEMU_WINDOWS_SHA512 = (
+    'be7b21c9cc3a2b4e09438237b7dc36ce23e805e9d45f60cfa64f317b08f4a24f'
+    '029c7b0203a4535c0c54cb17c364adc0de0410f2c27e31f8dbebf7d58de153e4'
+)
 
 
 def fetch(url, name, digest=None, algorithm='sha256'):
@@ -67,9 +73,7 @@ def qemu():
         return
     if (STORE / 'qemu' / 'qemu-system-x86_64.exe').exists():
         return
-    base = 'https://qemu.weilnetz.de/w64/qemu-w64-setup-20260729'
-    digest = urllib.request.urlopen(base + '.sha512').read().decode().split()[0]
-    archive = fetch(base + '.exe', 'qemu.exe', digest, 'sha512')
+    archive = fetch(QEMU_WINDOWS_URL, 'qemu.exe', QEMU_WINDOWS_SHA512, 'sha512')
     seven = fetch('https://www.7-zip.org/a/7zr.exe', '7zr.exe', '256feca8e274e5da655e2a284fabafd9f554365eb164862089dacd4e8276d282')
     extra = fetch('https://www.7-zip.org/a/7z2301-extra.7z', '7z-extra.7z', 'db3a1cbe57a26fac81b65c6a2d23feaecdeede3e4c1fe8fb93a7b91d72d1094c')
     subprocess.run([str(seven), 'x', str(extra), '-o' + str(STORE / '7zip'), '-y'], check=True, stdout=subprocess.DEVNULL)
