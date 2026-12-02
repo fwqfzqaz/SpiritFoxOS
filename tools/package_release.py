@@ -448,14 +448,19 @@ if (result.get('persist_quiescence_client_checks')!=386 or result.get('persist_q
     not quiescence.get('base_disk_unchanged') or not quiescence.get('advisory_only') or
     quiescence.get('service_stop_restart_tested') is not False):
     raise SystemExit('Run authenticated Persist quiescence client/volume/ledger and actual trial/busy QEMU regressions before packaging')
-if result.get('abi_snapshot_host_tests') != 9 or result.get('abi_snapshot_entries') != 682:
+abi_reference_bytes = abi_reference.read_bytes()
+abi_capture_bytes = abi_capture.read_bytes()
+abi_snapshot = json.loads(abi_reference_bytes)
+if result.get('abi_snapshot_host_tests') != 9 or result.get('abi_snapshot_entries') != len(abi_snapshot['values']):
     raise SystemExit('Run compiled ABI capture, offline comparison and header-drift regressions before packaging')
 if result.get('ipc_copy_host_checks') != 10041 or result.get('ipc_stats_control_host_checks') != 6001 or result.get('ipc_copy_profile') != 'successful-user-copy-bytes-v1' or not result.get('ipc_stats_qemu') or result.get('ipc_stats_qemu_boots') != 2:
     raise SystemExit('Run actual IPC copy event/control oracles and both production stats VM transports before packaging')
 if result.get('memory_quota_host_checks') != 298045 or result.get('page_limit_host_checks') != 3033 or result.get('memory_quota_profile') != 'private-pool-pages-v1' or not result.get('page_quota_qemu') or result.get('page_quota_qemu_boots') != 2:
     raise SystemExit('Run actual pool-page accounting, limited-spawn/control and both production quota VM transports before packaging')
-if result.get('abi_reference_sha256') != hashlib.sha256(abi_reference.read_bytes()).hexdigest() or result.get('abi_capture_sha256') != hashlib.sha256(abi_capture.read_bytes()).hexdigest():
+if result.get('abi_reference_sha256') != hashlib.sha256(abi_reference_bytes).hexdigest() or result.get('abi_capture_sha256') != hashlib.sha256(abi_capture_bytes).hexdigest():
     raise SystemExit('ABI reference or capture changed since validation')
+if json.loads(abi_capture_bytes) != abi_snapshot:
+    raise SystemExit('Compiled ABI capture differs from the committed reference')
 for name in ['esp/EFI/BOOT/BOOTX64.EFI','storage.img','persistent.img','development.pub','application.pub','backup.pub','trust-policy.json']:
     actual = hashlib.sha256((BUILD/name).read_bytes()).hexdigest()
     if result.get('artifacts_sha256',{}).get(name) != actual:
