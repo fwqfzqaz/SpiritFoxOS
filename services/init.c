@@ -218,6 +218,34 @@ static int parse_uint(const char*text,unsigned max,unsigned*out){
  *out=value;return SF_OK;
 }
 static char* split_space(char*text){while(*text&&*text!=' ')text++;return *text?text:0;}
+/* One in-flight UDP request at a time. Exclude the warmup and console I/O. */
+static void net_echo_bench_line(const char*text){
+ enum { ROUNDS=128, MAX_TICKS=3000 };
+ uint16_t port;
+ if(parse_port(text,&port)){sf_log("netechobench: invalid port\n");return;}
+ if(!net_ready||!net_info.gateway){sf_log("netechobench: network unavailable\n");return;}
+
+ SfNetPacket sent={.ip=net_info.gateway,.port=port,.bytes=SF_NET_PAYLOAD_MAX};
+ uint64_t start=0;
+ for(unsigned round=0;round<=ROUNDS;round++){
+  if(round==1)start=sf_ticks();
+  if(round>1&&sf_ticks()-start>=MAX_TICKS){sf_log("netechobench: timed out\n");return;}
+  for(unsigned i=0;i<sizeof(sent.data);i++)sent.data[i]=(uint8_t)(round+i);
+  SfMessage message;
+  sf_message(&message,OP_NET_UDP,0);
+  message.length=sizeof(sent);
+  memcpy(message.data,&sent,sizeof(sent));
+  int result=net_call(&message);
+  if(result||message.length!=sizeof(sent)||memcmp(message.data,&sent,sizeof(sent))){
+   sf_log("netechobench: exchange failed\n");return;
+  }
+ }
+ uint64_t ticks=sf_ticks()-start;
+ if(!ticks||ticks>MAX_TICKS){sf_log("netechobench: invalid measurement time\n");return;}
+ sf_log("UDP ECHO BENCH rounds=");sf_number(ROUNDS);
+ sf_log(" payload=");sf_number(sizeof(sent.data));
+ sf_log(" ticks=");sf_number(ticks);sf_log("\n");
+}
 static void net_packet_line(char*line,uint32_t opcode,const char*name){
  char*second=split_space(line);
  if(!second){sf_log(name);sf_log(": expected <ip> <port> <text>\n");return;}
@@ -1904,6 +1932,7 @@ static void command(char*line){
  else if(!strcmp(line,"modules")){sf_log("sf-init ACTIVE pinned; sf-native ");sf_log(manager.modules[runtime_slot].state==MOD_ACTIVE?"ACTIVE":"STOPPED");sf_log("; echo ");sf_log(manager.modules[echo_slot].state==MOD_ACTIVE?"ACTIVE\n":"STOPPED\n");}
  else if(!strcmp(line,"echo")){sf_log(echo_call(echo_ep,echo_pid)==0?"echo: ping\n":"echo: service unavailable\n");}
  else if(!strcmp(line,"ifconfig"))net_status();
+ else if(!memcmp(line,"netechobench ",13))net_echo_bench_line(line+13);
  else if(!strcmp(line,"dhcp"))net_dhcp_line();
  else if(!memcmp(line,"ping ",5))net_ping_line(line+5);
  else if(!memcmp(line,"udp ",4))net_packet_line(line+4,OP_NET_UDP,"udp");

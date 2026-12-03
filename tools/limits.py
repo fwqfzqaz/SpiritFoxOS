@@ -11,16 +11,19 @@
    另起两次启动分别测量 virtio-net UDP 发送吞吐与 sf-wm 软件合成帧率。
 
 结果写入 build/limits-baseline.json；用 --host-only 跳过 QEMU。
+--network 增测 UDP 回显，--graphics 增测工作区重绘。
 """
 import argparse
 import json
+import math
 import os
 import platform
+import queue
 import re
 import shutil
 import subprocess
 import sys
-import sys
+import threading
 import time
 from pathlib import Path
 
@@ -30,10 +33,14 @@ import build
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--host-only', action='store_true', help='只跑宿主基准，不启动 QEMU')
+parser.add_argument('--network', action='store_true', help='另外跑 QEMU UDP 回显基准')
+parser.add_argument('--graphics', action='store_true', help='另外跑 QEMU 工作区重绘基准')
 parser.add_argument('--memory', type=int, default=256, help='QEMU 内存 MiB（默认 256）')
 parser.add_argument('--iterations', type=int, default=200000, help='IPC 往返次数（默认 200000）')
 parser.add_argument('--json', default='build/limits-baseline.json', help='结果 JSON 路径')
 args = parser.parse_args()
+if args.host_only and (args.network or args.graphics):
+    parser.error('--network and --graphics need QEMU and cannot be used with --host-only')
 
 
 def measured(name, sources, link=(), run_args=()):
@@ -55,13 +62,16 @@ def measured(name, sources, link=(), run_args=()):
             if line.startswith(prefix):
                 key, _, raw = line[len(prefix):].partition('=')
                 try:
-                    values[key] = int(raw)
+                    value = int(raw)
                 except ValueError:
-                    values[key] = float(raw)
+                    value = float(raw)
+                if isinstance(value, float) and not math.isfinite(value):
+                    raise SystemExit(f'bench {name} reported nonfinite {key}: {raw}')
+                values[key] = value
     return values
 
 
-def measure_qemu(memory):
+def measure_qemu(memory, *, boot_timeout=240, ipc_timeout=60):
     """测量 QEMU 启动到关键标记的墙钟时间；不可用或镜像缺失时返回空。"""
     sys.path.insert(0, str(ROOT / 'tests' / 'qemu'))
     import qemu_test as qemu
@@ -86,17 +96,38 @@ def measure_qemu(memory):
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, bufsize=0)
     start = time.monotonic()
+    chunks = queue.Queue()
+
+    def read_serial():
+        try:
+            while data := process.stdout.read(4096):
+                chunks.put((time.monotonic(), data))
+        finally:
+            chunks.put((time.monotonic(), b''))
+
+    reader = threading.Thread(target=read_serial, daemon=True)
+    reader.start()
     output = bytearray()
     requested_selftest = False
     requested_bench = False
-    bench_at = None
+    requested_capacity = False
+    deadline = start + boot_timeout
+    timeout_message = 'limits: QEMU 启动测量超时'
+    ipc_line = re.compile(rb'IPC ROUNDTRIP (?:ns_per_round=\d+ iterations=\d+ ticks=\d+|unavailable|failed)\r?\n')
+    capacity_line = re.compile(rb'capacity: tasks=(\d+)/(\d+) threads=(\d+) endpoints=(\d+) caps=(\d+) '
+                               rb'pages=(\d+)/(\d+) free=(\d+) usable=(\d+)MiB\r?\n')
     try:
-        while process.poll() is None:
-            data = process.stdout.read(1)
+        while True:
+            try:
+                received, data = chunks.get(timeout=max(0, deadline - time.monotonic()))
+            except queue.Empty:
+                raise SystemExit(timeout_message) from None
             if not data:
-                break
+                raise SystemExit('limits: QEMU 在完成测量前退出')
             output.extend(data)
-            elapsed = (time.monotonic() - start) * 1000.0
+            if received > deadline:
+                raise SystemExit(timeout_message)
+            elapsed = (received - start) * 1000.0
             for key, marker in markers:
                 if key not in seen and marker in output:
                     seen.add(key)
@@ -109,31 +140,39 @@ def measure_qemu(memory):
                 process.stdin.flush()
             if 'qemu_boot_ms_selftest' in seen and not requested_bench:
                 requested_bench = True
-                bench_at = elapsed
-                # 同一次启动里再取一次容量快照，避免为只读查询多启动一次 QEMU。
-                process.stdin.write(b'bench\ncapacity\n')
+                deadline = time.monotonic() + ipc_timeout
+                timeout_message = 'limits: QEMU IPC 或容量测量超时'
+                process.stdin.write(b'bench\n')
                 process.stdin.flush()
-            if 'qemu_boot_ms_selftest' in seen and re.search(
-                    rb'IPC ROUNDTRIP (?:ns_per_round=\d+ iterations=\d+ ticks=\d+|unavailable|failed)\r?\n',
-                    bytes(output)):
+            if requested_bench and not requested_capacity:
+                ipc_result = ipc_line.search(output)
+                if ipc_result and b'fox> ' in output[ipc_result.end():]:
+                    # While bench is running the guest may drop buffered serial
+                    # input. Wait for the next prompt before sending capacity.
+                    requested_capacity = True
+                    process.stdin.write(b'capacity\n')
+                    process.stdin.flush()
+            if requested_capacity and capacity_line.search(output):
                 break
-            if bench_at is not None and elapsed - bench_at > 60000.0:
-                break
-            if elapsed > 240000.0:
-                raise SystemExit('limits: QEMU 启动测量超时')
     finally:
-        if process.poll() is None:
-            process.kill()
+        try:
+            if process.poll() is None:
+                process.kill()
             process.wait(timeout=5)
-    (ROOT / 'build' / 'qemu-baseline.log').write_bytes(bytes(output))
+            reader.join(timeout=1)
+            while not chunks.empty():
+                _, data = chunks.get_nowait()
+                output.extend(data)
+        finally:
+            (ROOT / 'build' / 'qemu-baseline.log').write_bytes(bytes(output))
     results['qemu_memory_mib'] = memory
     bench = re.search(rb'IPC ROUNDTRIP ns_per_round=(\d+) iterations=(\d+) ticks=(\d+)', bytes(output))
     if bench:
         results['qemu_ipc_roundtrip_ns'] = int(bench.group(1))
         results['qemu_ipc_iterations'] = int(bench.group(2))
     # 启动期页框池发现（`[CAP]` 为十六进制）与 shell `capacity` 快照（十进制）。
-    boot_cap = re.search(rb'\[CAP\] page_frames=([0-9a-f]+) free=([0-9a-f]+) '
-                         rb'tasks=([0-9a-f]+) threads=([0-9a-f]+) endpoints=([0-9a-f]+)',
+    boot_cap = re.search(rb'\[CAP\] page_frames=(?:0x)?([0-9a-f]+) free=(?:0x)?([0-9a-f]+) '
+                         rb'tasks=(?:0x)?([0-9a-f]+) threads=(?:0x)?([0-9a-f]+) endpoints=(?:0x)?([0-9a-f]+)',
                          bytes(output))
     if boot_cap:
         results['qemu_page_frames_total'] = int(boot_cap.group(1), 16)
@@ -141,8 +180,7 @@ def measure_qemu(memory):
         results['qemu_task_budget'] = int(boot_cap.group(3), 16)
         results['qemu_thread_slots'] = int(boot_cap.group(4), 16)
         results['qemu_endpoint_slots'] = int(boot_cap.group(5), 16)
-    cap = re.search(rb'capacity: tasks=(\d+)/(\d+) threads=(\d+) endpoints=(\d+) caps=(\d+) '
-                    rb'pages=(\d+)/(\d+) free=(\d+) usable=(\d+)MiB', bytes(output))
+    cap = capacity_line.search(output)
     if cap:
         results['qemu_capacity_task_budget'] = int(cap.group(1))
         results['qemu_capacity_task_slots'] = int(cap.group(2))
@@ -186,6 +224,12 @@ metrics.update(measured('bench_net', ['tests/host/bench_net.c'],
 if not args.host_only:
     metrics.update(measure_qemu(args.memory))
     metrics.update(measure_qemu_devices())
+if args.network:
+    import qemu_net_test
+    metrics.update(qemu_net_test.main(benchmark=True))
+if args.graphics:
+    import qemu_gui_test
+    metrics.update(qemu_gui_test.main(benchmark=True))
 
 report = {
     'generated': time.strftime('%Y-%m-%dT%H:%M:%S%z'),
@@ -197,7 +241,7 @@ report = {
     'metrics': metrics,
 }
 path = ROOT / args.json
-path.write_text(json.dumps(report, indent=1, sort_keys=True) + '\n')
+path.write_text(json.dumps(report, indent=1, sort_keys=True, allow_nan=False) + '\n')
 
 rows = [
     ('任务槽', metrics.get('sf_max_tasks'), '个'),
@@ -218,6 +262,11 @@ rows = [
     ('网络连接', metrics.get('sf_net_conn_max'), '个'),
     ('IPC 往返延迟', metrics.get('ipc_roundtrip_ns'), 'ns'),
     ('guest 内 IPC 往返', metrics.get('qemu_ipc_roundtrip_ns'), 'ns'),
+    ('guest UDP 回显有效载荷', metrics.get('qemu_udp_echo_rx_kbps'), 'kbit/s'),
+    ('guest UDP 回显往返', metrics.get('qemu_udp_echo_mean_us'), 'us'),
+    ('工作区切换重绘', metrics.get('qemu_wm_switches_per_s'), '次/s'),
+    ('点击至重绘 p50', metrics.get('qemu_wm_click_to_redraw_p50_ms'), 'ms'),
+    ('点击至重绘 p95', metrics.get('qemu_wm_click_to_redraw_p95_ms'), 'ms'),
     ('SFRWFS1 顺序写', metrics.get('sfrw_write_mib_per_s'), 'MiB/s'),
     ('SFRWFS1 顺序读', metrics.get('sfrw_read_mib_per_s'), 'MiB/s'),
     ('SFRWFS1 每块写入', metrics.get('sfrw_write_us_per_block'), 'us'),

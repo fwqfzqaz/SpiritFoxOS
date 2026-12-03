@@ -48,6 +48,8 @@ SpiritFoxOS 已是可启动、可运行模块与签名应用的 x86_64 UEFI 微�
 | --- | --- | --- |
 | IPC 往返延迟（4096 B 正文） | 392.0 ns/round | E1（宿主 CPU） |
 | guest 内 IPC 往返（含系统调用、调度与跨 vCPU 唤醒） | 373.3 µs/round | E2（256 MiB / q35 / 2 核 TCG） |
+| guest UDP 回显（128 次、单请求、248 B） | 1.59 Mbit/s 接收有效载荷，平均往返 1.25 ms | E2（128 MiB / q35 / 2 核 TCG、slirp） |
+| 图形工作区切换（32 次整屏重绘） | 4.84 次/s，点击至重绘 p50 39.44 ms、p95 46.46 ms | E2（1280 × 800、256 MiB / q35 / 2 核 TCG） |
 | SFRWFS1 顺序写（4 KiB，128 块写回窗口） | 72.2 MiB/s（54 µs/块） | E1（内存设备） |
 | SFRWFS1 写后 fsync | 0.2 ms | E1（内存设备） |
 | SFRWFS1 顺序读 | 6198 MiB/s | E1（内存设备） |
@@ -73,17 +75,23 @@ SpiritFoxOS 已是可启动、可运行模块与签名应用的 x86_64 UEFI 微�
 4 KiB 小块顺序写从 18.7 MiB/s 提升到 71.9 MiB/s，代价是崩溃最多丢失最近
 128 块未提交写入（元数据操作与 `fsync` 仍立即提交）。
 
-已覆盖容量、IPC（宿主与 guest 内）、存储、启动、网络 UDP 吞吐与图形软件合成帧率。
+`python3 tools/limits.py --network` 同时记录 UDP 回显，宿主仅在回环地址响应，
+guest 校验所有应答并按 10 ms tick 计时。结果包含一次一包往返的开销，TCP 流式吞吐仍待测量。
+`python3 tools/limits.py --graphics` 记录工作区切换速度，以及从 QMP 点击到收到校验和的
+时间。工作区号和 framebuffer 校验和都须对应这次重绘。显示器扫描刷新率需要独立实测。
 guest 内延迟在 shell 执行 `bench` 测得（`tools/limits.py` 自动执行），与 E1 数字不可直接比较。
+宿主 IPC 和内存卷基准使用高分辨率单调时钟，报告只接受有限数值。
+启动阶段和 IPC、容量采样阶段各有超时，失败时保留 `build/qemu-baseline.log` 供排查。
+
 网络与图形基准分别由 `tests/qemu/qemu_net_bench.py`、`tests/qemu/qemu_gfx_bench.py`
-独立启动 QEMU 测量，笔记中的数字为 2026-11-29 本机结果；网络为单向 UDP 发送口径，
+独立启动 QEMU 测量，笔记中的数字为 2026-11-29 本机结果；网络包含单向 UDP 发送与接收，
 图形为无显示 std VGA 下的软件合成口径，均不含物理网卡、GPU 或垂直同步。
 
 ## 3. 距离下一档上限的主要缺口
 
 按 [路线图](../project/ROADMAP.md) 的 U0–U2，当前最优先的缺口是：
 
-1. **上限度量**：`tools/limits.py` 已统一测量声明上限、宿主 IPC/存储/网络帧路径、guest 内 IPC 往返、UDP 吞吐、图形帧率与 QEMU 启动耗时；U0 剩余项是参考真机基线（E3）。
+1. **上限度量**：`tools/limits.py` 已统一测量声明上限、宿主 IPC/存储/网络帧路径、guest 内 IPC 往返、UDP 吞吐与回显、图形帧率、工作区重绘与 QEMU 启动耗时。待补 TCP 流式吞吐、显示器刷新率和参考真机基线（E3）。
 2. **容量预算化**：任务/线程/端点槽已预算化并纳入启动期页框发现（`SYS_CAPACITY_INFO` 可查），进程预算随页框数伸缩；剩余缺口是 ≥ 4 GiB 物理内存映射（内核身份映射仍为 0–1 GiB、用户窗口 1–2 GiB）与 x2APIC/CPU 亲和评估。
 3. **可写数据主存储**：SFRWFS1 已接入 `/disk` 并完成目录创建/删除/改名与目录内建文件；配额全流程、100 GiB 级卷与 1000 次掉电验证尚未完成。
 4. **安装与恢复**：尚无真机安装器、分区/引导项管理与救援模式。

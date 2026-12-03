@@ -71,24 +71,51 @@ def tcp_echo_server(stop):
         server.close()
 
 
-def main(disk=False):
+def udp_benchmark_server(server, stop):
+    with server:
+        while not stop.is_set():
+            try:
+                data, peer = server.recvfrom(512)
+            except socket.timeout:
+                continue
+            server.sendto(data, peer)
+
+
+def main(disk=False, benchmark=False):
     if not qemu_test.QEMU or not qemu_test.FIRMWARE:
         raise RuntimeError('Linux needs qemu-system-x86_64 and OVMF (ovmf package) installed')
     os.chdir(ROOT)
     os.environ['TMPDIR'] = os.environ['TEMP'] = os.environ['TMP'] = str(ROOT / '.cache')
     shutil.copyfile(qemu_test.VARS_SRC, ROOT / 'build/OVMF_VARS.fd')
     stop = threading.Event()
-    server = threading.Thread(target=udp_echo_server, args=(stop,), daemon=True)
-    server.start()
-    stream = threading.Thread(target=tcp_echo_server, args=(stop,), daemon=True)
-    stream.start()
+    if benchmark:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sock.bind(('127.0.0.1', 0))
+            sock.settimeout(.2)
+            benchmark_port = sock.getsockname()[1]
+        except OSError:
+            sock.close()
+            raise
+        servers = [threading.Thread(target=udp_benchmark_server, args=(sock, stop), daemon=True)]
+    else:
+        servers = [threading.Thread(target=server, args=(stop,), daemon=True)
+                   for server in (udp_echo_server, tcp_echo_server)]
     args = qemu_test.command(memory=256 if disk else 128,
                              disk=(ROOT / 'build/storage.img') if disk else None)
     index = args.index('-net')
     assert args[index + 1] == 'none'
     args[index:index + 2] = ['-netdev', 'user,id=net0']
     args += ['-device', 'virtio-net-pci,netdev=net0,disable-modern=on,disable-legacy=off,addr=0x6']
-    process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0, cwd=ROOT)
+    try:
+        process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, bufsize=0, cwd=ROOT)
+    except OSError:
+        if benchmark:
+            sock.close()
+        raise
+    for server in servers:
+        server.start()
     chunks = queue.Queue()
     output = bytearray()
     def read():
@@ -119,6 +146,12 @@ def main(disk=False):
         wait(marker, start, timeout)
         return bytes(output[start:])
 
+    def shutdown():
+        command('shutdown', 'SHUTDOWN OK')
+        code = process.wait(timeout=10)
+        if code != 1:
+            raise RuntimeError('Unexpected QEMU exit code ' + str(code))
+
     try:
         label = 'disk+net' if disk else 'net'
         print('Network VM: %s, slirp 10.0.2.0/24' % label, flush=True)
@@ -142,6 +175,25 @@ def main(disk=False):
             raise RuntimeError('ifconfig did not report the DHCP lease: ' + repr(info))
         if b'[IRQ] IOAPIC ready' not in output:
             raise RuntimeError('IOAPIC route was not established\n' + output[-2500:].decode(errors='replace'))
+        if benchmark:
+            wait('fox> ', len(output))
+            result = command('netechobench %d' % benchmark_port, 'fox> ', 45)
+            match = re.search(rb'^UDP ECHO BENCH rounds=(\d+) payload=(\d+) ticks=(\d+)\r?$', result, re.M)
+            if not match:
+                raise RuntimeError('UDP echo benchmark did not complete: ' + repr(result))
+            rounds, payload, ticks = map(int, match.groups())
+            if rounds != 128 or payload != 248 or not 1 <= ticks <= 3000:
+                raise RuntimeError('Invalid UDP echo measurements: ' + repr(result))
+            shutdown()
+            return {
+                'qemu_udp_echo_roundtrips': rounds,
+                'qemu_udp_echo_payload_bytes': payload,
+                'qemu_udp_echo_ticks_10ms': ticks,
+                'qemu_udp_echo_mean_us': round(ticks * 10_000 / rounds, 1),
+                'qemu_udp_echo_rx_kbps': round(rounds * payload * 8 / (ticks * 10), 1),
+                'qemu_udp_echo_memory_mib': 256 if disk else 128,
+                'qemu_udp_echo_vcpus': qemu_test.DEFAULT_SMP,
+            }
         lease = command('dhcp', 'dhcp: LEASED ip=10.0.2.15', 40)
         if b'dhcp: LEASED' not in lease:
             raise RuntimeError('DHCP renewal did not lease from slirp: ' + repr(lease))
@@ -194,23 +246,30 @@ def main(disk=False):
         if b'state=closed' not in closed:
             raise RuntimeError('connection close did not complete: ' + repr(closed))
         command('conns', 'conns: 0 active', 30)
-        command('shutdown', 'SHUTDOWN OK')
-        code = process.wait(timeout=10)
-        if code != 1:
-            raise RuntimeError('Unexpected QEMU exit code ' + str(code))
+        shutdown()
         print('NETWORK QEMU PASS (%s: IOAPIC INTx, DHCP, ARP, ICMP, UDP, TCP and connection objects over slirp)' % label, flush=True)
     finally:
         stop.set()
+        for server in servers:
+            server.join(timeout=1)
         if process.poll() is None:
             process.kill()
             process.wait(timeout=5)
         while not chunks.empty():
             output.extend(chunks.get())
-        (ROOT / ('build/qemu-net-disk.log' if disk else 'build/qemu-net.log')).write_bytes(output)
+        log = 'qemu-net-echo-bench' if benchmark else 'qemu-net'
+        if disk:
+            log += '-disk'
+        (ROOT / 'build' / (log + '.log')).write_bytes(output)
 
 
 if __name__ == '__main__':
     import argparse
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--disk', action='store_true', help='boot the storage image alongside the network device')
-    main(parser.parse_args().disk)
+    parser.add_argument('--benchmark', action='store_true', help='measure guest UDP echo using a loopback peer')
+    args = parser.parse_args()
+    metrics = main(disk=args.disk, benchmark=args.benchmark)
+    if metrics is not None:
+        import json
+        print(json.dumps(metrics, sort_keys=True))
