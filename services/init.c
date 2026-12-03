@@ -597,6 +597,8 @@ static void capacity_idle_image(void){
  memcpy(tiny_image,code,sizeof(code));
 }
 static void native_capacity_test(void){
+ long root_caps=sf_task_cap_usage(1);
+ sf_assert(root_caps>=0,"native capacity records root capability usage");
  sf_assert(!native_stop_service(),"native capacity test stops current instance");int held[64],used=0,r=0;
  while(used<64&&(r=sf_sys(SYS_EP_CREATE,0,0,0))>0)held[used++]=r;
  sf_assert(r==SF_NO_SPACE&&used>0,"native capacity test exhausts root capability slots");
@@ -612,11 +614,24 @@ static void native_capacity_test(void){
  plan.segments[0]=(SfLoadSegment){0,4096,(uint64_t)tiny_image,5,0};
  while(count<SF_MAX_TASKS+8&&(r=(int)sf_spawn_limited(&plan,64))>0)pids[count++]=(uint32_t)r;
  sf_assert(r==SF_NO_SPACE&&count>0,"native capacity fills actual process resources");
+ for(unsigned i=0;i<count;i++)
+  sf_assert(sf_sys(SYS_TASK_STATUS,pids[i],0,0)==SF_TASK_RUNNING,"capacity probes are simultaneously live");
  int first=sf_sys(SYS_EP_CREATE,0,0,0),second=sf_sys(SYS_EP_CREATE,0,0,0);sf_assert(first>0&&second>0,"native process capacity test still has both root endpoint slots");
  sf_sys(SYS_CAP_REVOKE,first,0,0);sf_sys(SYS_CAP_REVOKE,second,0,0);
  sf_assert(native_start_service()==SF_NO_SPACE&&manager.modules[runtime_slot].state==MOD_STOPPED&&!runtime_reply&&!runtime_ep&&!runtime_pid,"failed native process creation reclaims both endpoints");
- while(count){uint32_t pid=pids[--count];sf_sys(SYS_KILL,pid,0,0);}sf_sys(SYS_CAP_REVOKE,shared,0,0);
- sf_assert(!native_start_service(),"native starts after real capability and process exhaustion");sf_supervisor_enable(&native_watch,sf_ticks(),1);native_health_at=echo_after(sf_ticks(),100);sf_log("NATIVE CAPACITY TEST PASSED\n");
+ for(unsigned i=0;i<count;i++){
+  uint32_t pid=pids[i];
+  sf_assert(!sf_sys(SYS_KILL,pid,0,0)&&!sf_sys(SYS_TASK_STATUS,pid,0,0),"capacity probe exits and is observed");
+ }
+ sf_assert(!sf_sys(SYS_CAP_REVOKE,shared,0,0),"capacity test retires shared endpoint");
+ sf_assert(!native_start_service(),"native starts after real capability and process exhaustion");
+ sf_assert(sf_task_cap_usage(1)==root_caps,"native capacity restores root capability usage");
+ sf_supervisor_enable(&native_watch,sf_ticks(),1);native_health_at=echo_after(sf_ticks(),100);
+ char line[64]="NATIVE CAPACITY TEST PASSED live_probes=",digits[10];
+ unsigned used_bytes=sizeof("NATIVE CAPACITY TEST PASSED live_probes=")-1,n=0;
+ while(count){digits[n++]=(char)('0'+count%10);count/=10;}
+ while(n)line[used_bytes++]=digits[--n];
+ line[used_bytes++]='\n';line[used_bytes]=0;sf_log(line);
 }
 static void native_drain_test(void){
  int a=launch_app_root("readprobe.sfk","/disk/etc"),b=launch_app_root("readprobe.sfk","/disk/etc");sf_assert(a>0&&b>0,"native drain holds two real application leases");

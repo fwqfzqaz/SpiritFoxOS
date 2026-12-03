@@ -87,6 +87,10 @@ guest 内延迟在 shell 执行 `bench` 测得（`tools/limits.py` 自动执行�
 独立启动 QEMU 测量，笔记中的数字为 2026-11-29 本机结果；网络包含单向 UDP 发送与接收，
 图形为无显示 std VGA 下的软件合成口径，均不含物理网卡、GPU 或垂直同步。
 
+原生服务容量测试在 legacy/modern QEMU 中读取启动期进程预算，再记录额外同时存活的探针数。
+创建进程达到容量边界时返回 `SF_NO_SPACE`。探针退出后核对 Root 能力计数和原生运行时重启。
+每种配置的实测预算与余量写入 `build/native-capacity-results.json`。
+
 ## 3. 距离下一档上限的主要缺口
 
 按 [路线图](../project/ROADMAP.md) 的 U0–U2，当前最优先的缺口是：
