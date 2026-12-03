@@ -62,7 +62,7 @@ static int check_mount(void){
  for(unsigned i=0;i<fs.count;i++)if(fs.files[i].bytes>need)need=fs.files[i].bytes;
  if(!need)return 0;
  uint64_t bytes=(need+4095u)&~4095ull;
- long buffer=sf_mmap(0,bytes);if(buffer<0)return(int)buffer;
+ intptr_t buffer=sf_mmap(0,bytes);if(buffer<0)return(int)buffer;
  int result=0;
  for(unsigned i=0;i<fs.count;i++){long n=sf_readfs_load(&fs,i,(void*)buffer,(size_t)need);if(n<0){result=(int)n;break;}}
  sf_munmap((uint64_t)buffer,bytes);

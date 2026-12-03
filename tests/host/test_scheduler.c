@@ -1,3 +1,5 @@
+/* Match the production bound compiled into the Rust scheduler. */
+#undef SF_MAX_THREADS
 #include "core_fixture.h"
 static Frame frames[SF_MAX_THREADS];
 static void ready(unsigned count){
@@ -8,9 +10,13 @@ static void ready(unsigned count){
 }
 static long control(uint64_t pid,uint64_t level,uint64_t op){Frame f={0};f.rax=SYS_TASK_PRIORITY;f.rdi=pid;f.rsi=level;f.rdx=op;return syscall(&f);}
 int main(void){
- SfSchedEntry entries[SF_MAX_THREADS]={0},copy[SF_MAX_THREADS];
+ SfSchedEntry entries[SF_MAX_THREADS+1]={0},copy[SF_MAX_THREADS+1];
  CHECK(sf_sched_pick(0,1,-1,0)==-1&&sf_sched_pick(entries,0,-1,0)==-1);
- CHECK(sf_sched_pick(entries,SF_MAX_THREADS+1,-1,0)==-1&&sf_sched_pick(entries,2,-2,0)==-1&&sf_sched_pick(entries,2,2,0)==-1);
+ entries[SF_MAX_THREADS-1].ready=1;
+ CHECK(sf_sched_pick(entries,SF_MAX_THREADS,-1,0)==SF_MAX_THREADS-1&&
+       sf_sched_pick(entries,SF_MAX_THREADS+1,-1,0)==-1&&
+       sf_sched_pick(entries,2,-2,0)==-1&&sf_sched_pick(entries,2,2,0)==-1);
+ entries[SF_MAX_THREADS-1].ready=0;
  CHECK(sf_sched_pick(entries,2,-1,0)==-1);
  entries[0]=(SfSchedEntry){0,0,1};entries[1]=(SfSchedEntry){0,3,1};memcpy(copy,entries,sizeof(copy));
  CHECK(sf_sched_pick(entries,2,-1,11)==1&&sf_sched_pick(entries,2,1,12)==0);

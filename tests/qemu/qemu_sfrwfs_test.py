@@ -28,7 +28,9 @@ def run():
     vm = VM(DISK, 'sfrwfs', writable=True, memory=256)
     try:
         boot(vm)
-        vm.command('mkfs /disk', 'mkfs: OK')
+        # Formatting initializes the inode table through the block broker.
+        # Windows TCG can finish after the normal interactive command timeout.
+        vm.expect('mkfs: OK', vm.send('mkfs /disk'), timeout=120)
         vm.command('cat /disk/etc/readme.txt', 'SpiritFoxOS SFRWFS1 volume')
         vm.command('write /disk/etc/readme.txt hello-sfrw', 'write: OK')
         vm.command('cat /disk/etc/readme.txt', 'hello-sfrw')
