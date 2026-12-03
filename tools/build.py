@@ -417,7 +417,8 @@ def main(policy_path=None):
     print('Building userspace packages', flush=True)
     shared = objects('user-common', ['services/start.S', 'services/memory.c', 'services/libsf.c', 'services/arguments.c'], extra=USER_SECTIONS)
     # sf-init：argparse.c/net_proto.c/sha256.c 已迁入 rust/sfcore，由 link_elf 追加链接。
-    init = shared + objects('init', ['services/init.c', 'services/console_policy.c', 'services/launch_policy.c', 'services/file_rpc.c', 'services/emergency_console.c', 'services/native_image.c', 'services/persist_candidate.c', 'services/storage.c', 'services/storage_reply_owner.c', 'services/persist_client.c', 'services/manager.c', 'services/lifecycle_rpc.c', 'services/supervisor.c', 'services/namespace_frontend.c', 'services/namespace_client.c', 'services/namespace_handles.c', 'services/namespace_transport.c', 'services/accounts.c', 'services/session.c', 'services/linux_image.c', 'build/linux_blobs.S', *CRYPTO], extra=USER_SECTIONS, defines=['-DSF_BOOT_SELFTEST=' + ('1' if os.environ.get('SPIRITFOX_BOOT_SELFTEST') == '1' else '0')])
+    boot_selftest = '-DSF_BOOT_SELFTEST=' + ('1' if os.environ.get('SPIRITFOX_BOOT_SELFTEST') == '1' else '0')
+    init = shared + objects('init', ['services/init.c', 'services/console_policy.c', 'services/launch_policy.c', 'services/file_rpc.c', 'services/emergency_console.c', 'services/native_image.c', 'services/persist_candidate.c', 'services/storage.c', 'services/storage_reply_owner.c', 'services/persist_client.c', 'services/manager.c', 'services/lifecycle_rpc.c', 'services/supervisor.c', 'services/namespace_frontend.c', 'services/namespace_client.c', 'services/namespace_handles.c', 'services/namespace_transport.c', 'services/accounts.c', 'services/session.c', 'services/linux_image.c', 'build/linux_blobs.S', *CRYPTO], extra=USER_SECTIONS, defines=[boot_selftest])
     packages = []
     image = link_elf('sf-init', init, 'services/user.ld')
     manifest = {'module_id': 'org.spiritfox.init', 'version': '0.1.0', 'category': 'bootstrap', 'requested_caps': ['bootstrap'], 'resource_limits': {'memory': 2097152}}
@@ -427,7 +428,10 @@ def main(policy_path=None):
     disk_files = {'/etc/readme.txt': b'SpiritFoxOS read-only disk mounted through user-space virtio-blk.\n'}
     for name, role, kind in [('echo', 1, 1), ('sf-native', 2, 1), ('hello', 3, 2), ('fault', 4, 2), ('illegal', 5, 2), ('spinner', 6, 2), ('nx', 7, 2), ('probe', 8, 2), ('mmio', 10, 2), ('exitbusy', 12, 2), ('badrsp', 13, 2), ('fileprobe', 14, 2), ('readprobe', 15, 2), ('argprobe', 16, 2), ('captree', 17, 2), ('threadprobe', 18, 2), ('disk-echo', 1, 1), ('diskhello', 9, 2), ('diskupdate', 9, 2), ('disknext', 9, 2), ('diskfault', 4, 2), ('diskexit', 11, 2), ('diskspin', 6, 2), ('diskother', 9, 2)]:
         native_crypto = objects('native-crypto', CRYPTO, extra=USER_SECTIONS) if role == 2 else []
-        image = link_elf(name, shared + native_crypto + objects(name, ['services/program.c'], defines=['-DROLE='+str(role)], extra=USER_SECTIONS), 'services/user.ld')
+        defines = ['-DROLE='+str(role)]
+        if role == 18:
+            defines.append(boot_selftest)
+        image = link_elf(name, shared + native_crypto + objects(name, ['services/program.c'], defines=defines, extra=USER_SECTIONS), 'services/user.ld')
         manifest = {('module_id' if kind == 1 else 'app_id'): 'org.spiritfox.'+('native' if name == 'sf-native' else name), 'version': '0.1.0', 'requested_caps': ['stdio'] if role in (3, 9, 18) else [], 'resource_limits': {'memory': 262144 if role == 2 else 131072}}
         if name in ('fileprobe','readprobe','fault','spinner','argprobe'):
             manifest['requested_caps'] = ['stdio','namespace.read']

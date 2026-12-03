@@ -168,12 +168,27 @@ static void frame_release(uint32_t i){
  * 位于 [1 MiB, 1 GiB) 且不与内核镜像 [0,kernel_end) 重叠。LoaderCode/Data
  * (1/2) 是本内核与启动对象的实体，Runtime/ACPI/MMIO 一律不碰。 */
 static int frame_type_usable(uint32_t type){return type==3u||type==4u||type==7u;}
+/* Compare page indices so the end past the last representable address fits. */
+static int memory_map_geometry(const BootMemory*map,uint64_t count){
+ const uint64_t address_pages=UINT64_MAX/SF_FRAME_BYTES+1;
+ for(uint64_t i=0;i<count;i++){
+  uint64_t start=map[i].physical/SF_FRAME_BYTES;
+  if((map[i].physical&(SF_FRAME_BYTES-1))||!map[i].pages||map[i].pages>address_pages-start)return SF_BAD_FORMAT;
+  uint64_t end=start+map[i].pages;
+  for(uint64_t j=0;j<i;j++){
+   uint64_t previous=map[j].physical/SF_FRAME_BYTES;
+   if(start<previous+map[j].pages&&previous<end)return SF_BAD_FORMAT;
+  }
+ }
+ return SF_OK;
+}
 static int frame_range(const BootMemory*m,uint64_t kend,uint64_t*lo,uint64_t*hi){
- if(!m||!frame_type_usable(m->type)||!m->pages||m->pages>UINT64_MAX/SF_FRAME_BYTES)return 0;
- uint64_t start=m->physical,n=m->pages*SF_FRAME_BYTES;
+ if(!frame_type_usable(m->type))return 0;
+ uint64_t start=m->physical;
  if(start>=SF_KERNEL_WINDOW)return 0;
- if(n>SF_KERNEL_WINDOW-start)n=SF_KERNEL_WINDOW-start;
- uint64_t end=start+n;
+ uint64_t pages=(SF_KERNEL_WINDOW-start)/SF_FRAME_BYTES;
+ if(m->pages<pages)pages=m->pages;
+ uint64_t end=start+pages*SF_FRAME_BYTES;
  if(end<=SF_LOW_MEMORY)return 0;
  if(start<SF_LOW_MEMORY)start=SF_LOW_MEMORY;
  if(kend&&start<kend){
@@ -192,7 +207,9 @@ int memory_plan(const SfBootInfo*b,SfMemoryPlan*plan){
 #ifndef SF_HOST_TEST
  kend=(uint64_t)kernel_end;
 #endif
- BootMemory*map=(void*)b->memory_map;
+ const BootMemory*map=(const void*)b->memory_map;
+ int geometry=memory_map_geometry(map,b->memory_map_entry_count);
+ if(geometry)return geometry;
  for(uint64_t i=0;i<b->memory_map_entry_count;i++){
   uint64_t lo,hi;if(!frame_range(&map[i],kend,&lo,&hi))continue;
   plan->bytes+=hi-lo;plan->frames+=(uint32_t)((hi-lo)/SF_FRAME_BYTES);
@@ -213,17 +230,16 @@ void memory_init(const SfBootInfo*b){
  for(uint32_t i=0;i<FRAME_SCAN;i++)frame_owner[i]=0;
  frame_total=0;frame_free=0;frame_cursor=0;
  SfMemoryPlan plan;
- if(memory_plan(b,&plan)==SF_OK){
-  uint64_t kend=(uint64_t)kernel_end;BootMemory*map=(void*)b->memory_map;
-  for(uint64_t e=0;e<b->memory_map_entry_count;e++){
-   uint64_t lo,hi;if(!frame_range(&map[e],kend,&lo,&hi))continue;
-   for(uint64_t a=lo;a<hi;a+=SF_FRAME_BYTES){
-    uint32_t i=(uint32_t)(a/SF_FRAME_BYTES);
-    frame_used[i>>6]&=~(1ull<<(i&63));frame_owner[i]=0;frame_free++;
-   }
+ if(memory_plan(b,&plan)!=SF_OK)panic("firmware memory map geometry");
+ uint64_t kend=(uint64_t)kernel_end;const BootMemory*map=(const void*)b->memory_map;
+ for(uint64_t e=0;e<b->memory_map_entry_count;e++){
+  uint64_t lo,hi;if(!frame_range(&map[e],kend,&lo,&hi))continue;
+  for(uint64_t a=lo;a<hi;a+=SF_FRAME_BYTES){
+   uint32_t i=(uint32_t)(a/SF_FRAME_BYTES);
+   frame_used[i>>6]&=~(1ull<<(i&63));frame_owner[i]=0;frame_free++;
   }
-  frame_total=plan.frames;
  }
+ frame_total=plan.frames;
  frame_ready=1;
 #endif
 }

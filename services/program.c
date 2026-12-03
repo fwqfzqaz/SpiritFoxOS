@@ -12,6 +12,39 @@ static __attribute__((unused)) int rpc(const SfBootArgs*a,SfMessage*m){long r=sf
 static volatile uint64_t thread_started,thread_run;
 /* 线程入口：递增共享计数后阻塞在用户态自旋，主线程置 run=0 后自行退出。 */
 static int thread_worker(uint64_t argument){(void)argument;__atomic_fetch_add(&thread_started,1,__ATOMIC_SEQ_CST);while(__atomic_load_n(&thread_run,__ATOMIC_ACQUIRE))__asm__ volatile("pause");sf_sys(SYS_EXIT,0,0,0);for(;;)__asm__ volatile("pause");}
+#if SF_BOOT_SELFTEST
+static uint32_t capacity_gate,capacity_started;
+
+static long capacity_park(void){
+ register uint64_t rax __asm__("rax")=SYS_FUTEX;
+ register uint64_t deadline __asm__("r10")=0;
+ __asm__ volatile("int $0x80":"+a"(rax):"D"((uint64_t)&capacity_gate),"S"((uint64_t)SF_FUTEX_WAIT),"d"(0ull),"r"(deadline):"memory","cc");
+ return (long)rax;
+}
+
+static void capacity_worker(uint64_t argument){
+ (void)argument;
+ __atomic_fetch_add(&capacity_started,1,__ATOMIC_RELEASE);
+ sf_sys(SYS_EXIT,capacity_park(),0,0);
+}
+
+static long thread_capacity_probe(const SfBootArgs*a){
+ unsigned made=0;long status=0;
+ for(;made<SF_THREAD_LIMIT_MAX-1;made++){
+  long tid=sf_thread_create((void*)capacity_worker,0);
+  if(tid<=0){status=tid?tid:SF_BAD_FORMAT;break;}
+ }
+ uint64_t deadline=sf_ticks()+1500;
+ while(__atomic_load_n(&capacity_started,__ATOMIC_ACQUIRE)<made){
+  if(sf_ticks()>=deadline)return SF_TIMEOUT;
+  sf_yield();
+ }
+ SfMessage report;sf_message(&report,OP_HELLO,1);
+ report.mode=made;report.status=status;
+ long sent=sf_send(a->service,&report);
+ return sent?sent:capacity_park();
+}
+#endif
 #endif
 #if ROLE == 14 || ROLE == 15
 static int file_metadata(const SfBootArgs*a,SfMessage*m,uint32_t handle,SfFileStat*out){
@@ -116,6 +149,9 @@ long sf_main(const SfBootArgs*a,size_t bytes){
  if(sf_cap_close(inbox))return 22;
  sf_log("CAP TREE APP PASSED\n");return 0;
 #elif ROLE == 18
+#if SF_BOOT_SELFTEST
+ if(a->argc==1&&!strcmp(sf_argument(a,bytes,0),"capacity-probe"))return thread_capacity_probe(a);
+#endif
  /* 线程探针：同进程多执行流共享地址空间；默认上限 32（主线程+31），
   * 第 32 个线程必须被拒绝；线程退出后槽位可复用。 */
  thread_started=0;thread_run=1;unsigned made=0;

@@ -21,7 +21,7 @@ int main(void){
  entry(3,0x3ff00000ull,4096,7);
  /* 保留类型与 1 GiB 以上的可用内存都必须排除。 */
  entry(4,0x02000000ull,4096,2);
- entry(5,0x40000000ull,8192,7);
+ entry(5,0x41000000ull,8192,7);
  info.memory_map_entry_count=6;
  SfMemoryPlan plan;
  CHECK(memory_plan(&info,&plan)==SF_OK);
@@ -37,6 +37,24 @@ int main(void){
  bad=info;bad.memory_map_entry_count=4096;
  CHECK(memory_plan(&bad,&plan)==SF_INVALID);
  CHECK(memory_plan(&info,0)==SF_INVALID);
+ /* A reserved descriptor must not overlap a usable span. Order is arbitrary. */
+ info.memory_map_entry_count=2;
+ entry(0,0x01002000ull,2,2);
+ entry(1,0x01000000ull,4,7);
+ CHECK(memory_plan(&info,&plan)==SF_BAD_FORMAT&&!plan.frames&&!plan.bytes&&!plan.reserved);
+ entry(0,0x01000000ull,4,7);
+ CHECK(memory_plan(&info,&plan)==SF_BAD_FORMAT&&!plan.frames&&!plan.bytes);
+ entry(0,0x01004000ull,2,4);
+ CHECK(memory_plan(&info,&plan)==SF_OK&&plan.frames==6&&plan.bytes==6*SF_FRAME_BYTES);
+ /* A descriptor can end at the last physical page or exceed that boundary. */
+ entry(0,UINT64_MAX-(SF_FRAME_BYTES-1),1,0);
+ CHECK(memory_plan(&info,&plan)==SF_OK&&plan.frames==4);
+ entry(0,UINT64_MAX-(SF_FRAME_BYTES-1),2,0);
+ CHECK(memory_plan(&info,&plan)==SF_BAD_FORMAT&&!plan.frames&&!plan.bytes);
+ entry(0,0x01004001ull,1,7);
+ CHECK(memory_plan(&info,&plan)==SF_BAD_FORMAT&&!plan.frames);
+ entry(0,0x01004000ull,0,7);
+ CHECK(memory_plan(&info,&plan)==SF_BAD_FORMAT&&!plan.frames);
  /* 整段落在低 1 MiB 或 1 GiB 以上的区间不贡献任何帧。 */
  memset(map,0,sizeof(map));
  entry(0,0x0ull,256,7);

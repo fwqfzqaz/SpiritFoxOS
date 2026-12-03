@@ -60,9 +60,19 @@ static void log_num(uint64_t v){char b[21];unsigned n=0;do{b[n++]=(char)('0'+v%1
 static int bounded(uint64_t off,uint64_t n,uint64_t max){return off<=max&&n<=max-off;}
 /* 真实固件常把 AllocateAnyPages 分配到 4 GiB 以上的高位内存，而内核只信任
  * 1 GiB 以下的身份映射区域。这里统一用 AllocateMaxAddress 限制在 1 GiB 内。 */
-static EFI_STATUS allocate(uint64_t bytes,uint64_t*addr){*addr=0x3ffff000ull;return bs->AllocatePages(AllocateMaxAddress,EfiLoaderData,(bytes+4095)/4096,addr);}
+static EFI_STATUS allocate_low(uint64_t bytes,UINT32 type,uint64_t*addr){
+ if(!bytes||bytes>SF_KERNEL_WINDOW)return EFI_BAD_BUFFER_SIZE;
+ UINTN pages=(bytes+SF_FRAME_BYTES-1)/SF_FRAME_BYTES;
+ *addr=SF_KERNEL_WINDOW-1;
+ EFI_STATUS status=bs->AllocatePages(AllocateMaxAddress,type,pages,addr);
+ if(status)return status;
+ if((*addr&(SF_FRAME_BYTES-1))||*addr>=SF_KERNEL_WINDOW||
+    pages>(SF_KERNEL_WINDOW-*addr)/SF_FRAME_BYTES)return EFI_LOAD_ERROR;
+ return EFI_SUCCESS;
+}
+static EFI_STATUS allocate(uint64_t bytes,uint64_t*addr){return allocate_low(bytes,EfiLoaderData,addr);}
 /* 低内存跳板必须可执行：单独申请 EfiLoaderCode。 */
-static EFI_STATUS allocate_code(uint64_t bytes,uint64_t*addr){*addr=0x3ffff000ull;return bs->AllocatePages(AllocateMaxAddress,EfiLoaderCode,(bytes+4095)/4096,addr);}
+static EFI_STATUS allocate_code(uint64_t bytes,uint64_t*addr){return allocate_low(bytes,EfiLoaderCode,addr);}
 static EFI_STATUS core_load(void**entry){
  const uint8_t*d=__kernel_elf_start;uint64_t size=__kernel_elf_end-d;
  if(size<64||memcmp(d,"\177ELF\002\001\001",7)||sf_u16(d+16)!=2||sf_u16(d+18)!=62||sf_u16(d+54)!=56)return EFI_LOAD_ERROR;
