@@ -75,13 +75,17 @@ void arch_init(void);void arch_cpu_init(unsigned);void arch_load_idt(void);void 
  * sti;hlt 后重新抢占全局锁调度；两者都不返回。 */
 void idle_loop(void) __attribute__((noreturn));
 void enter_idle(uint64_t,int*,uint64_t) __attribute__((noreturn));
-void *page_alloc(uint32_t);void page_free_phys(uint32_t,uint64_t);void pages_free(uint32_t);uint64_t space_new(uint32_t);
-/* 动态页框池：启动期从固件可用内存发现，分配单位 4 KiB，全部位于 <1 GiB 身份映射。 */
+void *page_alloc(uint32_t);uint64_t page_physical(const void*);
+void page_free_phys(uint32_t,uint64_t);void pages_free(uint32_t);uint64_t space_new(uint32_t);
+/* 动态页框池：启动期从固件可用内存发现，分配单位 4 KiB。 */
+#define SF_RAM_MAP_LIMIT (8ull<<30)
+#define SF_PHYSICAL_FRAME_LIMIT (SF_RAM_MAP_LIMIT/SF_FRAME_BYTES)
 void memory_init(const SfBootInfo*);int memory_plan(const SfBootInfo*,SfMemoryPlan*);
 uint32_t page_pool_total(void);uint32_t page_pool_free(void);uint32_t page_pool_used(void);
 uint32_t capacity_task_budget(void);
 int space_map(Task*,uint64_t,uint64_t,uint32_t);int user_range(Task*,uint64_t,uint64_t,int);
-void *user_phys(Task*,uint64_t);int copy_in(Task*,void*,uint64_t,size_t);int copy_out(Task*,uint64_t,const void*,size_t);
+int space_lookup(Task*,uint64_t,uint64_t*);
+int copy_in(Task*,void*,uint64_t,size_t);int copy_out(Task*,uint64_t,const void*,size_t);
 int space_unmap_range(Task*,uint64_t,uint64_t);int user_exec(Task*,uint64_t);
 long space_map_anon(Task*,uint64_t,uint64_t);
 /* 共享内存机制：内核只维护槽位/页/授权，策略由 PID1 与模块决定。 */

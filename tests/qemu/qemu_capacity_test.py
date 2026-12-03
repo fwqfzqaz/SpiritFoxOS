@@ -12,6 +12,7 @@ CAPACITY=re.compile(rb'capacity: tasks=(\d+)/(\d+) threads=(\d+) endpoints=(\d+)
                     rb'pages=(\d+)/(\d+) free=(\d+) usable=(\d+)MiB')
 THREAD_CAPACITY = re.compile(rb'^THREAD CAPACITY TEST PASSED processes=(\d+) workers=(\d+) '
                              rb'live_slots=(\d+) stop=no_space\r?$', re.M)
+BOOT_CR3 = re.compile(rb'\[CAP\] bootstrap CR3=0x([0-9a-fA-F]+)')
 
 def capacity(vm):
     start=vm.send('capacity')
@@ -21,19 +22,33 @@ def capacity(vm):
     assert match,'malformed capacity line'
     return tuple(int(x) for x in match.groups())
 
-def check_large_guest(source):
-    disk = ROOT/'build/capacity-large.img'
+def check_large_guest(source, memory, minimum_pool_mib, minimum_cr3, smp=1):
+    name = f'capacity-{memory}m'
+    disk = ROOT/'build'/f'{name}.img'
     disk.write_bytes(source)
-    vm = VM(disk,'capacity-large',memory=1536)
+    vm = VM(disk,name,memory=memory,smp=smp)
     try:
         vm.boot()
+        if smp>1:
+            vm.expect(f'SMP: cpus={smp}')
+        match = BOOT_CR3.search(vm.output)
+        assert match, 'bootstrap PML4 address missing'
+        cr3 = int(match[1],16)
+        assert cr3>=minimum_cr3 and not cr3%4096, (hex(cr3),hex(minimum_cr3))
         budget, slots, threads, _, _, used, total, free, usable = capacity(vm)
         assert (budget,slots,threads)==(256,256,1024)
-        assert 131072 < total and used+free==total
+        assert used+free==total and minimum_pool_mib<=usable<=memory, (memory,usable,total)
         vm.command('echo','echo: ping')
+        if smp>1:
+            vm.command('threads-test','THREAD TEST PASSED')
+            _, _, _, _, _, after, same_total, same_free, _ = capacity(vm)
+            assert same_total==total and after+same_free==total and after<=used+8, (used,after,total)
     finally:
         vm.close()
-    return {'guest_memory_mib':1536,'page_frames_total':total,'usable_mib':usable}
+    print(f'RAM QEMU PASS: {memory} MiB guest, {usable} MiB managed, CR3={cr3:#x}, {smp} vCPU',
+          flush=True)
+    return {'guest_memory_mib':memory,'page_frames_total':total,'usable_mib':usable,
+            'bootstrap_cr3':cr3,'vcpus':smp}
 
 def run():
     report = ROOT/'build/thread-capacity-results.json'
@@ -88,7 +103,9 @@ def run():
     finally:
         vm.close()
     result = {'thread_slots':threads,'total_pages':total,'used_pages_before':used_after,
-              'stop':'SF_NO_SPACE','rounds':rounds,'large_guest_boot':check_large_guest(source)}
+              'stop':'SF_NO_SPACE','rounds':rounds,
+              'large_guest_boot':check_large_guest(source,1536,1350,1<<30),
+              'four_gib_guest_boot':check_large_guest(source,4096,3800,1<<32,smp=2)}
     report.write_text(json.dumps(result,indent=2)+'\n',encoding='utf-8')
     print('THREAD CAPACITY QEMU PASS: %d worker threads across %d live processes, '
           'two fill/reclaim cycles' % (workers,processes),flush=True)

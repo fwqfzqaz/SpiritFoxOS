@@ -497,6 +497,20 @@ if (not isinstance(thread_rounds, list) or len(thread_rounds) != 2 or
             for round_ in thread_rounds) or
     thread_rounds[0]['live_probe_slots'] != thread_rounds[1]['live_probe_slots']):
     raise SystemExit('Run both global thread-slot saturation and reclamation rounds before packaging')
+frame_bytes = abi_snapshot['values']['constant.SF_FRAME_BYTES']
+for key, memory, min_pool, min_cr3, vcpus in (
+    ('large_guest_boot', 1536, 1350, 1<<30, 1),
+    ('four_gib_guest_boot', 4096, 3800, 1<<32, 2),
+):
+    boot = thread_capacity.get(key)
+    fields = ('guest_memory_mib', 'page_frames_total', 'usable_mib', 'bootstrap_cr3', 'vcpus')
+    if (not isinstance(boot, dict) or any(type(boot.get(field)) is not int for field in fields) or
+        boot['guest_memory_mib'] != memory or boot['vcpus'] != vcpus or
+        not min_pool <= boot['usable_mib'] <= memory or
+        not 0 < boot['page_frames_total']*frame_bytes <= memory*1048576 or
+        boot['usable_mib'] != boot['page_frames_total']*frame_bytes//1048576 or
+        not min_cr3 <= boot['bootstrap_cr3'] < (8<<30) or boot['bootstrap_cr3']%frame_bytes):
+        raise SystemExit('Run the high-RAM QEMU boot and physical CR3 verification: '+key)
 for name in ['esp/EFI/BOOT/BOOTX64.EFI','storage.img','persistent.img','development.pub','application.pub','backup.pub','trust-policy.json']:
     actual = hashlib.sha256((BUILD/name).read_bytes()).hexdigest()
     if result.get('artifacts_sha256',{}).get(name) != actual:
