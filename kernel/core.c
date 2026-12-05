@@ -374,7 +374,7 @@ static long syscall(Frame*f){Task*t=&tasks[current];uint64_t a=f->rdi,b=f->rsi,c
   if(x->state!=T_DEAD)return SF_TASK_RUNNING;return (long)x->exit_status;
  }
  case SYS_CONSOLE_READ:if(t->pid!=1)return SF_DENIED;return console_read();
- case SYS_CONSOLE_EVENT:if(t->pid!=1)return SF_DENIED;return console_event_read();
+ case SYS_CONSOLE_EVENT:if(t->pid!=1)return SF_DENIED;return console_read();
  case SYS_POINTER_READ:if(t->pid!=1)return SF_DENIED;return SF_WOULD_BLOCK;
  case SYS_POINTER_EVENT:
   if(t->pid!=1)return SF_DENIED;
@@ -474,7 +474,7 @@ Frame *interrupt_dispatch(Frame*f){
  else if(f->vector==0x2c){pointer_aux_irq();outb(0xa0,0x20);outb(0x20,0x20);}
  else if(f->vector>=0x28&&f->vector<=0x2f){device_irq_vector();outb(0xa0,0x20);outb(0x20,0x20);}
  else if(f->vector==0x22){pointer_aux_irq();outb(0xa0,0x20);outb(0x20,0x20);}
- if(f->vector==VEC_PIT_TIMER&&cpu_index()==0){ticks++;outb(0x20,0x20);cpu_window_reset();cpu_account();ipc_deadlines();usb_poll();smp_preempt_all();}
+ if(f->vector==VEC_PIT_TIMER&&cpu_index()==0){ticks++;outb(0x20,0x20);cpu_window_reset();cpu_account();ipc_deadlines();smp_preempt_all();}
  if(f->vector==VEC_SERIAL)console_irq();
  /* 空闲 CPU 在 ring0 收到中断时 current 为 -1，不能索引任务表；直接返回
   * 让 idle_loop 重新加锁调度即可。 */
@@ -555,7 +555,7 @@ void kernel_main(SfBootInfo*b){
  save_framebuffer(b);
  bundle_phys=b->bundle;bundle_bytes=b->bundle_bytes;
  arch_init();
- device_init(b);smp_init(b);device_irq_init();usb_init();
+ device_init(b);smp_init(b);device_irq_init();
  SfLoadPlan p={0};
  build_init_plan(b,&p);
  if(task_new(&p,1)!=1)panic("bootstrap plan rejected");serial("[CORE] entering isolated sf-init.sfmod, timer=100Hz\n");

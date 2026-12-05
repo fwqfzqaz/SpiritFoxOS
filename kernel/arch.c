@@ -14,7 +14,7 @@ static uint8_t bsp_stack[16384] __attribute__((aligned(16)));
 /* 28-byte protected-mode FLDENV image: CW, SW, TW|FOP, zero pointers. */
 static const uint32_t empty_fpenv[7]={0x037f,0xffff,0,0,0,0,0};
 enum { CONSOLE_INPUT_COUNT = 256 };
-static uint64_t input[CONSOLE_INPUT_COUNT];
+static uint8_t input[CONSOLE_INPUT_COUNT];
 static unsigned input_head,input_count,input_overflow;
 /* 固件 framebuffer 文本控制台：真机通常没有串口，启动日志必须同时显示在
  * 屏幕上。仅在 xRGB8888 且物理地址位于引导页表直映的 0..4 GiB 时启用。 */
@@ -61,14 +61,14 @@ void console_fb_init(uint64_t base,uint64_t bytes,uint32_t width,uint32_t height
  if(!con_cols||!con_rows){con_fb=0;return;}
  fb_clear();
 }
-/* UART bytes and raw device events share one ordered, bounded queue. */
-void console_input_push(uint64_t event){
+/* Buffer UART bytes so the privileged console can read them later. */
+static void console_input_push(uint8_t event){
  if(input_count==CONSOLE_INPUT_COUNT){input_overflow=1;return;}
  input[(input_head+input_count)%CONSOLE_INPUT_COUNT]=event;
  input_count++;
 }
 void console_irq(void){while(inb(0x3fd)&1){console_input_push(inb(0x3f8));}outb(0x20,0x20);}
-long console_event_read(void){
+long console_read(void){
  if(input_overflow){
   input_overflow=0;input_head=input_count=0;
   return SF_EVENT_OVERFLOW;
@@ -78,11 +78,6 @@ long console_event_read(void){
  input_head=(input_head+1)%CONSOLE_INPUT_COUNT;
  input_count--;
  return (long)event;
-}
-long console_read(void){
- long event;
- do{event=console_event_read();}while(event>UINT8_MAX);
- return event;
 }
 extern void load_gdt(Descriptor*);extern void *isr_table[];
 /* 内核日志同时写 COM1 与 framebuffer；无串口的真机也能看到启动/panic 信息。 */

@@ -1,6 +1,7 @@
 #include "pointer_input.h"
 #include "pointer_event.h"
 #include "libsf.h"
+#include "usb_input.h"
 
 #define PS2_STATUS_OBF 0x01u
 #define PS2_STATUS_IBF 0x02u
@@ -95,6 +96,7 @@ static long pointer_report(int32_t dx,int32_t dy,uint8_t buttons){
 
 void sf_pointer_reset(void){
  configure_aux();
+ sf_usb_pointer_clear();
  long geometry=sf_sys(SYS_POINTER_EVENT,1,0,0);
  if(geometry>=0){
   pointer_width=(uint32_t)geometry;
@@ -109,6 +111,7 @@ void sf_pointer_reset(void){
 long sf_pointer_read(void){
  for(unsigned i=0;i<128u;i++){
   long event=sf_sys(SYS_POINTER_EVENT,0,0,0);
+  if(event==SF_WOULD_BLOCK)event=sf_usb_pointer_next();
   if(event==SF_EVENT_OVERFLOW)packet_index=0;
   if(event<0)return event;
   uint32_t data=(uint32_t)event;

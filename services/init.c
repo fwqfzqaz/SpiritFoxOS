@@ -21,6 +21,7 @@
 #include "session.h"
 #include "console_input.h"
 #include "pointer_input.h"
+#include "usb_input.h"
 #include "console_policy.h"
 #include "launch_policy.h"
 #include "linux_image.h"
@@ -147,6 +148,20 @@ static int spawn_package_policy(const char*name,uint32_t service,uint32_t rights
 static int spawn_package_device(const char*name,uint32_t service,uint32_t rights,uint32_t device,uint32_t device_rights){return spawn_package_policy(name,service,rights,device,device_rights,0,0,0,1);}
 static int spawn_storage_package(const char*name,uint32_t service,uint32_t rights,uint32_t device,uint32_t device_rights,uint32_t reply){return spawn_package_policy(name,service,rights,device,device_rights,0,0,reply,1);}
 static int spawn_package(const char*name,uint32_t service,uint32_t rights){return spawn_package_device(name,service,rights,0,0);}
+static int usb_start(void){
+ uint32_t bdf;
+ for(bdf=0;bdf<256u;bdf++){
+  uint32_t kind=(uint32_t)sf_sys(SYS_PCI_READ,bdf,8,0);
+  if((kind>>8)==0x0c0330u)break;
+ }
+ if(bdf==256u)return SF_NOT_FOUND;
+ long input=sf_sys(SYS_EP_CREATE,0,0,0);
+ if(input<0)return (int)input;
+ int pid=spawn_package_device("sf-usb.sfmod",(uint32_t)input,RIGHT_SEND,bdf+1,0);
+ if(pid<0){sf_sys(SYS_CAP_REVOKE,(uint32_t)input,0,0);return pid;}
+ sf_usb_input_bind((uint32_t)input,(uint32_t)pid);
+ return 0;
+}
 static int net_call(SfMessage*m){
  if(!net_pid||sf_sys(SYS_TASK_STATUS,net_pid,0,0)!=SF_TASK_RUNNING)return SF_DEVICE_GONE;
  /* The driver returns the request header with its reply. Both directions
@@ -2359,6 +2374,7 @@ long sf_main(const SfBootArgs*a,size_t size){
  else if(!sf_storage_sfrw()){if(SF_BOOT_SELFTEST)sf_storage_tests();if(sf_storage_writable()){int r=sf_persist_start(spawn_storage_package);if(r){sf_log("PERSIST SPAWN FAILED code=");sf_number(-r);sf_log("\n");}r=sf_persist_mount(ns);if(r){sf_log("PERSIST UNAVAILABLE code=");sf_number(-r);sf_log("\n");}else if(SF_BOOT_SELFTEST)sf_storage_write_tests();}if(SF_BOOT_SELFTEST){int ep=sf_sys(SYS_EP_CREATE,0,0,0);int disk_module=spawn_echo("/disk/modules/disk-echo.sfmod",ep,RIGHT_RECV);
   if(disk_module>0){int slot=sfmod_add(&manager,"org.spiritfox.disk-echo",0,0);sf_assert(slot>=0&&!sfmod_start(&manager,slot)&&!echo_call(ep,disk_module),"signed sfmod loaded from disk without bundle fallback");sfmod_prepare(&manager,slot);sfmod_stop(&manager,slot);sf_sys(SYS_KILL,disk_module,0,0);echo_forget(disk_module);sfmod_unload(&manager,slot);}else{sf_log("DISK PACKAGE REJECTED module code=");sf_number(-disk_module);sf_log("\n");}sf_sys(SYS_CAP_REVOKE,ep,0,0);
   int app=launch_app("/disk/bin/diskhello.sfk");if(app>0)sf_assert(wait_app(app)==0,"signed disk application runs through native runtime");else{sf_log("DISK PACKAGE REJECTED app code=");sf_number(-app);sf_log("\n");}}}
+ {int usb=usb_start();if(usb&&usb!=SF_NOT_FOUND){sf_log("USB UNAVAILABLE code=");sf_number(-usb);sf_log("\n");}}
  {int net=net_start();if(!net)sf_log("net: READY\n");else if(net!=SF_NOT_FOUND){sf_log("NET UNAVAILABLE code=");sf_number(-net);sf_log("\n");}}
  sf_assert(!sf_supervisor_init(&echo_watch,3,25,1000),"echo restart policy configured");sf_supervisor_enable(&echo_watch,sf_ticks(),1);echo_health_at=echo_after(sf_ticks(),100);
  sf_assert(!sf_supervisor_init(&native_watch,3,25,1000),"native restart policy configured");sf_supervisor_enable(&native_watch,sf_ticks(),1);native_health_at=echo_after(sf_ticks(),100);

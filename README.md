@@ -203,7 +203,7 @@ python3 tools/package/sfpack.py trust --policy build/trust-policy.json
 
 - 原型无 Secure Boot 配置、生产密钥或发布签名流程；不支持物理断电与真实硬件复位验证。
 - VT-d 模式仍拒绝 legacy 设备；网络设备经共享 INTx 向量 `0x50` 由 IOAPIC 投递，尚无 MSI/MSI-X、IRQ 重映射或通用设备隔离。
-- 图形只有有界纵向切片：单个 `sf-wm` 合成器直接写固件 framebuffer，无 GUI 客户端协议、无 GPU/DRM；输入为 IRQ12 中断驱动的 PS/2 指针与xHCI USB HID 键盘/鼠标（支持运行期热插拔；无滚轮），USB 键位解释由 ring-3 `sf-init` 完成加串口文本。SMP 与四个有界会话已实现，但真实硬件多核、x2APIC、CPU 热插拔与中断亲和仍未验证。
+- 图形只有有界纵向切片。`sf-wm` 合成器直接写固件 framebuffer，GUI 客户端协议与 GPU/DRM 待实现。输入包括 PS/2 指针、USB HID 键盘/鼠标和串口文本。`sf-usb` 驱动 xHCI 并处理 USB 热插拔，`sf-init` 解码键盘和指针报文。SMP 与四个有界会话已实现，真实硬件多核、x2APIC、CPU 热插拔与中断亲和仍待验证。
 - 无通用动态链接、多库依赖、资源包或完整 POSIX 兼容层；仅有单一认证运行时库的有界导入表与 POSIX 子集。
 - `relative-v1` 提供有界基址切换，不是安全随机化；应用隔离依赖页表与 W^X，而非完整沙箱。
 

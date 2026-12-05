@@ -1,6 +1,7 @@
 #include "console_input.h"
 #include "console_event.h"
 #include "libsf.h"
+#include "usb_input.h"
 
 enum { KEYBOARD_KEYS = 6 };
 static uint8_t last_keys[SF_CONSOLE_KEYBOARD_SLOTS][KEYBOARD_KEYS];
@@ -54,6 +55,7 @@ long sf_console_read(void){
  pending_next=pending_count=0;
  for(unsigned i=0;i<64u;i++){
   long event=sf_sys(SYS_CONSOLE_EVENT,0,0,0);
+  if(event==SF_WOULD_BLOCK)event=sf_usb_keyboard_next();
   if(event==SF_EVENT_OVERFLOW)memset(last_keys,0,sizeof(last_keys));
   if(event<0||!((uint64_t)event&SF_CONSOLE_KEYBOARD_EVENT))return event;
   keyboard_report((uint64_t)event);

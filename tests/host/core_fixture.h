@@ -17,7 +17,7 @@ static int core_copy_out_denied;static unsigned core_copy_out_calls;
 static int core_map_deny;static unsigned core_unmap_calls;static uint64_t core_unmap_bytes;static unsigned core_page_free_calls;
 #define CHECK(x) do{checks++;if(!(x)){printf("FAIL line %d: %s (next=%u, slot1_pid=%u, state=%u, allocations=%u)\n",__LINE__,#x,next_pid,tasks[1].pid,tasks[1].state,allocation_calls);return 1;}}while(0)
 void serial(const char*s){(void)s;}void hex(uint64_t x){(void)x;}void panic(const char*s){fprintf(stderr,"Unexpected panic: %s\n",s);abort();}
-void console_irq(void){}long console_read(void){return SF_WOULD_BLOCK;}long console_event_read(void){return SF_WOULD_BLOCK;}void console_fb_init(uint64_t base,uint64_t bytes,uint32_t w,uint32_t h,uint32_t p,uint32_t b){(void)base;(void)bytes;(void)w;(void)h;(void)p;(void)b;}int space_fb_init(uint64_t base,uint64_t bytes){(void)base;(void)bytes;return 0;}long pointer_aux_io(uint64_t op,uint64_t value){(void)op;(void)value;return SF_DENIED;}long pointer_event_read(int discard){(void)discard;return SF_WOULD_BLOCK;}void pointer_aux_irq(void){}void arch_init(void){}void arch_task(Task*t){if(core_allow_schedule){core_last_arch=t;return;}abort();}void arch_set_fs(uint64_t b){(void)b;}void arch_save(Task*t){(void)t;abort();}void arch_enter(Frame*f){(void)f;abort();}
+void console_irq(void){}long console_read(void){return SF_WOULD_BLOCK;}void console_fb_init(uint64_t base,uint64_t bytes,uint32_t w,uint32_t h,uint32_t p,uint32_t b){(void)base;(void)bytes;(void)w;(void)h;(void)p;(void)b;}int space_fb_init(uint64_t base,uint64_t bytes){(void)base;(void)bytes;return 0;}long pointer_aux_io(uint64_t op,uint64_t value){(void)op;(void)value;return SF_DENIED;}long pointer_event_read(int discard){(void)discard;return SF_WOULD_BLOCK;}void pointer_aux_irq(void){}void arch_init(void){}void arch_task(Task*t){if(core_allow_schedule){core_last_arch=t;return;}abort();}void arch_set_fs(uint64_t b){(void)b;}void arch_save(Task*t){(void)t;abort();}void arch_enter(Frame*f){(void)f;abort();}
 void*page_alloc(uint32_t owner){
  allocation_calls++;if(allocated>=fail_after||allocated>=MOCK_PAGES)return 0;Task*t=0;
  for(unsigned i=0;i<SF_MAX_THREADS;i++)if(tasks[i].main&&tasks[i].pid==owner){t=&tasks[i];break;}
@@ -48,7 +48,7 @@ int device_grant(Task*t,uint32_t a,uint32_t b,SfBootArgs*c){(void)t;(void)a;(voi
 void device_init(SfBootInfo*b){(void)b;}void device_poll(void){}int device_status(SfDmaStatus*s){memset(s,0,sizeof(*s));return 0;}
 /* Core policy tests have no hardware controller; actual USB input is covered
  * by qemu_usb_test.py. COFF still resolves the unused boot/timer references. */
-void usb_init(void){}void usb_poll(void){}
+
 void device_irq_init(void){}int device_irq_acquire(Task*t){(void)t;return SF_DENIED;}int device_irq_release(Task*t){(void)t;return SF_DENIED;}
 int device_irq_wait(Task*t,uint32_t n){(void)t;(void)n;return SF_DENIED;}void device_irq_vector(void){}
 uint8_t kernel_end[1];

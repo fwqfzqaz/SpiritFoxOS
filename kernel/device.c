@@ -1,7 +1,8 @@
 /* 设备授权内核侧：PCI 配置读取、DMA 隔离（IOMMU）、设备授予/释放与隔离区。
  * virtqueue 与块设备协议在 sfmod/ring-3 驱动内实现，内核只做硬件授权。 */
 #include "kernel.h"
-#define SF_DEVICE_SLOTS 2u
+#include "usb_input.h"
+enum { GENERAL_DEVICE_SLOTS = 2, XHCI_DEVICE_SLOT = GENERAL_DEVICE_SLOTS, SF_DEVICE_SLOTS };
 static uint8_t dma[SF_DEVICE_SLOTS][SF_DMA_BYTES] __attribute__((aligned(4096)));
 static uint32_t slot_owner[SF_DEVICE_SLOTS],slot_bdf[SF_DEVICE_SLOTS];
 /* INTx 状态：line 来自 PCI 配置 0x3C，所有设备共用固定向量 0x50。 */
@@ -19,7 +20,7 @@ static void config_write32(uint32_t bdf,uint32_t offset,uint32_t value){outl(0xc
 static void config_write_command(uint32_t bdf,uint16_t command){outl(0xcf8,0x80000004u|(bdf<<8));__asm__ volatile("outw %0,%1"::"a"(command),"Nd"((uint16_t)0xcfc));}
 long pci_read(uint64_t bdf,uint64_t offset){if(bdf>65535||offset>252||(offset&3))return SF_INVALID;return config_read(bdf,offset);}
 /* 设备类别：virtio 之外，真实机器上的存储控制器按 PCI class code 识别。 */
-enum {DK_NONE,DK_VIRTIO_LEGACY_BLK,DK_VIRTIO_LEGACY_NET,DK_VIRTIO_MODERN,DK_AHCI,DK_NVME};
+enum {DK_NONE,DK_VIRTIO_LEGACY_BLK,DK_VIRTIO_LEGACY_NET,DK_VIRTIO_MODERN,DK_AHCI,DK_NVME,DK_XHCI};
 static int device_kind(uint32_t bdf){
  uint32_t identity=config_read(bdf,0);
  if(identity==0x10011af4u)return DK_VIRTIO_LEGACY_BLK;
@@ -28,6 +29,7 @@ static int device_kind(uint32_t bdf){
  uint32_t rev=config_read(bdf,8);uint8_t class=(uint8_t)(rev>>24),sub=(uint8_t)(rev>>16),prog=(uint8_t)(rev>>8);
  if(class==1&&sub==6&&prog==1)return DK_AHCI; /* 01/06/01: SATA AHCI */
  if(class==1&&sub==8&&prog==2)return DK_NVME; /* 01/08/02: NVM Express */
+ if(class==0x0c&&sub==3&&prog==0x30)return DK_XHCI;
  return DK_NONE;
 }
 /* 读取内存 BAR 的基址与容量：PCI BAR 只读时无法探测，按拒绝处理。
@@ -110,8 +112,9 @@ int device_grant(Task*t,uint32_t bdf_plus_one,uint32_t rights,SfBootArgs*args){
  if(iommu_mode()==1&&(kind==DK_VIRTIO_LEGACY_BLK||kind==DK_VIRTIO_LEGACY_NET))return SF_DENIED; /* Legacy virtio bypasses platform DMA. */
  serial("[DEV] bdf=");hex(bdf);serial(" kind=");hex((uint64_t)kind);serial(" line=");hex(config_read(bdf,0x3c)&0xffu);serial("\n");
  uint64_t physical=0;uint32_t map_bytes=0;uint32_t io_port=0;t->device_modern=0;
- if(kind==DK_AHCI||kind==DK_NVME){
-  uint64_t bar_bytes;int r=memory_bar(bdf,kind==DK_NVME?0x10:0x24,&physical,&bar_bytes);if(r)return r;
+ if(kind==DK_AHCI||kind==DK_NVME||kind==DK_XHCI){
+  uint64_t bar_bytes;int r=memory_bar(bdf,kind==DK_AHCI?0x24:0x10,&physical,&bar_bytes);if(r)return r;
+  if(kind==DK_XHCI&&(bar_bytes<SF_XHCI_MMIO_BYTES||physical<0xc0000000ull))return SF_DENIED;
   /* 只映射实际 BAR 容量，避免越过控制器寄存器窗口进入未分配 MMIO。
    * AHCI 可能只有 4 KiB（端口数较少），NVMe 通常 16 KiB。 */
   map_bytes=(uint32_t)(bar_bytes>16384ull?16384ull:bar_bytes);if(physical>=0x1000000000000ull-map_bytes)return SF_DENIED;
@@ -127,7 +130,9 @@ int device_grant(Task*t,uint32_t bdf_plus_one,uint32_t rights,SfBootArgs*args){
  }
  t->device_bdf=bdf;
  if(device_release(t))return SF_DEVICE_GONE;
- unsigned slot=SF_DEVICE_SLOTS;for(unsigned i=0;i<SF_DEVICE_SLOTS;i++)if(!slot_owner[i]){slot=i;break;}
+ unsigned slot=SF_DEVICE_SLOTS;
+ if(kind==DK_XHCI){if(!slot_owner[XHCI_DEVICE_SLOT])slot=XHCI_DEVICE_SLOT;}
+ else for(unsigned i=0;i<GENERAL_DEVICE_SLOTS;i++)if(!slot_owner[i]){slot=i;break;}
  if(slot==SF_DEVICE_SLOTS)return SF_BUSY;
  t->device_io=(map_bytes||t->device_modern)?SF_DEVICE_MMIO:io_port;t->device_slot=slot;slot_owner[slot]=t->pid;slot_bdf[slot]=bdf;memset(dma[slot],0,sizeof(dma[slot]));
  if(map_bytes)for(unsigned off=0;off<map_bytes;off+=4096)if(space_map_mmio(t,SF_DEVICE_MMIO+off,physical+off)){device_release(t);return SF_NO_SPACE;}

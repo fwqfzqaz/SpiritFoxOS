@@ -58,7 +58,8 @@ WM: fb=<宽>x<高> bpp=<bpp> ws=<1..4> col=<列数> win=<窗口数> scroll=<像�
 
 图形化不再接受任何布局快捷键；桌面操作全部由指针命中完成。
 
-- `sf-init.sfmod` 在 ring 3 启用 i8042 AUX 并配置鼠标，通过 `SYS_AUX_IO` 访问 i8042 端口。Core 0 提供受限端口访问、IRQ12 和原始事件队列。队列接收 i8042 的 AUX 字节和 xHCI 交来的鼠标报文，读取时仍会轮询 i8042 作为中断回退。PS/2 三字节报文解析和 USB 鼠标报文解析由 `sf-init` 完成。
+- `sf-init.sfmod` 在 ring 3 启用 i8042 AUX 并配置鼠标。Core 0 提供 `SYS_AUX_IO` 的受限端口访问、IRQ12 投递和 AUX 字节队列，读取时可轮询 i8042 作为中断回退。PS/2 三字节报文解析和 USB 鼠标报文解析由 `sf-init` 完成。
+- `sf-usb.sfmod` 在独立的 ring-3 地址空间中驱动 xHCI。设备授予映射 BAR0 的前 16 KiB 和专用的 64 KiB DMA 区。驱动处理枚举、传输和热插拔，并通过私有能力端点向 `sf-init` 发送键盘与鼠标报文。`sf-init` 按实际发送 PID 校验这些报文。
 - 指针加速对齐 niri 的默认输入行为（niri 把 `accel-profile=adaptive` 交给 libinput）：以包内最大轴位移近似速度，≤3px 保持 1:1 精细瞄准，随速度线性放大至 1.75 倍；增益按 1/16 像素累加，小位移不丢精度，闭环瞄准仍可收敛。
 - `sf-init` 在 `gui` 中通过 `SYS_POINTER_EVENT` 清空积压、读取屏幕尺寸并逐个读取原始事件。模块将指针复位到屏幕中心，计算位移与边界，再按原有 `OP_WM_POINTER` 格式提交快照 `bit31 事件标记 | buttons[26..28] | y[13..25] | x[0..12]`。端口和事件入口仅对 PID 1 开放。
 - 同一轮询周期内环形缓冲中的多个快照合并为最新位置，再以 `OP_WM_POINTER=114` 发给合成器，避免逐包全屏重绘；`OP_WM_POINTER` 与 `OP_WM_INPUT` 一样只接受 PID 1。
@@ -127,7 +128,7 @@ SFK 打开时的文本输入（不是图形化快捷键）：
 1. 通过模块管理器登记并启动 `org.spiritfox.wm`。
 2. 创建服务端点、启动 `sf-wm.sfmod`、调用 `SYS_FB_GRANT` 授权该进程。
 3. 启动 `sf-gui-probe.sfmod`（授予服务端点发送权）演示应用注册；失败则回收并报 `gui: unavailable code=`。
-4. 把指针复位到屏幕中心并打印 `GUI: started pid=<pid>`。`sf-init` 循环处理原始指针事件并以 `OP_WM_POINTER` 转发，合并同一周期的移动。同时通过 `SYS_CONSOLE_EVENT` 取出串口字节和键盘报文，将处理后的控制台字符转发为 SFK 文本输入。
+4. 把指针复位到屏幕中心并打印 `GUI: started pid=<pid>`。`sf-init` 循环处理原始指针事件并以 `OP_WM_POINTER` 转发，合并同一周期的移动。同时读取串口字节和 `sf-usb` 的键盘报文，将处理后的控制台字符转发为 SFK 文本输入。
 5. `Ctrl-]` 发送 `OP_WM_STOP`，先回收 probe、再有界等待模块结束，回收端点与模块状态，打印 `GUI: stopped`。
 6. 指针或按键转发失败时打印 `GUI: wm exited` 并返回 shell。
 
@@ -174,7 +175,7 @@ python3 tests/qemu/qemu_gui_screenshot_test.py
 
 ## 后续演进
 
-1. 真实输入：PS/2 初始化、键盘和指针报文处理已在 `sf-init.sfmod`。xHCI 设备传输支持 USB HID 键盘/鼠标与运行期热插拔，仍待通过设备授权迁到独立驱动模块。也待补齐滚轮和输入事件转发。
+1. 真实输入：PS/2 初始化、键盘和指针报文处理由 `sf-init.sfmod` 提供。`sf-usb.sfmod` 支持 USB HID 键盘、鼠标和运行期热插拔。滚轮、通用输入事件转发和真机验证待补齐。
 2. 客户端协议：最小窗口 surface 提交/缓冲交换与结束同步，仍保持有界对象。
 3. 多显示器/热插拔：按输出枚举 framebuffer，布局核心增加输出维度。
 4. 合成加速：仅在有真实 GPU 驱动与内存隔离后再考虑。

@@ -2,11 +2,11 @@
 #include "pointer_event.h"
 
 enum { AUX_DATA = 0x60, AUX_STATUS = 0x64, POINTER_EVENTS = 512 };
-static uint32_t events[POINTER_EVENTS];
+static uint8_t events[POINTER_EVENTS];
 static unsigned event_head, event_count, event_overflow;
 static int aux_enabled;
 
-void pointer_input_push(uint32_t event){
+static void pointer_input_push(uint8_t event){
  if(event_count==POINTER_EVENTS){event_overflow=1;return;}
  events[(event_head+event_count)%POINTER_EVENTS]=event;
  event_count++;
@@ -48,7 +48,7 @@ long pointer_event_read(int discard){
   return discard?0:SF_EVENT_OVERFLOW;
  }
  if(!event_count)return SF_WOULD_BLOCK;
- uint32_t event=events[event_head];
+ uint8_t event=events[event_head];
  event_head=(event_head+1)%POINTER_EVENTS;
  event_count--;
  return (long)event;
