@@ -3,7 +3,8 @@ on: [push, pull_request]
 jobs:
   prototype:
     runs-on: windows-latest
-    timeout-minutes: 120
+    # Allow extra time for the full regression and release packaging on slower runners.
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
