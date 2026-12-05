@@ -65,7 +65,7 @@ static inline void kernel_lock_release(void){__atomic_fetch_add(&kernel_lock.ser
 #endif
 static inline unsigned task_caps_used(const Task*t){const Task*m=task_main_c(t);unsigned count=0;for(unsigned i=0;i<SF_CAP_LIMIT_MAX;i++)if(m->caps[i].endpoint)count++;return count;}
 void serial(const char*);void hex(uint64_t);void panic(const char*);
-void console_irq(void);long console_read(void);void console_input_push(uint8_t);
+void console_irq(void);long console_read(void);long console_event_read(void);void console_input_push(uint64_t);
 void console_fb_init(uint64_t,uint64_t,uint32_t,uint32_t,uint32_t,uint32_t);
 void ps2_mouse_init(uint32_t,uint32_t);long ps2_mouse_read(int);void ps2_irq(void);
 void ps2_pointer_report(int32_t,int32_t,uint8_t);

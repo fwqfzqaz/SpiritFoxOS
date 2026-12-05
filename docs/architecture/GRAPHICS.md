@@ -45,7 +45,7 @@ SpiritFoxOS 的图形路径是一条**有界纵向切片**：固件 framebuffer 
 - 模块 ID `org.spiritfox.wm`，`category=service`，无额外能力；由 `sf-init` 通过模块管理器启动并授予服务端点。
 - `sf_main` 调用 `SYS_FB_MAP`（对 PID 1 授权时序做有界重试），仅接受 32bpp；否则打印确定性错误并退出 1。
 - 绘制：圆角窗口（半径 8、1px 边框；焦点窗口外加 2px 金色圆角焦点环）、按窗口 id 奇偶交替的正文色、左上角 `W<id>` 圆角徽标；上栏高 32px：左侧 4 个工作区 pill，中间 `WS/COL/WIN` 状态文本，右侧可点击的 `SHELL` 与 `SEARCH` 按钮（悬停变亮、打开态高亮），全部使用内置 5x7 位图字体（不引入字体库、不分配堆）。
-- 输入：阻塞接收服务端点消息；`sf-init` 把串口字节逐字节打包为 `OP_WM_INPUT`（仅在 SFK 打开时作为文本输入），并把指针状态打包为 `OP_WM_POINTER`。
+- 输入：阻塞接收服务端点消息；`sf-init` 把控制台字符逐字节打包为 `OP_WM_INPUT`（仅在 SFK 打开时作为文本输入），并把指针状态打包为 `OP_WM_POINTER`。同一个控制台入口处理串口字节和 USB 键盘。USB 的键位映射、修饰键和每台键盘的按键状态在 `sf-init.sfmod` 中处理。
 - 每次状态变化重绘并输出一行：
 
 ```
@@ -127,7 +127,7 @@ SFK 打开时的文本输入（不是图形化快捷键）：
 1. 通过模块管理器登记并启动 `org.spiritfox.wm`。
 2. 创建服务端点、启动 `sf-wm.sfmod`、调用 `SYS_FB_GRANT` 授权该进程。
 3. 启动 `sf-gui-probe.sfmod`（授予服务端点发送权）演示应用注册；失败则回收并报 `gui: unavailable code=`。
-4. 打印 `GUI: started pid=<pid>`，把指针复位到屏幕中心；随后循环拉取 `SYS_POINTER_READ` 并以 `OP_WM_POINTER` 转发（合并同周期移动），同时读取 `SYS_CONSOLE_READ` 作为 SFK 文本输入转发。
+4. 打印 `GUI: started pid=<pid>`，把指针复位到屏幕中心。`sf-init` 循环拉取 `SYS_POINTER_READ` 并以 `OP_WM_POINTER` 转发，合并同一周期的移动。同时通过 `SYS_CONSOLE_EVENT` 取出串口字节和键盘报文，将处理后的控制台字符转发为 SFK 文本输入。
 5. `Ctrl-]` 发送 `OP_WM_STOP`，先回收 probe、再有界等待模块结束，回收端点与模块状态，打印 `GUI: stopped`。
 6. 指针或按键转发失败时打印 `GUI: wm exited` 并返回 shell。
 
@@ -174,7 +174,7 @@ python3 tests/qemu/qemu_gui_screenshot_test.py
 
 ## 后续演进
 
-1. 真实输入：PS/2 指针已由 IRQ12 中断驱动；内核 xHCI 已支持 USB HID 键盘/鼠标与运行期热插拔。后续补齐键盘布局映射、滚轮与输入事件转发。
+1. 真实输入：PS/2 指针由 IRQ12 驱动；当前 xHCI 设备传输支持 USB HID 键盘/鼠标与运行期热插拔。后续将设备驱动和鼠标报文处理移入模块，补齐滚轮与输入事件转发。
 2. 客户端协议：最小窗口 surface 提交/缓冲交换与结束同步，仍保持有界对象。
 3. 多显示器/热插拔：按输出枚举 framebuffer，布局核心增加输出维度。
 4. 合成加速：仅在有真实 GPU 驱动与内存隔离后再考虑。

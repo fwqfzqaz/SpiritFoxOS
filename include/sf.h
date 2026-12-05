@@ -105,6 +105,7 @@ enum { SYS_EXIT, SYS_YIELD, SYS_LOG, SYS_TICKS, SYS_EP_CREATE,
 /* PID 1 stages a child image for a designated PID; only that PID can redeem it. */
 #define SYS_SPAWN_GRANT 47
 #define SYS_SPAWN_REDEEM 48
+#define SYS_CONSOLE_EVENT 49
 #define SF_CAPACITY_VERSION 1u
 #define SF_FUTEX_WAIT 0u
 #define SF_FUTEX_WAKE 1u

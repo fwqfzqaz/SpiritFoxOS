@@ -19,6 +19,7 @@
 #include "net.h"
 #include "accounts.h"
 #include "session.h"
+#include "console_input.h"
 #include "console_policy.h"
 #include "launch_policy.h"
 #include "linux_image.h"
@@ -1933,7 +1934,7 @@ static void gui_ready_log(void){
  while(count)line[used++]=digits[--count];line[used++]='\n';line[used]=0;
  sf_log(line);
 }
-/* gui：串口按键转发给合成器；Ctrl-] 退出并回到串口 shell。 */
+/* gui：控制台按键转发给合成器；Ctrl-] 退出并回到 shell。 */
 static void gui_line(void){
  if(wm_slot>=0&&manager.modules[wm_slot].state==MOD_ACTIVE){sf_log("gui: busy\n");return;}
  int r=gui_start();
@@ -1956,7 +1957,7 @@ static void gui_line(void){
    SfMessage p;sf_message(&p,OP_WM_POINTER,0);p.handle=(uint64_t)latest;
    if(sf_send(wm_ep,&p)){sf_log("GUI: wm exited\n");break;}
   }
-  long key=sf_sys(SYS_CONSOLE_READ,0,0,0);
+  long key=sf_console_read();
   if(key<0){
    if(key==SF_EVENT_OVERFLOW)continue;
    /* 图形模式用很短的等待，保证 PS/2 移动包在 i8042 队列溢出前被取走。 */
@@ -2363,7 +2364,7 @@ long sf_main(const SfBootArgs*a,size_t size){
  if(SF_BOOT_SELFTEST)linux_compat_tests(storage==0&&!sf_storage_sfrw());
  boot_splash();
  sf_log("BOOT TESTS PASSED\nSpiritFoxOS ready. Type help.\n");prompt();char line[192]={0};unsigned used=0;
- for(;;){echo_supervise();native_supervise();manager_serve();long c=sf_sys(SYS_CONSOLE_READ,0,0,0);
+ for(;;){echo_supervise();native_supervise();manager_serve();long c=sf_console_read();
   if(c>=0){
    if(password_pending){
     if(c=='\r'||c=='\n'){char secret[SF_ACCOUNT_PASSWORD_MAX+1];memcpy(secret,password_buffer,password_used);secret[password_used]=0;password_pending=0;memset(password_buffer,0,sizeof(password_buffer));sf_log("\n");login_attempt(password_user,secret);memset(secret,0,sizeof(secret));prompt();}

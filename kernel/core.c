@@ -374,6 +374,7 @@ static long syscall(Frame*f){Task*t=&tasks[current];uint64_t a=f->rdi,b=f->rsi,c
   if(x->state!=T_DEAD)return SF_TASK_RUNNING;return (long)x->exit_status;
  }
  case SYS_CONSOLE_READ:if(t->pid!=1)return SF_DENIED;return console_read();
+ case SYS_CONSOLE_EVENT:if(t->pid!=1)return SF_DENIED;return console_event_read();
  case SYS_POINTER_READ:if(t->pid!=1)return SF_DENIED;return ps2_mouse_read((int)a);
  case SYS_SHUTDOWN:if(t->pid!=1)return SF_DENIED;__asm__ volatile("outl %0,%1"::"a"((uint32_t)a),"Nd"((uint16_t)0xf4));outb(0x604,0);return 0;
  case SYS_MAP_TEST:return SF_DENIED;

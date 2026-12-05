@@ -1,11 +1,12 @@
 #include "kernel.h"
+#include "console_event.h"
 /* xHCI 主机控制器与 USB HID 输入。
  * 键盘字符进入控制台输入环形缓冲，鼠标位移复用 PS/2 指针的加速与快照
  * 环形缓冲，因此 PID 1 与 sf-wm 不需要新的 IPC 协议。控制器寄存器位于
  * 3..4 GiB 的共享 MMIO 窗口，DMA 结构放在恒等映射的内核静态区；启用
  * VT-d 时整块 64 KiB 通过 iommu_grant 映射成设备可见的 IOVA。 */
 #define USB_MAX_PORTS 32
-#define USB_MAX_DEVS 2
+#define USB_MAX_DEVS SF_CONSOLE_KEYBOARD_SLOTS
 #define USB_DMA_BYTES 65536u
 #define USB_RING_ENTRIES 64u
 #define USB_SPIN 200000u
@@ -54,7 +55,6 @@ typedef struct {
  uint8_t port,slot,speed,kind; /* kind: 1=键盘 2=鼠标 */
  uint8_t iface,ep_addr,dci,maxpkt,binterval;
  uint32_t report_off,ring_off,ep0_off;
- uint8_t prev_keys[6];
  unsigned ep0_idx,ep0_cycle,int_idx,int_cycle;
 } UsbDev;
 
@@ -209,44 +209,6 @@ static int xhci_cmd(uint32_t type,uint32_t d0,uint32_t d1,uint32_t d2,uint32_t d
  return wait_cmd_code==1u?0:SF_INVALID;
 }
 
-static char usb_key_ascii(uint8_t key,int shift){
- switch(key){
-  case 0x04:return shift?'A':'a';case 0x05:return shift?'B':'b';case 0x06:return shift?'C':'c';
-  case 0x07:return shift?'D':'d';case 0x08:return shift?'E':'e';case 0x09:return shift?'F':'f';
-  case 0x0a:return shift?'G':'g';case 0x0b:return shift?'H':'h';case 0x0c:return shift?'I':'i';
-  case 0x0d:return shift?'J':'j';case 0x0e:return shift?'K':'k';case 0x0f:return shift?'L':'l';
-  case 0x10:return shift?'M':'m';case 0x11:return shift?'N':'n';case 0x12:return shift?'O':'o';
-  case 0x13:return shift?'P':'p';case 0x14:return shift?'Q':'q';case 0x15:return shift?'R':'r';
-  case 0x16:return shift?'S':'s';case 0x17:return shift?'T':'t';case 0x18:return shift?'U':'u';
-  case 0x19:return shift?'V':'v';case 0x1a:return shift?'W':'w';case 0x1b:return shift?'X':'x';
-  case 0x1c:return shift?'Y':'y';case 0x1d:return shift?'Z':'z';
-  case 0x1e:return shift?'!':'1';case 0x1f:return shift?'@':'2';case 0x20:return shift?'#':'3';
-  case 0x21:return shift?'$':'4';case 0x22:return shift?'%':'5';case 0x23:return shift?'^':'6';
-  case 0x24:return shift?'&':'7';case 0x25:return shift?'*':'8';case 0x26:return shift?'(':'9';
-  case 0x27:return shift?')':'0';
-  case 0x28:return '\r';case 0x29:return 0x1b;case 0x2a:return 8;case 0x2b:return '\t';
-  case 0x2c:return ' ';case 0x2d:return shift?'_':'-';case 0x2e:return shift?'+':'=';
-  case 0x2f:return shift?'{':'[';case 0x30:return shift?'}':']';case 0x31:return shift?'|':'\\';
-  case 0x33:return shift?':':';';case 0x34:return shift?'"':'\'';case 0x35:return shift?'~':'`';
-  case 0x36:return shift?'<':',';case 0x37:return shift?'>':'.';case 0x38:return shift?'?':'/';
-  default:return 0;
- }
-}
-static void usb_keyboard_report(UsbDev*d,const uint8_t*report,uint32_t len){
- if(len<8u)return;
- int shift=(report[0]&0x22u)!=0;
- for(unsigned i=0;i<6u;i++){
-  uint8_t key=report[2+i];
-  if(!key)continue;
-  int seen=0;
-  for(unsigned j=0;j<6u;j++)if(d->prev_keys[j]==key)seen=1;
-  if(!seen){
-   char c=usb_key_ascii(key,shift);
-   if(c)console_input_push((uint8_t)c);
-  }
- }
- memcpy(d->prev_keys,report+2,6);
-}
 static void usb_arm_interrupt(UsbDev*d){
  uint64_t buf=dma_bus(d->report_off);
  ring_enqueue(d->ring_off,&d->int_idx,&d->int_cycle,USB_RING_ENTRIES,
@@ -254,9 +216,16 @@ static void usb_arm_interrupt(UsbDev*d){
  __asm__ volatile("" ::: "memory");
  usb_db[d->slot]=d->dci;
 }
+static uint64_t usb_keyboard_event(const UsbDev *device){
+ return SF_CONSOLE_KEYBOARD_EVENT | ((uint64_t)(device-usb_devs) << SF_CONSOLE_KEYBOARD_SLOT_SHIFT);
+}
 static void usb_hid_report(UsbDev*d,uint32_t len){
  uint8_t*report=usb_dma+d->report_off;
- if(d->kind==1u)usb_keyboard_report(d,report,len);
+ if(d->kind==1u&&len>=8u){
+  uint64_t event=usb_keyboard_event(d)|report[0];
+  for(unsigned i=0;i<6u;i++)event|=(uint64_t)report[2+i]<<(8u*(i+1u));
+  console_input_push(event);
+ }
  else if(d->kind==2u&&len>=3u)ps2_pointer_report((int8_t)report[1],-(int8_t)report[2],report[0]&7u);
  usb_arm_interrupt(d);
 }
@@ -360,6 +329,7 @@ static void usb_release(UsbDev*d){
   uint64_t*dcbaa=(uint64_t*)(usb_dma+DMA_DCBAAP);
   if(d->slot<64u)dcbaa[d->slot]=0;
  }
+ if(d->kind==1u)console_input_push(usb_keyboard_event(d));
  memset(d,0,sizeof(*d));
 }
 static void usb_enumerate(unsigned port){

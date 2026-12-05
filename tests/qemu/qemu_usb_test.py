@@ -119,7 +119,13 @@ def main():
         qmp = qmp_endpoint.accept()
         select_usb_mouse(qmp)
 
-        # USB 键盘：按键经 xHCI 中断端点进入内核控制台输入缓冲。
+        # The ring-3 console maps the report modifiers and serves the shell.
+        output.clear()
+        qmp.execute('human-monitor-command', {'command-line': 'sendkey shift-a'})
+        expect('A', 20)
+        qmp.execute('human-monitor-command', {'command-line': 'sendkey backspace'})
+        expect('\b \b', 20)
+
         output.clear()
         qmp.execute('human-monitor-command', {'command-line': 'sendkey h-e-l-p-ret'})
         expect('help | login', 20)
