@@ -1,18 +1,30 @@
 """SMP bring-up, per-CPU contexts, thread lifecycle and thread/CPU quotas."""
+import argparse
+import json
+from pathlib import Path
+import re
+
 from qemu_persist_test import VM,ROOT
 
+ONLINE_CPUS = re.compile(rb'^SMP: cpus=(\d+)\r?$', re.M)
+ONLINE_APS = re.compile(rb'^SMP: AP (\d+) online\r?$', re.M)
+IOAPIC_VECTOR = re.compile(rb'^\[IRQ\] IOAPIC ready vector=0x([0-9a-f]+)\r?$', re.M)
 
-def run():
+
+def run(cpu_counts=(1,2)):
     source=(ROOT/'build/persistent.img').read_bytes()
-    for smp in (1,2):
+    boots = []
+    for smp in cpu_counts:
         label='smp-thread-'+str(smp)
         disk=ROOT/'build'/(label+'.img');disk.write_bytes(source)
         vm=VM(disk,label,smp=smp)
         try:
             vm.boot()
-            if smp>1:
-                vm.expect('SMP: cpus=2')
-                vm.expect('SMP: AP 1 online')
+            count = ONLINE_CPUS.search(vm.output)
+            aps = sorted(map(int, ONLINE_APS.findall(vm.output)))
+            assert count and int(count[1])==smp, ('online CPU count',smp,count)
+            assert aps==list(range(1,smp)), ('online application processors',smp,aps)
+            irq = IOAPIC_VECTOR.search(vm.output)
             vm.command('threads 1','threads: pid=1 limit=32 used=1')
             vm.command('threads 1 4','threads: pid=1 limit=4 used=1')
             vm.command('threads 1 7','threads: pid=1 limit=7 used=1')
@@ -37,8 +49,23 @@ def run():
             vm.command('unmount /disk','disk: UNMOUNTED');vm.command('stop disk','disk: STOPPED')
             assert disk.read_bytes()==source,'SMP/thread control changed persistent bytes'
         finally:vm.close()
+        boots.append({'requested_vcpus':smp,'online_cpus':int(count[1]),'online_aps':aps,
+                      'ioapic_vector':int(irq[1],16) if irq else None,
+                      'thread_probe_rounds':2,'disk_unchanged':True})
     assert (ROOT/'build/persistent.img').read_bytes()==source
-    print('SMP THREAD QEMU PASS: 2 boots (1 and 2 CPUs); MADT/LAPIC AP online, shared-address-space thread probe, thread limit and CPU budget CLI, invalid/busy codes, apps and disk bytes unchanged',flush=True)
+    counts = ', '.join(map(str,cpu_counts))
+    print(f'SMP THREAD QEMU PASS: {len(boots)} boots ({counts} vCPUs); APs online, '
+          'thread and CPU budget controls passed, disk bytes unchanged',flush=True)
+    return {'boots':boots}
 
 
-if __name__=='__main__':run()
+if __name__=='__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--cpus', nargs='+', type=int, choices=range(1,9), default=[1,2])
+    parser.add_argument('--report', type=Path, help='write the verified boot matrix as JSON')
+    args = parser.parse_args()
+    if len(set(args.cpus))!=len(args.cpus):
+        parser.error('--cpus accepts each CPU count once')
+    result = run(args.cpus)
+    if args.report:
+        args.report.write_text(json.dumps(result,indent=2)+'\n',encoding='utf-8')

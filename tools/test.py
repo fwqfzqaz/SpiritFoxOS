@@ -123,6 +123,7 @@ host_test('test_net','tests/host/test_net.c')
 host_test('bench_net','tests/host/bench_net.c')
 host_test('test_sdk','tests/host/test_sdk.c','services/sdk.c')
 host_test('test_iommu','tests/host/test_iommu.c','kernel/acpi.c','kernel/vtd_tables.c',no_unused=True)
+host_test('test_madt','tests/host/test_madt.c','kernel/acpi.c',no_unused=True)
 # 类 niri 可滚动平铺布局核心（services/tiling.c）。
 host_test('test_tiling','tests/host/test_tiling.c','services/tiling.c')
 # 有界应用目录与搜索启动器核心（services/launcher.c）。

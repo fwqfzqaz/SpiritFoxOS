@@ -16,8 +16,11 @@ static int table(SfPhysRead read,void*c,uint64_t address,const char*magic,uint32
  uint8_t h[36];if(read(c,address,h,sizeof(h))||memcmp(h,magic,4))return SF_BAD_FORMAT;
  *bytes=u32(h+4);return *bytes>=36&&*bytes<=4096&&checksum(read,c,address,*bytes)?0:SF_BAD_FORMAT;
 }
-/* 解析 MADT：只收集启用（flags bit0）的 type 0 LAPIC，最多 SF_MAX_CPUS 个。
- * 与 DMAR 相同的有界读取与表校验；重复 APIC 表一律拒绝。 */
+static void record_apic(uint32_t*ids,uint32_t*count,uint32_t id){
+ for(unsigned i=0;i<*count;i++)if(ids[i]==id)return;
+ if(*count<SF_MAX_CPUS){ids[*count]=id;(*count)++;}
+}
+/* 解析 MADT 中启用的 type 0 和 type 9 处理器记录。保留 type 9 的完整 32 位 ID。 */
 int sf_acpi_madt(SfPhysRead read,void*c,uint64_t rsdp,SfMadtInfo*out){
  memset(out,0,sizeof(*out));if(!rsdp)return SF_NOT_FOUND;uint8_t r[36];if(read(c,rsdp,r,20)||memcmp(r,"RSD PTR ",8)||!checksum(read,c,rsdp,20))return SF_BAD_FORMAT;
  uint64_t root=u32(r+16);unsigned stride=4;uint32_t bytes;
@@ -25,13 +28,26 @@ int sf_acpi_madt(SfPhysRead read,void*c,uint64_t rsdp,SfMadtInfo*out){
  if(table(read,c,root,stride==8?"XSDT":"RSDT",&bytes)||(bytes-36)%stride)return SF_BAD_FORMAT;
  uint64_t madt=0;for(unsigned off=36;off<bytes;off+=stride){uint8_t e[8]={0},sig[4];if(read(c,root+off,e,stride))return SF_BAD_FORMAT;uint64_t address=stride==8?u64(e):u32(e);if(read(c,address,sig,4))return SF_BAD_FORMAT;if(!memcmp(sig,"APIC",4)){if(madt)return SF_BAD_FORMAT;madt=address;}}
  if(!madt)return SF_NOT_FOUND;if(table(read,c,madt,"APIC",&bytes)||bytes<44)return SF_BAD_FORMAT;
- uint8_t h[44];if(read(c,madt,h,44))return SF_BAD_FORMAT;out->lapic_base=u32(h+36);
- unsigned off=44,count=0;
- while(off<bytes){uint8_t e[4];if(bytes-off<4||read(c,madt+off,e,4))return SF_BAD_FORMAT;unsigned type=e[0],n=e[1];if(n<4||n>bytes-off)return SF_BAD_FORMAT;
-  if(type==0){uint8_t lapic[8];if(n<8||read(c,madt+off,lapic,8))return SF_BAD_FORMAT;if((u32(lapic+4)&1)&&count<SF_MAX_CPUS)out->apic_ids[count++]=lapic[3];}
+ uint8_t h[44];if(read(c,madt,h,44))return SF_BAD_FORMAT;
+ SfMadtInfo topology={0};topology.lapic_base=u32(h+36);
+ unsigned off=44;
+ while(off<bytes){
+  uint8_t e[4];if(bytes-off<4||read(c,madt+off,e,4))return SF_BAD_FORMAT;
+  unsigned type=e[0],n=e[1];if(n<4||n>bytes-off)return SF_BAD_FORMAT;
+  if(type==0){
+   uint8_t lapic[8];
+   if(n<sizeof(lapic)||read(c,madt+off,lapic,sizeof(lapic)))return SF_BAD_FORMAT;
+   if((u32(lapic+4)&1)&&lapic[3]!=UINT8_MAX)record_apic(topology.apic_ids,&topology.count,lapic[3]);
+  }else if(type==9){
+   uint8_t x2apic[16];
+   if(n<sizeof(x2apic)||read(c,madt+off,x2apic,sizeof(x2apic))||u16(x2apic+2))return SF_BAD_FORMAT;
+   uint32_t id=u32(x2apic+4);
+   if((u32(x2apic+8)&1)&&id!=UINT32_MAX)record_apic(topology.x2apic_ids,&topology.x2apic_count,id);
+  }
   off+=n;
  }
- out->count=count;return count?0:SF_NOT_FOUND;
+ if(!topology.count&&!topology.x2apic_count)return SF_NOT_FOUND;
+ *out=topology;return SF_OK;
 }
 int sf_acpi_dmar(SfPhysRead read,void*c,uint64_t rsdp,SfDmarInfo*out){
  memset(out,0,sizeof(*out));if(!rsdp)return SF_NOT_FOUND;uint8_t r[36];if(read(c,rsdp,r,20)||memcmp(r,"RSD PTR ",8)||!checksum(read,c,rsdp,20))return SF_BAD_FORMAT;

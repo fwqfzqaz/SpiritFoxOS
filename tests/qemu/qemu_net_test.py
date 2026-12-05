@@ -81,7 +81,7 @@ def udp_benchmark_server(server, stop):
             server.sendto(data, peer)
 
 
-def main(disk=False, benchmark=False):
+def main(disk=False, benchmark=False, smp=qemu_test.DEFAULT_SMP):
     if not qemu_test.QEMU or not qemu_test.FIRMWARE:
         raise RuntimeError('Linux needs qemu-system-x86_64 and OVMF (ovmf package) installed')
     os.chdir(ROOT)
@@ -101,7 +101,7 @@ def main(disk=False, benchmark=False):
     else:
         servers = [threading.Thread(target=server, args=(stop,), daemon=True)
                    for server in (udp_echo_server, tcp_echo_server)]
-    args = qemu_test.command(memory=256 if disk else 128,
+    args = qemu_test.command(memory=256 if disk else 128, smp=smp,
                              disk=(ROOT / 'build/storage.img') if disk else None)
     index = args.index('-net')
     assert args[index + 1] == 'none'
@@ -260,6 +260,8 @@ def main(disk=False, benchmark=False):
         log = 'qemu-net-echo-bench' if benchmark else 'qemu-net'
         if disk:
             log += '-disk'
+        if smp != qemu_test.DEFAULT_SMP:
+            log += f'-smp{smp}'
         (ROOT / 'build' / (log + '.log')).write_bytes(output)
 
 
@@ -268,8 +270,10 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--disk', action='store_true', help='boot the storage image alongside the network device')
     parser.add_argument('--benchmark', action='store_true', help='measure guest UDP echo using a loopback peer')
+    parser.add_argument('--cpus', type=int, choices=range(1,9), default=qemu_test.DEFAULT_SMP,
+                        help='number of QEMU vCPUs')
     args = parser.parse_args()
-    metrics = main(disk=args.disk, benchmark=args.benchmark)
+    metrics = main(disk=args.disk, benchmark=args.benchmark, smp=args.cpus)
     if metrics is not None:
         import json
         print(json.dumps(metrics, sort_keys=True))
