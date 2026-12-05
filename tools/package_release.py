@@ -511,6 +511,8 @@ for key, memory, min_pool, min_cr3, vcpus in (
         boot['usable_mib'] != boot['page_frames_total']*frame_bytes//1048576 or
         not min_cr3 <= boot['bootstrap_cr3'] < (8<<30) or boot['bootstrap_cr3']%frame_bytes):
         raise SystemExit('Run the high-RAM QEMU boot and physical CR3 verification: '+key)
+if thread_capacity['four_gib_guest_boot'].get('delegated_spawn_verified') is not True:
+    raise SystemExit('Run the signed delegated spawn and one-time redemption QEMU regression')
 for name in ['esp/EFI/BOOT/BOOTX64.EFI','storage.img','persistent.img','development.pub','application.pub','backup.pub','trust-policy.json']:
     actual = hashlib.sha256((BUILD/name).read_bytes()).hexdigest()
     if result.get('artifacts_sha256',{}).get(name) != actual:

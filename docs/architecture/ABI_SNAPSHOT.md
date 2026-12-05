@@ -162,3 +162,6 @@ E1与实际ABI核对通过，后续E2/完整宿主/新head托管与原始产物�
 既有 `SF_MAX_CPUS/SF_CAP_LIMIT_MAX/SF_MSG_BYTES` 等值不变，旧 682 项无删改。
 目录共 731 项。该调用只读，不新增 wire 结构之外的写路径；语义见
 [实现](IMPLEMENTATION.md) 与 [调度](SCHEDULING.md)。
+
+2026-12-03 委派创建进程：目录共 733 项，新增 `constant.SYS_SPAWN_GRANT=47`
+与 `constant.SYS_SPAWN_REDEEM=48`。[实现](IMPLEMENTATION.md)

@@ -1726,6 +1726,60 @@ static void threads_test(void){
  sf_log("THREAD TEST PASSED\n");
 }
 #if SF_BOOT_SELFTEST
+static long spawn_grant_selftest(void){
+ const char*const relay_args[]={"spawn-grant-probe"};
+ const char*const child_args[]={"spawn-grant-child"};
+ SfArguments args;
+ long status=sf_arguments_pack(&args,relay_args,1);
+ long caps=sf_task_cap_usage(1),inbox=0,reply=0,relay=0,ticket=0,child_pid=0;
+ if(status)return status;
+ if(caps<0)return caps;
+ inbox=sf_ep_create();
+ if(inbox<0){status=inbox;goto done;}
+ reply=sf_ep_create();
+ if(reply<0){status=reply;goto done;}
+ relay=spawn_package_policy("threadprobe.sfk",(uint32_t)inbox,RIGHT_RECV,0,0,0,&args,(uint32_t)reply,2);
+ if(relay<0){status=relay;goto done;}
+
+ SfPackage package;
+ status=package_get("threadprobe.sfk",&package,&pkg_stage,&pkg_stage_bytes);
+ if(status)goto done;
+ status=sf_arguments_pack(&args,child_args,1);
+ if(status)goto done;
+ status=sf_launch_admit(&package,2,0,&args);
+ if(status)goto done;
+ SfLoadPlan plan={0};plan.size=sizeof(plan);plan.entry=package.entry;plan.arguments=args;
+ void*image=stage_grow(&img_stage,&img_stage_bytes,image_capacity(&package,0));
+ if(!image){status=SF_NO_SPACE;goto done;}
+ status=sf_native_image(&package,SF_BASE,image,img_stage_bytes,&plan);
+ if(status)goto done;
+ ticket=sf_spawn_grant((uint64_t)relay,&plan,64);
+ if(ticket<=0){status=ticket?ticket:SF_BAD_FORMAT;goto done;}
+
+ SfMessage request;uint64_t id=++requests;
+ sf_message(&request,OP_HELLO,id);request.handle=(uint64_t)ticket;
+ status=sf_send((uint32_t)inbox,&request);
+ if(status)goto done;
+ long sender=sf_recv((uint32_t)reply,&request,sf_deadline(5000));
+ if(sender>=0&&request.h.cap_count==1)sf_cap_close(request.handle);
+ if(sender!=relay||request.h.opcode!=OP_HELLO||request.h.request_id!=id||request.h.cap_count||
+    request.length||request.status<=1||request.status>INT32_MAX||
+    (int64_t)request.offset!=SF_DENIED){status=sender<0?sender:SF_BAD_FORMAT;goto done;}
+ child_pid=(long)request.status;
+ status=wait_app_for((uint32_t)child_pid,300);
+ if(!status)status=wait_app_for((uint32_t)relay,300);
+
+done:
+ if(ticket>0&&sf_spawn_grant(0,0,0))status=SF_BAD_FORMAT;
+ if(relay>0&&sf_sys(SYS_TASK_STATUS,(uint32_t)relay,0,0)==SF_TASK_RUNNING)sf_sys(SYS_KILL,(uint32_t)relay,SF_TIMEOUT,0);
+ if(child_pid>0&&sf_sys(SYS_TASK_STATUS,(uint32_t)child_pid,0,0)==SF_TASK_RUNNING)sf_sys(SYS_KILL,(uint32_t)child_pid,SF_TIMEOUT,0);
+ if(inbox>0&&sf_cap_revoke((uint32_t)inbox))status=SF_BAD_FORMAT;
+ if(reply>0&&sf_cap_revoke((uint32_t)reply))status=SF_BAD_FORMAT;
+ if(sf_task_cap_usage(1)!=caps)status=SF_BAD_FORMAT;
+ if(status){sf_log("spawn-grant-test: failed status=");sf_number((uint64_t)(status<0?-status:status));sf_log("\n");}
+ return status;
+}
+
 static void thread_capacity_test(void){
  enum { MAX_PROBES=(SF_MAX_THREADS+SF_THREAD_LIMIT_MAX-1)/SF_THREAD_LIMIT_MAX };
  const char*const words[]={"capacity-probe"};SfArguments args;
@@ -1979,6 +2033,7 @@ static void command(char*line){
  else if(!strcmp(line,"threads-test"))threads_test();
 #if SF_BOOT_SELFTEST
  else if(!strcmp(line,"thread-capacity-test"))thread_capacity_test();
+ else if(!strcmp(line,"spawn-grant-test"))sf_assert(!spawn_grant_selftest(),"SPAWN GRANT TEST PASSED");
 #endif
  else if(!strcmp(line,"threads")||!memcmp(line,"threads ",8))threads_line(line+7);
  else if(!strcmp(line,"cpu-budget")||!memcmp(line,"cpu-budget ",11))cpu_budget_line(line+10);

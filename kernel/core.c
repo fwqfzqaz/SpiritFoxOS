@@ -11,6 +11,13 @@ static uint32_t next_pid=1;static uint64_t bundle_phys,bundle_bytes,boot_cr3;
 /* Framebuffer：固件提供的显示内存，经 PID1 授权后可被单一客户端映射。 */
 static uint64_t fb_physical,fb_bytes,fb_width,fb_height,fb_pitch;
 static uint32_t fb_bpp,fb_grant_pid;
+/* One pending spawn approval with an immutable copy of the image bytes. */
+static struct {
+ uint32_t target,ticket,pages,bytes;
+ SfLoadPlan plan;
+ uint8_t image[256*1024];
+} spawn_grant;
+static uint32_t spawn_ticket_seq;
 static void kill_process(uint32_t,int);
 static int futex_wake(uint32_t,uint64_t,uint32_t);
 /* 中断向量编号：与 IDT 建立、APIC/IOAPIC 配置和 SMP IPI 约定保持一致。 */
@@ -50,11 +57,10 @@ static int valid_plan(const SfLoadPlan*p,Task*parent){
  }return entry;
 }
 /* 创建任务（带私有页预算）：分配 PID 与任务槽、建立独立页表、逐页复制/清零
- * 镜像段、铺设用户栈与参数页，按计划授予 manager/service/设备能力。
+ * 已校验的镜像段、铺设用户栈与参数页，按计划授予 manager/service/设备能力。
  * 失败路径必须完整回滚（设备释放、IPC 清理、页表与页归还），并标记 T_DEAD。 */
-int task_new_limited(const SfLoadPlan*p,int bootstrap,uint32_t pages){
- if(pages>SF_PAGE_LIMIT_MAX)return SF_INVALID;
- Task*parent=bootstrap?0:&tasks[current];if(!valid_plan(p,parent)||(!parent&&p->image_base&&p->image_base!=SF_BASE))return SF_INVALID;uint64_t image_base=p->image_base?p->image_base:SF_BASE;
+static int task_new_validated(const SfLoadPlan*p,Task*parent,int bootstrap,uint32_t pages){
+ uint64_t image_base=p->image_base?p->image_base:SF_BASE;
  int result=SF_NO_SPACE;
  unsigned procs=0;for(unsigned i=0;i<SF_MAX_THREADS;i++)if(tasks[i].main&&(tasks[i].state==T_READY||tasks[i].state==T_BLOCKED))procs++;
  if(!bootstrap&&procs>=capacity_task_budget())return SF_NO_SPACE;
@@ -89,10 +95,22 @@ int task_new_limited(const SfLoadPlan*p,int bootstrap,uint32_t pages){
  return t->pid;
 fail: device_release(t);ipc_cleanup(t);pages_free(t->pid);device_forget(t);t->state=T_DEAD;t->exit_status=result;return result;
 }
+int task_new_limited(const SfLoadPlan*p,int bootstrap,uint32_t pages){
+ if(pages>SF_PAGE_LIMIT_MAX)return SF_INVALID;
+ Task*parent=bootstrap?0:&tasks[current];
+ if(!valid_plan(p,parent)||(!parent&&p->image_base&&p->image_base!=SF_BASE))return SF_INVALID;
+ return task_new_validated(p,parent,bootstrap,pages);
+}
 int task_new(const SfLoadPlan*p,int bootstrap){return task_new_limited(p,bootstrap,SF_PAGE_LIMIT_MAX);}
+static void spawn_grant_clear(void){
+ memset(spawn_grant.image,0,spawn_grant.bytes);
+ memset(&spawn_grant.plan,0,sizeof(spawn_grant.plan));
+ spawn_grant.target=spawn_grant.ticket=spawn_grant.pages=spawn_grant.bytes=0;
+}
 /* 任务终结：释放设备与 IPC，若终结的是当前任务则先切回内核页表再归还其页，
  * 最后遗忘设备绑定；exit_status 供父任务通过 SYS_TASK_STATUS 观测。 */
 void task_dead(Task*t,int status){/* 先撤销共享内存引用，再归还页池，避免他进程 PTE 指向已回收页。 */
+ if(spawn_grant.target==t->pid)spawn_grant_clear();
  shm_release_pid(t->pid);device_release(t);ipc_cleanup(t);t->state=T_DEAD;t->exit_status=status;t->cpu=-1;
 #ifndef SF_HOST_TEST
  int ci=(int)cpu_index();if(cpu_currents[ci]>=0&&tasks[cpu_currents[ci]].pid==t->pid)__asm__ volatile("mov %0,%%cr3"::"r"(boot_cr3):"memory");
@@ -185,6 +203,48 @@ Frame *schedule(void){
  * 大多数管理类调用仅限 PID 1（sf-init）；参数用 copy_in 从用户空间校验复制，
  * 返回值写回 rax。default 分支转入 IPC 系统调用（send/recv/grant 等）。 */
 static Task *pid_main(uint64_t pid,int alive){for(unsigned i=0;i<SF_MAX_THREADS;i++){Task*x=&tasks[i];if(!x->main||x->pid!=pid||x->state==T_EMPTY)continue;if(!alive||x->state==T_READY||x->state==T_BLOCKED)return x;}return 0;}
+static long spawn_grant_create(Task*caller,uint64_t target,uint64_t address,uint64_t pages){
+ if(caller->pid!=1)return SF_DENIED;
+ if(!target&&!address&&!pages){spawn_grant_clear();return SF_OK;}
+ if(target<=1||target>INT32_MAX||!pages||pages>SF_PAGE_LIMIT_MAX)return SF_INVALID;
+ if(!pid_main(target,1))return SF_NOT_FOUND;
+ if(spawn_grant.target)return SF_BUSY;
+ if(spawn_ticket_seq==INT32_MAX)return SF_NO_SPACE;
+
+ SfLoadPlan plan;
+ if(copy_in(caller,&plan,address,sizeof(plan)))return SF_DENIED;
+ if(plan.grant_manager||plan.grant_service||plan.service_rights||plan.grant_bundle||
+    plan.grant_device||plan.device_rights)return SF_DENIED;
+ if(!valid_plan(&plan,caller))return SF_INVALID;
+ size_t bytes=0;
+ for(unsigned i=0;i<plan.count;i++){
+  if(plan.segments[i].bytes>sizeof(spawn_grant.image)-bytes)return SF_NO_SPACE;
+  bytes+=(size_t)plan.segments[i].bytes;
+ }
+
+ spawn_grant.bytes=(uint32_t)bytes;
+ size_t offset=0;
+ for(unsigned i=0;i<plan.count;i++){
+  SfLoadSegment*s=&plan.segments[i];
+  void*destination=spawn_grant.image+offset;
+  if(copy_in(caller,destination,s->data,(size_t)s->bytes)){spawn_grant_clear();return SF_DENIED;}
+  s->data=(uint64_t)(uintptr_t)destination;
+  offset+=(size_t)s->bytes;
+ }
+ spawn_grant.plan=plan;
+ spawn_grant.target=(uint32_t)target;
+ spawn_grant.pages=(uint32_t)pages;
+ spawn_grant.ticket=++spawn_ticket_seq;
+ return spawn_grant.ticket;
+}
+static long spawn_grant_redeem(Task*caller,uint64_t ticket,uint64_t b,uint64_t c){
+ if(!spawn_grant.target||caller->pid!=spawn_grant.target||caller->state!=T_READY)return SF_DENIED;
+ if(b||c)return SF_INVALID;
+ if(ticket!=spawn_grant.ticket)return SF_STALE_HANDLE;
+ int result=task_new_validated(&spawn_grant.plan,0,0,spawn_grant.pages);
+ spawn_grant_clear();
+ return result;
+}
 /* 唤醒同进程内阻塞在同一 futex 地址上的至多 count 个线程；0 表示不限量。
  * 内核锁在系统调用期间持有，因此“比较值—阻塞”与 WAKE 之间没有竞争窗口。 */
 static int futex_wake(uint32_t pid,uint64_t addr,uint32_t count){
@@ -304,6 +364,8 @@ static long syscall(Frame*f){Task*t=&tasks[current];uint64_t a=f->rdi,b=f->rsi,c
   SfLoadPlan plan;if(copy_in(t,&plan,a,sizeof(plan)))return SF_DENIED;return task_new_limited(&plan,0,(uint32_t)b);
  }
  case SYS_SPAWN:{if(t->pid!=1)return SF_DENIED;SfLoadPlan plan;if(copy_in(t,&plan,a,sizeof(plan)))return SF_DENIED;return task_new(&plan,0);}
+ case SYS_SPAWN_GRANT:return spawn_grant_create(t,a,b,c);
+ case SYS_SPAWN_REDEEM:return spawn_grant_redeem(t,a,b,c);
  case SYS_KILL:{
   if(t->pid!=1||a==1)return SF_DENIED;Task*x=pid_main(a,0);if(!x)return SF_NOT_FOUND;kill_process((uint32_t)a,(int)b);return 0;
  }

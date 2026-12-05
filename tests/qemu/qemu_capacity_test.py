@@ -41,14 +41,20 @@ def check_large_guest(source, memory, minimum_pool_mib, minimum_cr3, smp=1):
         vm.command('echo','echo: ping')
         if smp>1:
             vm.command('threads-test','THREAD TEST PASSED')
+            start = vm.send('spawn-grant-test')
+            vm.expect('SPAWN GRANT CHILD RAN', start)
+            vm.expect('SPAWN GRANT TEST PASSED', start)
             _, _, _, _, _, after, same_total, same_free, _ = capacity(vm)
             assert same_total==total and after+same_free==total and after<=used+8, (used,after,total)
     finally:
         vm.close()
     print(f'RAM QEMU PASS: {memory} MiB guest, {usable} MiB managed, CR3={cr3:#x}, {smp} vCPU',
           flush=True)
-    return {'guest_memory_mib':memory,'page_frames_total':total,'usable_mib':usable,
-            'bootstrap_cr3':cr3,'vcpus':smp}
+    result = {'guest_memory_mib':memory,'page_frames_total':total,'usable_mib':usable,
+              'bootstrap_cr3':cr3,'vcpus':smp}
+    if smp>1:
+        result['delegated_spawn_verified'] = True
+    return result
 
 def run():
     report = ROOT/'build/thread-capacity-results.json'

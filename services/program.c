@@ -44,6 +44,17 @@ static long thread_capacity_probe(const SfBootArgs*a){
  long sent=sf_send(a->service,&report);
  return sent?sent:capacity_park();
 }
+
+static long spawn_grant_probe(const SfBootArgs*a){
+ SfMessage m;
+ long sender=sf_recv(a->service,&m,sf_deadline(5000));
+ if(sender!=1||m.h.opcode!=OP_HELLO||m.h.cap_count||m.length)return SF_DENIED;
+ uint64_t ticket=m.handle;
+ m.status=sf_spawn_redeem(ticket);
+ m.offset=(uint64_t)(int64_t)sf_spawn_redeem(ticket);
+ m.handle=0;
+ return sf_send(a->manager,&m);
+}
 #endif
 #endif
 #if ROLE == 14 || ROLE == 15
@@ -151,6 +162,11 @@ long sf_main(const SfBootArgs*a,size_t bytes){
 #elif ROLE == 18
 #if SF_BOOT_SELFTEST
  if(a->argc==1&&!strcmp(sf_argument(a,bytes,0),"capacity-probe"))return thread_capacity_probe(a);
+ if(a->argc==1&&!strcmp(sf_argument(a,bytes,0),"spawn-grant-probe"))return spawn_grant_probe(a);
+ if(a->argc==1&&!strcmp(sf_argument(a,bytes,0),"spawn-grant-child")){
+  if(a->manager||a->service||a->bundle)return SF_DENIED;
+  sf_log("SPAWN GRANT CHILD RAN\n");return 0;
+ }
 #endif
  /* 线程探针：同进程多执行流共享地址空间；默认上限 32（主线程+31），
   * 第 32 个线程必须被拒绝；线程退出后槽位可复用。 */

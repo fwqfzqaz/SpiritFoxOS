@@ -102,6 +102,9 @@ enum { SYS_EXIT, SYS_YIELD, SYS_LOG, SYS_TICKS, SYS_EP_CREATE,
 #define SYS_CAP_REVOKE_BRANCH 45
 /* 只读容量查询：返回启动期预算、槽位规模与动态页框池用量。 */
 #define SYS_CAPACITY_INFO 46
+/* PID 1 stages a child image for a designated PID; only that PID can redeem it. */
+#define SYS_SPAWN_GRANT 47
+#define SYS_SPAWN_REDEEM 48
 #define SF_CAPACITY_VERSION 1u
 #define SF_FUTEX_WAIT 0u
 #define SF_FUTEX_WAKE 1u
