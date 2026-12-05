@@ -1,5 +1,6 @@
 #include "kernel.h"
 #include "console_event.h"
+#include "pointer_event.h"
 /* xHCI 主机控制器与 USB HID 输入。
  * 键盘字符进入控制台输入环形缓冲，鼠标位移复用 PS/2 指针的加速与快照
  * 环形缓冲，因此 PID 1 与 sf-wm 不需要新的 IPC 协议。控制器寄存器位于
@@ -226,7 +227,9 @@ static void usb_hid_report(UsbDev*d,uint32_t len){
   for(unsigned i=0;i<6u;i++)event|=(uint64_t)report[2+i]<<(8u*(i+1u));
   console_input_push(event);
  }
- else if(d->kind==2u&&len>=3u)ps2_pointer_report((int8_t)report[1],-(int8_t)report[2],report[0]&7u);
+ else if(d->kind==2u&&len>=3u){
+  pointer_input_push(SF_POINTER_USB_EVENT|report[0]|((uint32_t)report[1]<<8)|((uint32_t)report[2]<<16));
+ }
  usb_arm_interrupt(d);
 }
 

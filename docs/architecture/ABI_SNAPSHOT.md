@@ -167,3 +167,5 @@ E1与实际ABI核对通过，后续E2/完整宿主/新head托管与原始产物�
 与 `constant.SYS_SPAWN_REDEEM=48`。[实现](IMPLEMENTATION.md)
 
 2026-12-05 控制台输入模块化追加 `constant.SYS_CONSOLE_EVENT=49`，目录共 734 项。该入口限 PID 1，按入队顺序取出串口字节和键盘原始报文。原 `SYS_CONSOLE_READ` 编号和串口字节返回格式保持，配套 `sf-init` 通过新入口继续接收 USB 键盘输入。[图形与输入](GRAPHICS.md)
+
+2026-12-05 指针输入追加 `constant.SYS_POINTER_EVENT=50` 和 `constant.SYS_AUX_IO=51`，目录共 736 项。旧 `SYS_POINTER_READ=34` 保留编号并返回 `SF_WOULD_BLOCK`。配套 `sf-init` 从原始事件生成 `OP_WM_POINTER` 快照，快照格式保持。两个新入口仅对 PID 1 开放。[图形与输入](GRAPHICS.md)

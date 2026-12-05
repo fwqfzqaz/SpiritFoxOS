@@ -375,7 +375,13 @@ static long syscall(Frame*f){Task*t=&tasks[current];uint64_t a=f->rdi,b=f->rsi,c
  }
  case SYS_CONSOLE_READ:if(t->pid!=1)return SF_DENIED;return console_read();
  case SYS_CONSOLE_EVENT:if(t->pid!=1)return SF_DENIED;return console_event_read();
- case SYS_POINTER_READ:if(t->pid!=1)return SF_DENIED;return ps2_mouse_read((int)a);
+ case SYS_POINTER_READ:if(t->pid!=1)return SF_DENIED;return SF_WOULD_BLOCK;
+ case SYS_POINTER_EVENT:
+  if(t->pid!=1)return SF_DENIED;
+  if(a>1||b||c)return SF_INVALID;
+  if(!a)return pointer_event_read(0);
+  pointer_event_read(1);return (long)((fb_height<<32)|fb_width);
+ case SYS_AUX_IO:if(t->pid!=1)return SF_DENIED;if(c)return SF_INVALID;return pointer_aux_io(a,b);
  case SYS_SHUTDOWN:if(t->pid!=1)return SF_DENIED;__asm__ volatile("outl %0,%1"::"a"((uint32_t)a),"Nd"((uint16_t)0xf4));outb(0x604,0);return 0;
  case SYS_MAP_TEST:return SF_DENIED;
  case SYS_PCI_READ:if(t->pid!=1)return SF_DENIED;return pci_read(a,b);
@@ -464,10 +470,10 @@ Frame *interrupt_dispatch(Frame*f){
  /* 设备 INTx：IOAPIC 固定投递到 0x50；固件只接 8259 时走 0x20+line，
   * 从片中断还需先经主片级联 0x22 并分别 EOI。PS/2 鼠标的 IRQ12 在两种
   * 拓扑下都可能落在 0x2c / 0x22 / 0x50，统一先排空 i8042 再按路径 EOI。 */
- if(f->vector==VEC_DEVICE_IRQ){ps2_irq();device_irq_vector();apic_eoi();}
- else if(f->vector==0x2c){ps2_irq();outb(0xa0,0x20);outb(0x20,0x20);}
+ if(f->vector==VEC_DEVICE_IRQ){pointer_aux_irq();device_irq_vector();apic_eoi();}
+ else if(f->vector==0x2c){pointer_aux_irq();outb(0xa0,0x20);outb(0x20,0x20);}
  else if(f->vector>=0x28&&f->vector<=0x2f){device_irq_vector();outb(0xa0,0x20);outb(0x20,0x20);}
- else if(f->vector==0x22){ps2_irq();outb(0xa0,0x20);outb(0x20,0x20);}
+ else if(f->vector==0x22){pointer_aux_irq();outb(0xa0,0x20);outb(0x20,0x20);}
  if(f->vector==VEC_PIT_TIMER&&cpu_index()==0){ticks++;outb(0x20,0x20);cpu_window_reset();cpu_account();ipc_deadlines();usb_poll();smp_preempt_all();}
  if(f->vector==VEC_SERIAL)console_irq();
  /* 空闲 CPU 在 ring0 收到中断时 current 为 -1，不能索引任务表；直接返回
@@ -548,7 +554,7 @@ void kernel_main(SfBootInfo*b){
  serial(" endpoints=");hex(SF_ENDPOINT_SLOTS);serial("\n");
  save_framebuffer(b);
  bundle_phys=b->bundle;bundle_bytes=b->bundle_bytes;
- arch_init();ps2_mouse_init((uint32_t)fb_width,(uint32_t)fb_height);
+ arch_init();
  device_init(b);smp_init(b);device_irq_init();usb_init();
  SfLoadPlan p={0};
  build_init_plan(b,&p);
