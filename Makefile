@@ -16,11 +16,13 @@ IMAGE ?= $(BUILD_DIR)/spiritfoxos.img
 TEST_ARGS ?=
 LIMITS_ARGS ?=
 QEMU_ARGS ?=
+DEVICE ?=
 
 BUILD_ARGS := $(if $(strip $(TRUST_POLICY)),--trust-policy "$(TRUST_POLICY)")
 
 .PHONY: help all bootstrap setup build image test test-host test-reuse \
         run run-persist run-iommu qemu-test qemu-list limits \
+        usb-status usb-deploy usb-collect \
         release dist inspect show-trust \
         check-build check-toolchain clean distclean clean-tools
 
@@ -57,6 +59,15 @@ test-reuse: check-toolchain ## 复用已有镜像重跑宿主、集成与 QEMU �
 
 limits: check-build ## 测量系统上限基线（宿主基准 + QEMU 启动耗时）
 	$(PYTHON) tools/limits.py $(LIMITS_ARGS)
+
+usb-status: ## 列出可部署的 U 盘 FAT32 启动分区
+	$(PYTHON) tools/dev/usb_boot.py status
+
+usb-deploy: ## 构建并写入 U 盘（DEVICE=/dev/sdX1 指定设备）
+	$(PYTHON) tools/dev/usb_boot.py deploy --build $(if $(strip $(DEVICE)),--device $(DEVICE),)
+
+usb-collect: ## 读取并归档 U 盘上的 BUILDINFO
+	$(PYTHON) tools/dev/usb_boot.py collect $(if $(strip $(DEVICE)),--device $(DEVICE),)
 
 run: check-build ## 交互启动：只读测试盘，默认 256 MiB
 	$(PYTHON) tests/qemu/qemu_test.py --interactive $(QEMU_ARGS)

@@ -65,8 +65,20 @@ void console_irq(void){while(inb(0x3fd)&1){console_input_push(inb(0x3f8));}outb(
 /* 读取一个输入字符；溢出时报告 SF_EVENT_OVERFLOW 并清空缓冲。 */
 long console_read(void){if(input_overflow){input_overflow=0;input_head=input_count=0;return SF_EVENT_OVERFLOW;}if(!input_count)return SF_WOULD_BLOCK;uint8_t c=input[input_head];input_head=(input_head+1)%sizeof(input);input_count--;return c;}
 extern void load_gdt(Descriptor*);extern void *isr_table[];
-/* 内核日志同时写 COM1 与 framebuffer；无串口的真机也能看到启动/panic 信息。 */
-void serial(const char*s){while(*s){if(*s=='\n'){while(!(inb(0x3fd)&32)){}outb(0x3f8,'\r');}while(!(inb(0x3fd)&32)){}outb(0x3f8,*s);fb_putc(*s);s++;}}
+/* 内核日志同时写 COM1 与 framebuffer；无串口的真机也能看到启动/panic 信息。
+ * 真机可能没有 COM1，读 LSR 永远等不到 THRE，所以发送前有界轮询：一旦
+ * 超时就永久关闭串口输出，只保留 framebuffer，避免在启动早期卡死。 */
+static int tx_ready(void){for(unsigned i=0;i<10000;i++){if(inb(0x3fd)&32)return 1;}return 0;}
+static int serial_ok=1;
+void serial(const char*s){
+ while(*s){
+  if(serial_ok){
+   if(tx_ready()){if(*s=='\n')outb(0x3f8,'\r');outb(0x3f8,*s);}else serial_ok=0;
+  }
+  fb_putc(*s);
+  s++;
+ }
+}
 void hex(uint64_t v){char b[19]="0x0000000000000000";for(int i=0;i<16;i++)b[17-i]="0123456789abcdef"[(v>>(i*4))&15];serial(b);}
 /* 内核致命错误：输出后关中断并 hlt 自旋，等待调试器/复位。 */
 void panic(const char*s){serial("[PANIC] ");serial(s);serial("\n");__asm__ volatile("cli");for(;;)__asm__ volatile("hlt");}
@@ -111,6 +123,8 @@ void arch_init(void){
  arch_cpu_init(0);
  /* PIC, PIT channel 0: 100Hz; all other IRQs remain masked. */
  outb(0x20,0x11);outb(0xa0,0x11);outb(0x21,32);outb(0xa1,40);outb(0x21,4);outb(0xa1,2);outb(0x21,1);outb(0xa1,1);outb(0x21,0xee);outb(0xa1,0xff);outb(0x3f9,1);
+ /* 固件可能留下未应答的在服务位，导致 8259 拒绝再发 IRQ0；补两次 EOI 清空。 */
+ outb(0x20,0x20);outb(0xa0,0xa0);outb(0x20,0x20);
  outb(0x43,0x36);outb(0x40,11932&255);outb(0x40,11932>>8);
 }
 /* 保存当前任务的浮点状态（FXSAVE 到任务私有区域）。 */

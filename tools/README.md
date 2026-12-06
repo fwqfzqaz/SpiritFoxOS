@@ -11,6 +11,7 @@
 | `test.py` | 构建并运行宿主与 QEMU 测试，写出 `build/test-results.json`。 |
 | `package_release.py` | 校验测试结果与镜像摘要后生成发布包。 |
 | `abi.py` | 实际编译共享头文件目录，采集固定宽度 ABI 数值，并离线检查或比较报告。 |
+| `dev/usb_boot.py` | 真机 U 盘部署与信息回收：`deploy` 写入 `\EFI\BOOT`，`collect` 归档 `BUILDINFO.TXT`（对应 `make usb-deploy` / `make usb-collect`）。 |
 
 根目录 `Makefile` 把上述入口映射为 `make bootstrap`、`make build`、`make test`、`make release` 等目标，并透传相同参数。
 
