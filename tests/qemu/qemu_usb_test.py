@@ -132,7 +132,7 @@ def main():
         if b'help' not in output:
             raise RuntimeError('USB keyboard keystrokes missing from shell echo')
 
-        # USB 鼠标：合成器从 SYS_POINTER_READ 拿到注入后的绝对坐标。
+        # The userspace pointer driver converts USB reports before forwarding them.
         output.clear()
         send(b'gui\n')
         expect('GUI: started pid=', 30)

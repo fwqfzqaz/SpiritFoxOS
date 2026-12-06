@@ -20,6 +20,7 @@
 #include "accounts.h"
 #include "session.h"
 #include "console_input.h"
+#include "pointer_input.h"
 #include "console_policy.h"
 #include "launch_policy.h"
 #include "linux_image.h"
@@ -1940,17 +1941,17 @@ static void gui_line(void){
  int r=gui_start();
  if(r){sf_log("gui: unavailable code=");sf_number(r<0?-(int64_t)r:r);sf_log("\n");return;}
  /* 指针从屏幕中心开始，同时清掉进入图形前的积压移动。 */
- sf_sys(SYS_POINTER_READ,1,0,0);
+ sf_pointer_reset();
  /* 已就绪日志必须在清队列之后，避免测试/输入方的首个移动被启动清理丢掉。 */
  gui_ready_log();
  for(;;){
   echo_supervise();native_supervise();manager_serve();
-  long pointer=sf_sys(SYS_POINTER_READ,0,0,0);
+  long pointer=sf_pointer_read();
   if(pointer>0){
    /* 合并同一轮询周期内的多个移动包，只转发最新位置，避免逐包全屏重绘。 */
    long latest=pointer;
    for(unsigned i=0;i<64;i++){
-    long next=sf_sys(SYS_POINTER_READ,0,0,0);
+    long next=sf_pointer_read();
     if(next<=0)break;
     latest=next;
    }

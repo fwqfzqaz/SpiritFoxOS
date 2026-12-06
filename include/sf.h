@@ -80,9 +80,7 @@ enum { SYS_EXIT, SYS_YIELD, SYS_LOG, SYS_TICKS, SYS_EP_CREATE,
 /* Framebuffer：PID1 授权目标进程，目标进程再把显示内存映射到 SF_FB。 */
 #define SYS_FB_GRANT 32
 #define SYS_FB_MAP 33
-/* PS/2 指针轮询：参数 a=1 表示回到屏幕中心并清空积压；否则返回
- * bit31 事件标记 | buttons[26..28] | y[13..25] | x[0..12]，
- * 无新事件返回 SF_WOULD_BLOCK。仅 PID1 可用。 */
+/* Legacy pointer syscall number. sf-init now consumes SYS_POINTER_EVENT. */
 #define SYS_POINTER_READ 34
 /* 匿名映射与共享内存：内核只提供机制，策略由 sf-init/sf-native 决定。 */
 #define SYS_MMAP 35
@@ -106,6 +104,8 @@ enum { SYS_EXIT, SYS_YIELD, SYS_LOG, SYS_TICKS, SYS_EP_CREATE,
 #define SYS_SPAWN_GRANT 47
 #define SYS_SPAWN_REDEEM 48
 #define SYS_CONSOLE_EVENT 49
+#define SYS_POINTER_EVENT 50
+#define SYS_AUX_IO 51
 #define SF_CAPACITY_VERSION 1u
 #define SF_FUTEX_WAIT 0u
 #define SF_FUTEX_WAKE 1u
@@ -151,7 +151,7 @@ enum { OP_ECHO=1, OP_ECHO_DIAGNOSTIC=2, OP_OPEN=10, OP_READ, OP_WRITE, OP_CLOSE,
  OP_FS_BLOCK_WRITE=117, OP_FS_BLOCK_FLUSH=118, OP_FS_FORMAT=119 };
 /* 合成器输入与生命周期：sf-init 把串口按键转发给 sf-wm。
  * OP_WM_REGISTER 供 GUI 应用登记目录，data 为 id\0title\0。
- * OP_WM_POINTER 的 handle 携带 SYS_POINTER_READ 的打包指针状态。 */
+ * OP_WM_POINTER 的 handle 携带 sf-init 打包的指针状态。 */
 enum { OP_WM_INPUT=110, OP_WM_STOP, OP_WM_STATUS, OP_WM_REGISTER, OP_WM_POINTER,
  OP_WM_BENCH=115 };
 enum { SF_FILE_READ_ONLY=1, SF_FILE_MOUNTED=2, SF_FILE_SEEKABLE=4 };

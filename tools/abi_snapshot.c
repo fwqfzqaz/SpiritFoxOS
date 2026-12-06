@@ -114,6 +114,7 @@ int main(void){
  U(SYS_IPC_STATS);U(SF_IPC_STATS_VERSION);L(SfIpcStats);F(SfIpcStats,size);F(SfIpcStats,version);F(SfIpcStats,send_bytes);F(SfIpcStats,receive_bytes);
  U(SYS_CAPACITY_INFO);U(SF_CAPACITY_VERSION);
  U(SYS_SPAWN_GRANT);U(SYS_SPAWN_REDEEM);U(SYS_CONSOLE_EVENT);
+ U(SYS_POINTER_EVENT);U(SYS_AUX_IO);
  U(SF_KERNEL_WINDOW);U(SF_FRAME_BYTES);U(SF_FRAME_LIMIT);U(SF_LOW_MEMORY);U(SF_ENDPOINT_SLOTS);
  L(SfCapacityInfo);
  F(SfCapacityInfo,size);F(SfCapacityInfo,version);F(SfCapacityInfo,task_slots);F(SfCapacityInfo,task_budget);

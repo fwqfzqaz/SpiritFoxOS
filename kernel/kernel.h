@@ -67,8 +67,8 @@ static inline unsigned task_caps_used(const Task*t){const Task*m=task_main_c(t);
 void serial(const char*);void hex(uint64_t);void panic(const char*);
 void console_irq(void);long console_read(void);long console_event_read(void);void console_input_push(uint64_t);
 void console_fb_init(uint64_t,uint64_t,uint32_t,uint32_t,uint32_t,uint32_t);
-void ps2_mouse_init(uint32_t,uint32_t);long ps2_mouse_read(int);void ps2_irq(void);
-void ps2_pointer_report(int32_t,int32_t,uint8_t);
+void pointer_input_push(uint32_t);void pointer_aux_irq(void);
+long pointer_aux_io(uint64_t,uint64_t);long pointer_event_read(int);
 void usb_init(void);void usb_poll(void);
 void arch_init(void);void arch_cpu_init(unsigned);void arch_load_idt(void);void arch_task(Task*);void arch_set_fs(uint64_t);void arch_save(Task*);void arch_enter(Frame*) __attribute__((noreturn));
 /* 空闲等待：enter_idle 切换到每 CPU 独立栈并释放全局锁，idle_loop 在
