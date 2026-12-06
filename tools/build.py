@@ -507,6 +507,9 @@ def main(policy_path=None):
     packages.append(('sf-ahci.sfmod', pack({'module_id': 'org.spiritfox.ahci', 'version': '0.1.0', 'category': 'driver', 'requested_caps': ['device.ahci.trusted'], 'resource_limits': {'memory': 131072}}, image, 1, seed)))
     image = link_elf('sf-nvme', shared + objects('nvme', ['services/nvme.c']), 'services/user.ld')
     packages.append(('sf-nvme.sfmod', pack({'module_id': 'org.spiritfox.nvme', 'version': '0.1.0', 'category': 'driver', 'requested_caps': ['device.nvme.trusted'], 'resource_limits': {'memory': 131072}}, image, 1, seed)))
+    # xHCI USB HID：寄存器与 64 KiB DMA 由内核授权，输入经 SYS_INPUT_INJECT 回注。
+    image = link_elf('sf-usb', shared + objects('usb', ['services/usb.c']), 'services/user.ld')
+    packages.append(('sf-usb.sfmod', pack({'module_id': 'org.spiritfox.usb', 'version': '0.1.0', 'category': 'driver', 'requested_caps': ['device.usb.trusted'], 'resource_limits': {'memory': 131072}}, image, 1, seed)))
     # virtio-net：net_proto.c 帧逻辑已迁入 rust/sfcore。
     image = link_elf('sf-virtio-net', shared + objects('virtio-net', ['services/virtio_net.c']), 'services/user.ld')
     packages.append(('sf-virtio-net.sfmod', pack({'module_id': 'org.spiritfox.virtio.net', 'version': '0.1.0', 'category': 'driver', 'requested_caps': ['device.virtio-net.trusted'], 'resource_limits': {'memory': 131072}}, image, 1, seed)))
@@ -542,7 +545,7 @@ def main(policy_path=None):
     Path('build/interrupts.S').write_text('\n'.join(asm)+'\n')
     print('Building Core 0', flush=True)
     # 内核：sched_policy.c 策略函数已迁入 rust/sfcore（sf_sched_pick）。
-    kernel = objects('kernel', ['kernel/entry.S', 'kernel/arch.c', 'kernel/smp.c', 'kernel/core.c', 'kernel/pid.c', 'kernel/memory.c', 'kernel/compat.c', 'kernel/shm.c', 'kernel/ipc.c', 'kernel/device.c', 'kernel/ps2.c', 'kernel/usb.c', 'kernel/acpi.c', 'kernel/vtd_tables.c', 'kernel/iommu.c', 'services/memory.c', 'services/arguments.c', 'build/interrupts.S'])
+    kernel = objects('kernel', ['kernel/entry.S', 'kernel/arch.c', 'kernel/smp.c', 'kernel/core.c', 'kernel/pid.c', 'kernel/memory.c', 'kernel/compat.c', 'kernel/shm.c', 'kernel/ipc.c', 'kernel/device.c', 'kernel/ps2.c', 'kernel/acpi.c', 'kernel/vtd_tables.c', 'kernel/iommu.c', 'services/memory.c', 'services/arguments.c', 'build/interrupts.S'])
     link_elf('kernel', kernel, 'kernel/linker.ld')
     build_efi()
 

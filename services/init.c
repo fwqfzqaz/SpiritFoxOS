@@ -65,6 +65,7 @@ static SfConsolePolicy*console_policy;static const SfAccountStore*accounts;stati
 static int password_pending;static char password_user[SF_ACCOUNT_NAME_MAX+1];static char password_buffer[SF_ACCOUNT_PASSWORD_MAX+1];static unsigned password_used;
 typedef struct {uint32_t pid,service,reply;} EchoPeer;
 static int net_slot=-1;static uint32_t net_pid,net_ep,net_reply;static int net_ready,net_dhcp;static SfNetInfo net_info;
+static int usb_slot=-1;static uint32_t usb_pid;
 /* 图形合成器：单实例、无特权模块，framebuffer 由 PID1 显式授权。
  * probe 用于演示应用注册：持有 WM service 端点发送权即可登记目录。 */
 static int wm_slot=-1;static uint32_t wm_pid,wm_ep,probe_pid;
@@ -179,6 +180,22 @@ fail:
  if(net_ep)sf_sys(SYS_CAP_REVOKE,net_ep,0,0);net_ep=0;
  if(net_reply)sf_sys(SYS_CAP_REVOKE,net_reply,0,0);net_reply=0;
  sfmod_prepare(&manager,net_slot);sfmod_stop(&manager,net_slot);net_ready=0;return r;
+}
+/* ring 3 USB HID：按 0C/03/30 找到 xHCI 控制器后授权给 sf-usb，模块轮询
+ * 端口状态并经 SYS_INPUT_INJECT 把键盘/指针事件写回内核输入缓冲。 */
+static int usb_start(void){
+ if(usb_pid)return SF_BUSY;
+ uint32_t device=0;
+ for(unsigned d=0;d<32&&!device;d++)for(unsigned f=0;f<8;f++){
+  uint32_t bdf=d*8+f,cls=(uint32_t)sf_sys(SYS_PCI_READ,bdf,8,0);
+  if((cls>>24)==0x0cu&&((cls>>16)&0xffu)==3u&&((cls>>8)&0xffu)==0x30u){device=bdf+1;break;}
+ }
+ if(!device)return SF_NOT_FOUND;
+ if(usb_slot<0){usb_slot=sfmod_add(&manager,"org.spiritfox.usb",0,0);if(usb_slot<0)return usb_slot;}
+ int r=sfmod_start(&manager,usb_slot);if(r)return r;
+ int pid=spawn_package_device("sf-usb.sfmod",0,0,device,0);
+ if(pid<0){sfmod_prepare(&manager,usb_slot);sfmod_stop(&manager,usb_slot);return pid;}
+ usb_pid=(uint32_t)pid;sfmod_acquire(&manager,usb_slot,RES_DMA);return 0;
 }
 static void net_status(void){
  if(!net_ready){sf_log("net: DOWN\n");return;}
@@ -2345,8 +2362,10 @@ static void boot_splash(void){
  uint64_t until=sf_ticks()+10;while(sf_ticks()<until)sf_yield();
 }
 long sf_main(const SfBootArgs*a,size_t size){
+ sf_log("[INIT] entered ring 3\n");
  boot=a;if(size!=sizeof(*a)||a->abi_major!=1||!a->bundle)return SF_INVALID;
  if(sf_trust_init(&sf_trust,&sf_trust_store))return SF_INVALID;
+ sf_log("[INIT] trust ok\n");
  sf_log("[INIT] sf-init.sfmod in ring 3; services live outside Core 0\n");manager_ep=sf_sys(SYS_EP_CREATE,0,0,0);fs_ep=sf_sys(SYS_EP_CREATE,0,0,0);manager_reply=sf_sys(SYS_EP_CREATE,0,0,0);sf_assert(manager_ep>0&&fs_ep>0&&manager_reply>0,"manager, file service and lifecycle reply channels allocated");
  int init=sfmod_add(&manager,"org.spiritfox.init",0,1);sfmod_start(&manager,init);runtime_slot=sfmod_add(&manager,"org.spiritfox.native",0,0);
  echo_slot=sfmod_add(&manager,"org.spiritfox.echo",0,0);sfmod_start(&manager,echo_slot);echo_ep=sf_sys(SYS_EP_CREATE,0,0,0);echo_pid=spawn_echo("echo.sfmod",echo_ep,RIGHT_RECV);sf_assert((int)echo_pid>0,"verified echo.sfmod staged in private address space");
@@ -2358,6 +2377,7 @@ long sf_main(const SfBootArgs*a,size_t size){
   if(disk_module>0){int slot=sfmod_add(&manager,"org.spiritfox.disk-echo",0,0);sf_assert(slot>=0&&!sfmod_start(&manager,slot)&&!echo_call(ep,disk_module),"signed sfmod loaded from disk without bundle fallback");sfmod_prepare(&manager,slot);sfmod_stop(&manager,slot);sf_sys(SYS_KILL,disk_module,0,0);echo_forget(disk_module);sfmod_unload(&manager,slot);}else{sf_log("DISK PACKAGE REJECTED module code=");sf_number(-disk_module);sf_log("\n");}sf_sys(SYS_CAP_REVOKE,ep,0,0);
   int app=launch_app("/disk/bin/diskhello.sfk");if(app>0)sf_assert(wait_app(app)==0,"signed disk application runs through native runtime");else{sf_log("DISK PACKAGE REJECTED app code=");sf_number(-app);sf_log("\n");}}}
  {int net=net_start();if(!net)sf_log("net: READY\n");else if(net!=SF_NOT_FOUND){sf_log("NET UNAVAILABLE code=");sf_number(-net);sf_log("\n");}}
+ {int usb=usb_start();if(!usb)sf_log("usb: READY\n");else if(usb!=SF_NOT_FOUND){sf_log("USB UNAVAILABLE code=");sf_number(-usb);sf_log("\n");}}
  sf_assert(!sf_supervisor_init(&echo_watch,3,25,1000),"echo restart policy configured");sf_supervisor_enable(&echo_watch,sf_ticks(),1);echo_health_at=echo_after(sf_ticks(),100);
  sf_assert(!sf_supervisor_init(&native_watch,3,25,1000),"native restart policy configured");sf_supervisor_enable(&native_watch,sf_ticks(),1);native_health_at=echo_after(sf_ticks(),100);
  if(SF_BOOT_SELFTEST)linux_compat_tests(storage==0&&!sf_storage_sfrw());

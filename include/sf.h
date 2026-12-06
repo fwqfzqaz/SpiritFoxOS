@@ -106,6 +106,12 @@ enum { SYS_EXIT, SYS_YIELD, SYS_LOG, SYS_TICKS, SYS_EP_CREATE,
 #define SYS_SPAWN_GRANT 47
 #define SYS_SPAWN_REDEEM 48
 #define SF_CAPACITY_VERSION 1u
+/* 输入注入：仅持有 xHCI 设备所有权的驱动可调用，把 HID 事件写回内核输入
+ * 缓冲。type=0 时 value 为键盘字符；type=1 时 value 低 32 位为 dx、高 32 位
+ * 为 dy（均为 int32），extra 为按键位，复用 PS/2 指针的加速与快照队列。 */
+#define SYS_INPUT_INJECT 49
+#define SF_INPUT_KEYBOARD 0u
+#define SF_INPUT_POINTER 1u
 #define SF_FUTEX_WAIT 0u
 #define SF_FUTEX_WAKE 1u
 #define SF_FUTEX_PRIVATE 128u

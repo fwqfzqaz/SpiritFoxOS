@@ -69,7 +69,7 @@ void console_irq(void);long console_read(void);void console_input_push(uint8_t);
 void console_fb_init(uint64_t,uint64_t,uint32_t,uint32_t,uint32_t,uint32_t);
 void ps2_mouse_init(uint32_t,uint32_t);long ps2_mouse_read(int);void ps2_irq(void);
 void ps2_pointer_report(int32_t,int32_t,uint8_t);
-void usb_init(void);void usb_poll(void);
+int device_input_inject(Task*,uint64_t,uint64_t,uint64_t);
 void arch_init(void);void arch_cpu_init(unsigned);void arch_load_idt(void);void arch_task(Task*);void arch_set_fs(uint64_t);void arch_save(Task*);void arch_enter(Frame*) __attribute__((noreturn));
 /* 空闲等待：enter_idle 切换到每 CPU 独立栈并释放全局锁，idle_loop 在
  * sti;hlt 后重新抢占全局锁调度；两者都不返回。 */

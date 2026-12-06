@@ -18,7 +18,7 @@ SpiritFoxOS 已是可启动、可运行模块与签名应用的 x86_64 UEFI 微�
 | 持久化 | `sf-persist` 双银行事务、A/B 更新、健康确认、失败回退、版本下限、密钥撤销 |
 | 应用 | 签名 `.sfk`、native 静态/relative-v1、argv/显式环境、单一认证运行时库 `sf-libsf.sfmod`、19 项 POSIX 子集、文件 RPC SDK |
 | 网络 | ring 3 legacy virtio-net、DHCP、ARP/IPv4/ICMP、一次性 UDP/TCP、8 个连接对象、`/net` 投影 |
-| 图形与输入 | `sf-wm` 合成器直写 framebuffer、滚动平铺、PS/2 与 xHCI USB HID、串口/VNC 回退 |
+| 图形与输入 | `sf-wm` 合成器直写 framebuffer、滚动平铺、PS/2 与 ring 3 `sf-usb`（xHCI HID）、串口/VNC 回退 |
 | Linux 兼容（可选） | ring 3 翻译器；动态 musl hello + libc + libm 可运行；不进入内核 ABI，不属于 v1.0 验收矩阵 |
 | 构建与验证 | 宿主 + QEMU 回归、ABI 快照、Linux/Windows CI；QEMU 默认对齐当代 x86_64（q35/UEFI、`-cpu max`、`-smp 2`） |
 

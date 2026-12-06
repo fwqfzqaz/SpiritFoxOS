@@ -45,9 +45,10 @@ class AbiSnapshot(unittest.TestCase):
     def test_capture_and_independent_wire_sizes(self):
         self.assertEqual(self.current,self.reference)
         values=self.current['values']
-        self.assertEqual(len(values),733)
+        self.assertEqual(len(values),736)
         self.assertEqual(values['constant.SYS_SPAWN_GRANT'],47)
         self.assertEqual(values['constant.SYS_SPAWN_REDEEM'],48)
+        self.assertEqual(values['constant.SYS_INPUT_INJECT'],49)
         self.assertEqual(values['constant.OP_NS_RENAME'],229)
         self.assertEqual(values['constant.OP_PERSIST_CANDIDATE_DRIVER_INFO'],116)
         self.assertEqual(values['constant.OP_PERSIST_CANDIDATE_CAPS'],115)

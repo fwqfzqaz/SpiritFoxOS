@@ -174,7 +174,7 @@ python3 tests/qemu/qemu_gui_screenshot_test.py
 
 ## 后续演进
 
-1. 真实输入：PS/2 指针已由 IRQ12 中断驱动；内核 xHCI 已支持 USB HID 键盘/鼠标与运行期热插拔。后续补齐键盘布局映射、滚轮与输入事件转发。
+1. 真实输入：PS/2 指针已由 IRQ12 中断驱动；ring 3 驱动模块 `sf-usb` 通过 xHCI 支持 USB HID 键盘/鼠标与运行期热插拔，事件经 `SYS_INPUT_INJECT` 回注内核输入缓冲。后续补齐键盘布局映射、滚轮与输入事件转发。
 2. 客户端协议：最小窗口 surface 提交/缓冲交换与结束同步，仍保持有界对象。
 3. 多显示器/热插拔：按输出枚举 framebuffer，布局核心增加输出维度。
 4. 合成加速：仅在有真实 GPU 驱动与内存隔离后再考虑。

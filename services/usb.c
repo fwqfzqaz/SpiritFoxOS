@@ -1,12 +1,12 @@
-#include "kernel.h"
-/* xHCI 主机控制器与 USB HID 输入。
- * 键盘字符进入控制台输入环形缓冲，鼠标位移复用 PS/2 指针的加速与快照
- * 环形缓冲，因此 PID 1 与 sf-wm 不需要新的 IPC 协议。控制器寄存器位于
- * 3..4 GiB 的共享 MMIO 窗口，DMA 结构放在恒等映射的内核静态区；启用
- * VT-d 时整块 64 KiB 通过 iommu_grant 映射成设备可见的 IOVA。 */
+/* xHCI 主机控制器与 USB HID 输入（ring 3 驱动模块）。
+ * 控制器 BAR 与 64 KiB DMA 区由内核按设备授权映射；本模块只做寄存器/DMA
+ * 操作。键盘字符与指针位移经 SYS_INPUT_INJECT 写回内核输入缓冲：字符进入
+ * 控制台队列，指针复用 PS/2 的加速与快照环，因此 PID 1 与 sf-wm 不需要
+ * 新的 IPC 协议。事件与端口状态在本模块的轮询循环里处理。 */
+#include "libsf.h"
+
 #define USB_MAX_PORTS 32
 #define USB_MAX_DEVS 2
-#define USB_DMA_BYTES 65536u
 #define USB_RING_ENTRIES 64u
 #define USB_SPIN 200000u
 
@@ -58,10 +58,10 @@ typedef struct {
  unsigned ep0_idx,ep0_cycle,int_idx,int_cycle;
 } UsbDev;
 
-static uint8_t usb_dma[USB_DMA_BYTES] __attribute__((aligned(4096)));
+static const SfBootArgs*boot;
+static uint8_t*usb_dma;
 static uint64_t usb_dma_bus;
-static volatile uint8_t *usb_mmio;
-static volatile uint8_t *usb_op,*usb_rt;
+static volatile uint8_t *usb_mmio,*usb_op,*usb_rt;
 static volatile uint32_t *usb_db;
 static uint8_t usb_max_ports,usb_enabled_slots,usb_ctx_size;
 static uint32_t usb_max_scratch;
@@ -80,16 +80,6 @@ static void usb_hid_report(UsbDev*,uint32_t);
 static UsbDev *dev_by_slot(uint32_t);
 static void usb_enumerate(unsigned);
 
-static inline void outl(uint16_t p,uint32_t v){__asm__ volatile("outl %0,%1"::"a"(v),"Nd"(p));}
-static inline uint32_t inl(uint16_t p){uint32_t v;__asm__ volatile("inl %1,%0":"=a"(v):"Nd"(p));return v;}
-static uint32_t usb_pci_read(uint32_t bdf,uint32_t off){outl(0xcf8,0x80000000u|(bdf<<8)|(off&0xfc));return inl(0xcfc);}
-static void usb_pci_write(uint32_t bdf,uint32_t off,uint32_t v){outl(0xcf8,0x80000000u|(bdf<<8)|(off&0xfc));outl(0xcfc,v);}
-static void unum(uint64_t v){
- char b[21];unsigned n=0;
- if(!v){serial("0");return;}
- while(v&&n<sizeof(b)){b[n++]=(char)('0'+v%10u);v/=10u;}
- while(n)serial((char[]){b[--n],0});
-}
 static inline uint32_t op_read(uint32_t off){return *(volatile uint32_t*)(usb_op+off);}
 static inline void op_write(uint32_t off,uint32_t v){*(volatile uint32_t*)(usb_op+off)=v;}
 static inline void op_write64(uint32_t off,uint64_t v){*(volatile uint64_t*)(usb_op+off)=v;}
@@ -98,6 +88,10 @@ static inline void rt_write64(uint32_t off,uint64_t v){*(volatile uint64_t*)(usb
 static inline volatile uint32_t *port_reg(unsigned port){return(volatile uint32_t*)(usb_op+0x400u+(port-1u)*0x10u);}
 static inline uint64_t dma_bus(uint32_t off){return usb_dma_bus+off;}
 static inline void cpu_relax(void){__asm__ volatile("pause");}
+static void inject_key(uint8_t c){sf_sys(SYS_INPUT_INJECT,SF_INPUT_KEYBOARD,c,0);}
+static void inject_pointer(int32_t dx,int32_t dy,uint8_t buttons){
+ sf_sys(SYS_INPUT_INJECT,SF_INPUT_POINTER,((uint64_t)(uint32_t)dy<<32)|(uint32_t)dx,buttons);
+}
 
 static void ring_link(uint32_t off,unsigned count,unsigned cycle){
  Trb*t=(Trb*)(usb_dma+off)+count-1u;
@@ -205,7 +199,7 @@ static int xhci_cmd(uint32_t type,uint32_t d0,uint32_t d1,uint32_t d2,uint32_t d
  }
  if(!wait_cmd_done)return SF_TIMEOUT;
  if(out_slot)*out_slot=wait_cmd_slot;
- if(wait_cmd_code!=1u){serial("[USB] cmd=");unum(type);serial(" code=");unum(wait_cmd_code);serial("\n");}
+ if(wait_cmd_code!=1u){sf_log("[USB] cmd=");sf_number(type);sf_log(" code=");sf_number(wait_cmd_code);sf_log("\n");}
  return wait_cmd_code==1u?0:SF_INVALID;
 }
 
@@ -242,7 +236,7 @@ static void usb_keyboard_report(UsbDev*d,const uint8_t*report,uint32_t len){
   for(unsigned j=0;j<6u;j++)if(d->prev_keys[j]==key)seen=1;
   if(!seen){
    char c=usb_key_ascii(key,shift);
-   if(c)console_input_push((uint8_t)c);
+   if(c)inject_key((uint8_t)c);
   }
  }
  memcpy(d->prev_keys,report+2,6);
@@ -257,7 +251,7 @@ static void usb_arm_interrupt(UsbDev*d){
 static void usb_hid_report(UsbDev*d,uint32_t len){
  uint8_t*report=usb_dma+d->report_off;
  if(d->kind==1u)usb_keyboard_report(d,report,len);
- else if(d->kind==2u&&len>=3u)ps2_pointer_report((int8_t)report[1],-(int8_t)report[2],report[0]&7u);
+ else if(d->kind==2u&&len>=3u)inject_pointer((int8_t)report[1],-(int8_t)report[2],report[0]&7u);
  usb_arm_interrupt(d);
 }
 
@@ -364,15 +358,15 @@ static void usb_release(UsbDev*d){
 }
 static void usb_enumerate(unsigned port){
  uint32_t speed=0;
- if(port_reset(port,&speed)){serial("[USB] port reset failed\n");return;}
+ if(port_reset(port,&speed)){sf_log("[USB] port reset failed\n");return;}
  if(speed!=1u&&speed!=2u&&speed!=3u){
-  serial("[USB] unsupported port speed=");unum(speed);serial("\n");
+  sf_log("[USB] unsupported port speed=");sf_number(speed);sf_log("\n");
   port_clear_changes(port);
   return;
  }
  uint32_t slot=0;
  int r=xhci_cmd(TRB_ENABLE_SLOT,0,0,0,0,&slot);
- if(r||!slot||slot>=64u){serial("[USB] enable slot failed\n");port_clear_changes(port);return;}
+ if(r||!slot||slot>=64u){sf_log("[USB] enable slot failed\n");port_clear_changes(port);return;}
  UsbDev*d=dev_alloc();
  if(!d){
   xhci_cmd(TRB_DISABLE_SLOT,0,0,0,slot<<24,0);
@@ -394,83 +388,56 @@ static void usb_enumerate(unsigned port){
  uint64_t ictx=dma_bus(DMA_INPUT_CTX);
  r=xhci_cmd(TRB_ADDRESS_DEVICE,(uint32_t)ictx,(uint32_t)(ictx>>32),0,(uint32_t)slot<<24,0);
  if(r){
-  serial("[USB] address device failed code=");unum((uint32_t)(-r));serial("\n");
+  sf_log("[USB] address device failed code=");sf_number((uint32_t)(-r));sf_log("\n");
   usb_release(d);port_clear_changes(port);return;
  }
  uint8_t desc[18];
  long n=usb_get_descriptor(d,1,0,(uint16_t)sizeof(desc),desc);
  if(n<9){
-  serial("[USB] device descriptor failed\n");
+  sf_log("[USB] device descriptor failed\n");
   usb_release(d);port_clear_changes(port);return;
  }
  if(desc[7]>maxpkt&&desc[7]<=64u){
   /* 设备声明更大的 EP0 包长；FS 设备通常仍可接受 8 字节控制传输。 */
-  serial("[USB] ep0 max packet=");unum(desc[7]);serial("\n");
+  sf_log("[USB] ep0 max packet=");sf_number(desc[7]);sf_log("\n");
  }
  uint8_t cfg[512];
  n=usb_get_descriptor(d,2,0,9,cfg);
  if(n<9){
-  serial("[USB] config header failed\n");
+  sf_log("[USB] config header failed\n");
   usb_release(d);port_clear_changes(port);return;
  }
  uint16_t total=(uint16_t)(cfg[2]|((uint16_t)cfg[3]<<8));
  if(total<9u||total>sizeof(cfg)){
-  serial("[USB] bad config length\n");
+  sf_log("[USB] bad config length\n");
   usb_release(d);port_clear_changes(port);return;
  }
  n=usb_get_descriptor(d,2,0,total,cfg);
  if(n<9||usb_find_hid(d,cfg,total)==0){
-  serial("[USB] HID interface not found\n");
+  sf_log("[USB] HID interface not found\n");
   usb_release(d);port_clear_changes(port);return;
  }
  uint8_t cfg_value=cfg[5];
  d->dci=(uint8_t)(((d->ep_addr&0x0fu)<<1)|((d->ep_addr&0x80u)?1u:0u));
  if(usb_control(d,0,9,cfg_value,0,0,0)<0){
-  serial("[USB] set configuration failed\n");
+  sf_log("[USB] set configuration failed\n");
   usb_release(d);port_clear_changes(port);return;
  }
  usb_config_context(d,di);
  r=xhci_cmd(TRB_CONFIGURE_ENDPOINT,(uint32_t)ictx,(uint32_t)(ictx>>32),0,(uint32_t)slot<<24,0);
  if(r){
-  serial("[USB] configure endpoint failed\n");
+  sf_log("[USB] configure endpoint failed\n");
   usb_release(d);port_clear_changes(port);return;
  }
  usb_control(d,0x21u,0x0au,0,(uint16_t)d->iface,0,0);
  usb_control(d,0x21u,0x0bu,0,(uint16_t)d->iface,0,0);
  usb_arm_interrupt(d);
- serial(d->kind==1u?"[USB] HID keyboard port=":"[USB] HID mouse port=");
- unum(port);serial(" slot=");unum(slot);serial(" dci=");unum(d->dci);
- serial(" maxpkt=");unum(d->maxpkt);serial("\n");
+ sf_log(d->kind==1u?"[USB] HID keyboard port=":"[USB] HID mouse port=");
+ sf_number(port);sf_log(" slot=");sf_number(slot);sf_log(" dci=");sf_number(d->dci);
+ sf_log(" maxpkt=");sf_number(d->maxpkt);sf_log("\n");
  port_clear_changes(port);
 }
 
-static uint64_t pci_bar0(uint32_t bdf,uint32_t*size){
- uint32_t lo=usb_pci_read(bdf,0x10);
- if(lo&1u)return 0;
- uint32_t type=(lo>>1)&3u;
- uint32_t hi=type==2u?usb_pci_read(bdf,0x14):0;
- uint64_t bar=((uint64_t)hi<<32)|(lo&~0x0fu);
- usb_pci_write(bdf,0x10,0xffffffffu);
- if(type==2u)usb_pci_write(bdf,0x14,0xffffffffu);
- uint32_t mlo=usb_pci_read(bdf,0x10);
- uint32_t mhi=type==2u?usb_pci_read(bdf,0x14):0;
- uint64_t mask=((uint64_t)mhi<<32)|(mlo&~0x0fu);
- usb_pci_write(bdf,0x10,lo);
- if(type==2u)usb_pci_write(bdf,0x14,hi);
- if(!mask)return 0;
- uint64_t sz=(~mask)+1u;
- *size=(uint32_t)(sz>0x100000u?0x100000u:sz);
- return bar;
-}
-static uint32_t find_xhci(void){
- for(uint32_t bdf=0;bdf<256u;bdf++){
-  uint32_t vend=usb_pci_read(bdf,0);
-  if(vend==0xffffffffu)continue;
-  uint32_t cls=usb_pci_read(bdf,8);
-  if(((cls>>24)&0xffu)==0x0cu&&((cls>>16)&0xffu)==0x03u&&((cls>>8)&0xffu)==0x30u)return bdf;
- }
- return 0xffffffffu;
-}
 static int controller_start(void){
  op_write(0x00u,op_read(0x00u)&~1u);
  for(unsigned i=0;i<USB_SPIN;i++){
@@ -496,7 +463,7 @@ static int controller_structures(void){
  if(!max_slots||!usb_max_ports)return SF_BAD_FORMAT;
  usb_enabled_slots=(uint8_t)(max_slots>8u?8u:max_slots);
  if(usb_max_scratch>DMA_MAX_SCRATCH){
-  serial("[USB] too many scratchpads=");unum(usb_max_scratch);serial("\n");
+  sf_log("[USB] too many scratchpads=");sf_number(usb_max_scratch);sf_log("\n");
   return SF_NO_SPACE;
  }
  op_write(0x38u,usb_enabled_slots);
@@ -524,50 +491,37 @@ static int controller_structures(void){
  }
  return(op_read(0x04u)&1u)?SF_TIMEOUT:0;
 }
-void usb_init(void){
+static int start(void){
  usb_ready=0;
- uint32_t bdf=find_xhci();
- if(bdf==0xffffffffu){serial("[USB] xHCI controller not found\n");return;}
- uint64_t bar=0;
- uint32_t bar_size=0;
- bar=pci_bar0(bdf,&bar_size);
- if(!bar||!bar_size||bar_size>0x200000ull){
-  serial("[USB] unusable xHCI BAR\n");return;
+ if(boot->device_io!=SF_DEVICE_MMIO||boot->dma_virtual!=SF_DMA||!boot->dma_physical||(boot->dma_physical&4095)){
+  sf_log("[USB] invalid device grant\n");return SF_DENIED;
  }
- uint32_t cmd=usb_pci_read(bdf,0x04u);
- usb_pci_write(bdf,0x04u,cmd|0x2u|0x4u);
- if(space_map_kernel_mmio(bar,bar_size,0xfc000000ull)){
-  serial("[USB] MMIO mapping failed\n");return;
- }
- if(iommu_mode()==2u){serial("[USB] IOMMU unsupported; controller disabled\n");return;}
- if(iommu_mode()==1u&&iommu_grant(bdf,(uint64_t)usb_dma,&usb_dma_bus)){
-  serial("[USB] IOMMU grant failed\n");return;
- }
- if(iommu_mode()!=1u)usb_dma_bus=(uint64_t)usb_dma;
- memset(usb_dma,0,sizeof(usb_dma));
- usb_mmio=(volatile uint8_t*)(uintptr_t)0xfc000000ull;
+ usb_mmio=(volatile uint8_t*)(uintptr_t)boot->device_io;
+ usb_dma=(uint8_t*)(uintptr_t)SF_DMA;
+ usb_dma_bus=boot->dma_physical;
+ memset(usb_dma,0,SF_DMA_BYTES);
  uint32_t caplen=usb_mmio[0];
  uint32_t dboff=*(volatile uint32_t*)(usb_mmio+0x14u);
  uint32_t rtsoff=*(volatile uint32_t*)(usb_mmio+0x18u);
- if(!caplen||!dboff||!rtsoff){serial("[USB] invalid capability registers\n");return;}
- usb_op=(volatile uint8_t*)(uintptr_t)(0xfc000000ull+caplen);
- usb_db=(volatile uint32_t*)(uintptr_t)(0xfc000000ull+dboff);
- usb_rt=(volatile uint8_t*)(uintptr_t)(0xfc000000ull+rtsoff);
+ if(!caplen||!dboff||!rtsoff){sf_log("[USB] invalid capability registers\n");return SF_BAD_FORMAT;}
+ usb_op=(volatile uint8_t*)((uintptr_t)usb_mmio+caplen);
+ usb_db=(volatile uint32_t*)((uintptr_t)usb_mmio+dboff);
+ usb_rt=(volatile uint8_t*)((uintptr_t)usb_mmio+rtsoff);
  uint32_t hciversion=(*(volatile uint32_t*)usb_mmio>>16)&0xffffu;
- serial("[USB] xHCI bdf=");unum(bdf);serial(" version=");
- unum(hciversion>>8);serial(".");unum(hciversion&0xffu);serial("\n");
+ sf_log("[USB] xHCI bdf=");sf_number(boot->device_bdf);sf_log(" version=");
+ sf_number(hciversion>>8);sf_log(".");sf_number(hciversion&0xffu);sf_log("\n");
  if(controller_start()){
-  serial("[USB] controller reset timeout\n");return;
+  sf_log("[USB] controller reset timeout\n");return SF_TIMEOUT;
  }
  cmd_idx=0;cmd_cycle=1;evt_idx=0;evt_cycle=1;port_change=0;
  ring_reset(DMA_CMD_RING,&cmd_idx,&cmd_cycle);
  memset(usb_dma+DMA_EVT_RING,0,USB_RING_ENTRIES*16u);
  if(controller_structures()){
-  serial("[USB] controller start failed\n");return;
+  sf_log("[USB] controller start failed\n");return SF_TIMEOUT;
  }
  usb_ready=1;
- serial("[USB] ports=");unum(usb_max_ports);serial(" slots=");unum(usb_enabled_slots);
- serial(" ctx=");unum(usb_ctx_size);serial("\n");
+ sf_log("[USB] ports=");sf_number(usb_max_ports);sf_log(" slots=");sf_number(usb_enabled_slots);
+ sf_log(" ctx=");sf_number(usb_ctx_size);sf_log("\n");
  for(unsigned port=1;port<=usb_max_ports&&port<=USB_MAX_PORTS;port++){
   volatile uint32_t*p=port_reg(port);
   uint32_t v=*p;
@@ -578,8 +532,9 @@ void usb_init(void){
  for(unsigned port=1;port<=usb_max_ports&&port<=USB_MAX_PORTS;port++){
   if(*port_reg(port)&PORT_CCS)usb_enumerate(port);
  }
+ return 0;
 }
-void usb_poll(void){
+static void usb_poll(void){
  if(!usb_ready)return;
  xhci_event_loop();
  for(unsigned n=0;n<USB_MAX_PORTS&&port_change;n++){
@@ -595,9 +550,16 @@ void usb_poll(void){
    if(!d)usb_enumerate(port);
    else port_clear_changes(port);
   }else if(d){
-   serial("[USB] device removed port=");unum(port);serial("\n");
+   sf_log("[USB] device removed port=");sf_number(port);sf_log("\n");
    usb_release(d);
    port_clear_changes(port);
   }else port_clear_changes(port);
  }
+}
+long sf_main(const SfBootArgs*a,size_t size){
+ if(size!=sizeof(*a)||a->abi_major!=1)return SF_ABI_MISMATCH;
+ boot=a;
+ int r=start();
+ if(r)return r;
+ for(;;){usb_poll();sf_yield();}
 }

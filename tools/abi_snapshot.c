@@ -113,6 +113,7 @@ int main(void){
  value("width.SfThreadRequest.clear_tid",sizeof(((SfThreadRequest*)0)->clear_tid));
  U(SYS_IPC_STATS);U(SF_IPC_STATS_VERSION);L(SfIpcStats);F(SfIpcStats,size);F(SfIpcStats,version);F(SfIpcStats,send_bytes);F(SfIpcStats,receive_bytes);
  U(SYS_CAPACITY_INFO);U(SF_CAPACITY_VERSION);
+ U(SYS_INPUT_INJECT);U(SF_INPUT_KEYBOARD);U(SF_INPUT_POINTER);
  U(SYS_SPAWN_GRANT);U(SYS_SPAWN_REDEEM);
  U(SF_KERNEL_WINDOW);U(SF_FRAME_BYTES);U(SF_FRAME_LIMIT);U(SF_LOW_MEMORY);U(SF_ENDPOINT_SLOTS);
  L(SfCapacityInfo);

@@ -18,8 +18,8 @@ static uint32_t config_read(uint32_t bdf,uint32_t offset){outl(0xcf8,0x80000000u
 static void config_write32(uint32_t bdf,uint32_t offset,uint32_t value){outl(0xcf8,0x80000000u|(bdf<<8)|offset);outl(0xcfc,value);}
 static void config_write_command(uint32_t bdf,uint16_t command){outl(0xcf8,0x80000004u|(bdf<<8));__asm__ volatile("outw %0,%1"::"a"(command),"Nd"((uint16_t)0xcfc));}
 long pci_read(uint64_t bdf,uint64_t offset){if(bdf>65535||offset>252||(offset&3))return SF_INVALID;return config_read(bdf,offset);}
-/* 设备类别：virtio 之外，真实机器上的存储控制器按 PCI class code 识别。 */
-enum {DK_NONE,DK_VIRTIO_LEGACY_BLK,DK_VIRTIO_LEGACY_NET,DK_VIRTIO_MODERN,DK_AHCI,DK_NVME};
+/* 设备类别：virtio 之外，真实机器上的存储/输入控制器按 PCI class code 识别。 */
+enum {DK_NONE,DK_VIRTIO_LEGACY_BLK,DK_VIRTIO_LEGACY_NET,DK_VIRTIO_MODERN,DK_AHCI,DK_NVME,DK_XHCI};
 static int device_kind(uint32_t bdf){
  uint32_t identity=config_read(bdf,0);
  if(identity==0x10011af4u)return DK_VIRTIO_LEGACY_BLK;
@@ -28,6 +28,7 @@ static int device_kind(uint32_t bdf){
  uint32_t rev=config_read(bdf,8);uint8_t class=(uint8_t)(rev>>24),sub=(uint8_t)(rev>>16),prog=(uint8_t)(rev>>8);
  if(class==1&&sub==6&&prog==1)return DK_AHCI; /* 01/06/01: SATA AHCI */
  if(class==1&&sub==8&&prog==2)return DK_NVME; /* 01/08/02: NVM Express */
+ if(class==0x0c&&sub==3&&prog==0x30)return DK_XHCI; /* 0C/03/30: USB xHCI */
  return DK_NONE;
 }
 /* 读取内存 BAR 的基址与容量：PCI BAR 只读时无法探测，按拒绝处理。
@@ -110,11 +111,13 @@ int device_grant(Task*t,uint32_t bdf_plus_one,uint32_t rights,SfBootArgs*args){
  if(iommu_mode()==1&&(kind==DK_VIRTIO_LEGACY_BLK||kind==DK_VIRTIO_LEGACY_NET))return SF_DENIED; /* Legacy virtio bypasses platform DMA. */
  serial("[DEV] bdf=");hex(bdf);serial(" kind=");hex((uint64_t)kind);serial(" line=");hex(config_read(bdf,0x3c)&0xffu);serial("\n");
  uint64_t physical=0;uint32_t map_bytes=0;uint32_t io_port=0;t->device_modern=0;
- if(kind==DK_AHCI||kind==DK_NVME){
-  uint64_t bar_bytes;int r=memory_bar(bdf,kind==DK_NVME?0x10:0x24,&physical,&bar_bytes);if(r)return r;
+ if(kind==DK_AHCI||kind==DK_NVME||kind==DK_XHCI){
+  uint32_t bar_off=kind==DK_AHCI?0x24:0x10;uint64_t bar_bytes;int r=memory_bar(bdf,bar_off,&physical,&bar_bytes);if(r)return r;
   /* 只映射实际 BAR 容量，避免越过控制器寄存器窗口进入未分配 MMIO。
-   * AHCI 可能只有 4 KiB（端口数较少），NVMe 通常 16 KiB。 */
-  map_bytes=(uint32_t)(bar_bytes>16384ull?16384ull:bar_bytes);if(physical>=0x1000000000000ull-map_bytes)return SF_DENIED;
+   * AHCI 可能只有 4 KiB（端口数较少），NVMe 通常 16 KiB；xHCI 的 BAR0
+   * 通常为 64 KiB，运行期用寄存器偏移访问操作/运行时/门铃区。 */
+  uint32_t cap=kind==DK_XHCI?65536u:16384u;
+  map_bytes=(uint32_t)(bar_bytes>cap?cap:bar_bytes);if(physical>=0x1000000000000ull-map_bytes)return SF_DENIED;
   t->device_io=SF_DEVICE_MMIO;t->device_kind=kind;
  }else if(modern){
   uint32_t bar=config_read(bdf,32);
@@ -166,6 +169,17 @@ static void ioapic_route(uint32_t gsi){
  ioapic_write(0x11u+gsi*2u,high);
  ioapic_write(0x10u+gsi*2u,low);
 }
+/* 8259 的 INT 输出固定接在 GSI2。固件若把 IMCR 置为 APIC 模式，8259 就
+ * 不再走 LINT0 的虚拟线模式，只能经 IOAPIC 投递；此时不接通 GSI2，PIT
+ * 的 IRQ0 永远收不到（真机表现为所有时间戳恒为 0）。ExtINT 投递保留
+ * 8259 自己的向量与 EOI 语义。 */
+static void ioapic_route_extint(uint32_t gsi){
+ if(!ioapic_ready||gsi>(uint32_t)ioapic_max_gsi)return;
+ uint32_t high=(uint32_t)cpus[0].apic_id<<24,low=(7u<<8)|(1u<<13);
+ ioapic_write(0x10u+gsi*2u,ioapic_read(0x10u+gsi*2u)|(1u<<16));
+ ioapic_write(0x11u+gsi*2u,high);
+ ioapic_write(0x10u+gsi*2u,low);
+}
 /* 启动时建立 IOAPIC 窗口并预置常见 PIRQ 路由：q35 固件的 PIRQRC 会把
  * PIRQA-H 落到 ISA 10/11，旧式固件则落到 16..23，因此整段 9..23 都要接通。
  * 具体设备的中断线仍由 PCI 配置 0x3C 读出后再核对。 */
@@ -174,6 +188,13 @@ void device_irq_init(void){
  uint32_t version=ioapic_read(1);ioapic_max_gsi=(int)((version>>16)&255u);
  if(ioapic_max_gsi<23){serial("[IRQ] IOAPIC entries insufficient; polling fallback\n");return;}
  ioapic_ready=1;for(unsigned gsi=9;gsi<=23;gsi++)ioapic_route(gsi);
+ /* 8259 级联可走 LINT0 虚拟线，也可经 IOAPIC GSI2 的 ExtINT 投递，取决于
+  * 固件是否把 IMCR 切到 APIC 模式。读 IMCR 选择：虚拟线模式下 PIT 已能
+  * 经 LINT0 到达，若再接通 GSI2 会造成重复/风暴式中断；只有 APIC 模式才
+  * 需要显式接通 GSI2，否则 PIT 的 IRQ0 永远不到。 */
+ outb(0x70,0x70);uint8_t imcr=inb(0x71);
+ if(imcr&1u){ioapic_route_extint(2);serial("[IRQ] 8259 cascade via GSI2 ExtINT\n");}
+ else serial("[IRQ] 8259 cascade via LINT0 virtual wire\n");
  serial("[IRQ] IOAPIC ready vector=");hex(IRQ_VECTOR);serial("\n");
 }
 /* 驱动取得当前授权设备的中断：清除 PCIe INTx Disable，按配置 0x3C 补写
@@ -219,4 +240,22 @@ void device_irq_vector(void){
   Task*t=&tasks[i];
   if(t->state==T_BLOCKED&&t->irq_waiting){t->irq_waiting=0;t->wait_deadline=0;t->frame->rax=0;task_wake(t);}
  }
+}
+/* 输入注入：只有当前持有 xHCI 授权、未进入隔离的主线程可把 HID 事件写回
+ * 内核输入缓冲。键盘字符直接进控制台队列；指针位移复用 PS/2 的自适应加速、
+ * 边界夹紧与快照环，因此 PID 1 与 sf-wm 不需要新的输入协议。 */
+int device_input_inject(Task*t,uint64_t type,uint64_t value,uint64_t extra){
+ Task*m=task_main(t);
+ if(m->device_slot>=SF_DEVICE_SLOTS||slot_owner[m->device_slot]!=m->pid||m->device_kind!=DK_XHCI)return SF_DENIED;
+ if(m->device_fault||m->device_io!=SF_DEVICE_MMIO)return SF_DEVICE_GONE;
+ if(type==SF_INPUT_KEYBOARD){
+  if(value>0xffu)return SF_INVALID;
+  console_input_push((uint8_t)value);return 0;
+ }
+ if(type==SF_INPUT_POINTER){
+  int32_t dx=(int32_t)(uint32_t)value,dy=(int32_t)(uint32_t)(value>>32);
+  if(extra>7u||dx<-32768||dx>32767||dy<-32768||dy>32767)return SF_INVALID;
+  ps2_pointer_report(dx,dy,(uint8_t)extra);return 0;
+ }
+ return SF_INVALID;
 }

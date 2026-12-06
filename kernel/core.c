@@ -375,6 +375,7 @@ static long syscall(Frame*f){Task*t=&tasks[current];uint64_t a=f->rdi,b=f->rsi,c
  }
  case SYS_CONSOLE_READ:if(t->pid!=1)return SF_DENIED;return console_read();
  case SYS_POINTER_READ:if(t->pid!=1)return SF_DENIED;return ps2_mouse_read((int)a);
+ case SYS_INPUT_INJECT:return device_input_inject(t,a,b,c);
  case SYS_SHUTDOWN:if(t->pid!=1)return SF_DENIED;__asm__ volatile("outl %0,%1"::"a"((uint32_t)a),"Nd"((uint16_t)0xf4));outb(0x604,0);return 0;
  case SYS_MAP_TEST:return SF_DENIED;
  case SYS_PCI_READ:if(t->pid!=1)return SF_DENIED;return pci_read(a,b);
@@ -467,7 +468,10 @@ Frame *interrupt_dispatch(Frame*f){
  else if(f->vector==0x2c){ps2_irq();outb(0xa0,0x20);outb(0x20,0x20);}
  else if(f->vector>=0x28&&f->vector<=0x2f){device_irq_vector();outb(0xa0,0x20);outb(0x20,0x20);}
  else if(f->vector==0x22){ps2_irq();outb(0xa0,0x20);outb(0x20,0x20);}
- if(f->vector==VEC_PIT_TIMER&&cpu_index()==0){ticks++;outb(0x20,0x20);cpu_window_reset();cpu_account();ipc_deadlines();usb_poll();smp_preempt_all();}
+ /* 其余 8259 投递的 IRQ（IRQ0/4 已分别由 PIT 与串口分支处理）只需应答，
+  * 避免未处理向量让 8259 的 ISR 位滞留、后续中断被永久阻塞。 */
+ else if(f->vector>=0x20&&f->vector<0x30&&f->vector!=VEC_PIT_TIMER&&f->vector!=VEC_SERIAL){outb(0xa0,0x20);outb(0x20,0x20);}
+ if(f->vector==VEC_PIT_TIMER&&cpu_index()==0){ticks++;outb(0x20,0x20);apic_eoi();cpu_window_reset();cpu_account();ipc_deadlines();smp_preempt_all();}
  if(f->vector==VEC_SERIAL)console_irq();
  /* 空闲 CPU 在 ring0 收到中断时 current 为 -1，不能索引任务表；直接返回
   * 让 idle_loop 重新加锁调度即可。 */
@@ -538,7 +542,7 @@ void kernel_main(SfBootInfo*b){
  /* 真机通常没有串口：先把固件 framebuffer 接成文本控制台，后续所有
   * serial()/panic 输出会同时显示在屏幕上。 */
  if((uint64_t)b<0x40000000ull&&b->magic==0x5f1f0f05)console_fb_init(b->framebuffer_base,b->framebuffer_size,b->width,b->height,b->pitch,b->bpp);
- serial("\nSpiritFoxOS Core 0 / ABI 1\n");
+ serial("SpiritFoxOS Core 0 / ABI 1\n");
  validate_boot_info(b);
  /* 从固件内存图建立页框池，然后才允许 task_new/page_alloc。 */
  memory_init(b);
@@ -548,7 +552,7 @@ void kernel_main(SfBootInfo*b){
  save_framebuffer(b);
  bundle_phys=b->bundle;bundle_bytes=b->bundle_bytes;
  arch_init();ps2_mouse_init((uint32_t)fb_width,(uint32_t)fb_height);
- device_init(b);smp_init(b);device_irq_init();usb_init();
+ device_init(b);smp_init(b);device_irq_init();
  SfLoadPlan p={0};
  build_init_plan(b,&p);
  if(task_new(&p,1)!=1)panic("bootstrap plan rejected");serial("[CORE] entering isolated sf-init.sfmod, timer=100Hz\n");
