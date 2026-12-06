@@ -1,0 +1,1858 @@
+{
+  "schema": "spiritfoxos-test-manifest-v1",
+  "note": "Canonical test catalog. tools/test.py is a generic runner; add cases here instead of editing the orchestrator.",
+  "groups": {
+    "host": [
+      {
+        "name": "test_arguments",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_arguments.c",
+          "services/arguments.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
+        "name": "test_environment",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_environment.c",
+          "services/arguments.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
+        "name": "test_file_rpc",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_file_rpc.c",
+          "services/file_rpc.c",
+          "services/namespace.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
+        "name": "test_task_pid",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_task_pid.c",
+          "kernel/pid.c",
+          "kernel/compat.c",
+          "services/arguments.c"
+        ],
+        "crypto": false,
+        "no_unused": true,
+        "include_services": false
+      },
+      {
+        "name": "test_scheduler",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_scheduler.c",
+          "kernel/pid.c",
+          "kernel/compat.c",
+          "services/arguments.c"
+        ],
+        "crypto": false,
+        "no_unused": true,
+        "include_services": false
+      },
+      {
+        "name": "test_sched_ipc",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_sched_ipc.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
+        "name": "test_cap_limit",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_cap_limit.c",
+          "kernel/pid.c",
+          "kernel/compat.c",
+          "services/arguments.c"
+        ],
+        "crypto": false,
+        "no_unused": true,
+        "include_services": false
+      },
+      {
+        "name": "test_memory_quota",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_memory_quota.c",
+          "kernel/memory.c"
+        ],
+        "crypto": false,
+        "no_unused": true,
+        "include_services": false
+      },
+      {
+        "name": "test_capacity",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_capacity.c",
+          "kernel/memory.c"
+        ],
+        "crypto": false,
+        "no_unused": true,
+        "include_services": false
+      },
+      {
+        "name": "test_page_limit",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_page_limit.c",
+          "kernel/pid.c",
+          "kernel/compat.c",
+          "services/arguments.c"
+        ],
+        "crypto": false,
+        "no_unused": true,
+        "include_services": false
+      },
+      {
+        "name": "test_spawn_grant",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_spawn_grant.c",
+          "kernel/pid.c",
+          "kernel/compat.c",
+          "services/arguments.c"
+        ],
+        "crypto": false,
+        "no_unused": true,
+        "include_services": false
+      },
+      {
+        "name": "test_ipc_budget",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_ipc_budget.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
+        "name": "test_ipc_cancel",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_ipc_cancel.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
+        "name": "test_ipc_revocation",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_ipc_revocation.c",
+          "kernel/ipc.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
+        "name": "test_ipc_branch",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_ipc_branch.c",
+          "kernel/ipc.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
+        "name": "test_ipc_stats",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_ipc_stats.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
+        "name": "test_threads",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_threads.c",
+          "kernel/pid.c",
+          "kernel/compat.c",
+          "services/arguments.c"
+        ],
+        "crypto": false,
+        "no_unused": true,
+        "include_services": false
+      },
+      {
+        "name": "test_shm",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_shm.c",
+          "kernel/memory.c",
+          "kernel/shm.c"
+        ],
+        "crypto": false,
+        "no_unused": true,
+        "include_services": false
+      },
+      {
+        "name": "test_compat",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_compat.c",
+          "kernel/compat.c",
+          "kernel/memory.c"
+        ],
+        "crypto": false,
+        "no_unused": true,
+        "include_services": false
+      },
+      {
+        "name": "test_linux_errno",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_linux_errno.c",
+          "services/linux_errno.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
+        "name": "test_ipc_stats_control",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_ipc_stats_control.c",
+          "kernel/pid.c",
+          "kernel/compat.c",
+          "services/arguments.c"
+        ],
+        "crypto": false,
+        "no_unused": true,
+        "include_services": false
+      },
+      {
+        "name": "test_supervisor",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_supervisor.c",
+          "services/supervisor.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
+        "name": "test_manager",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_manager.c",
+          "services/manager.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
+        "name": "test_lifecycle_rpc",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_lifecycle_rpc.c",
+          "services/manager.c",
+          "services/lifecycle_rpc.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
+        "name": "test_services",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_services.c",
+          "services/manager.c",
+          "services/namespace.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
+        "name": "test_openat",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_openat.c",
+          "services/namespace.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
+        "name": "test_ns_identity",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_ns_identity.c",
+          "services/namespace.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
+        "name": "test_ns_default",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_ns_default.c",
+          "services/namespace.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
+        "name": "test_ns_mount",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_ns_mount.c",
+          "services/namespace.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
+        "name": "test_namespace_handles",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_namespace_handles.c",
+          "services/namespace_handles.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
+        "name": "test_namespace_restart",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_namespace_restart.c",
+          "services/namespace_handles.c",
+          "services/namespace.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
+        "name": "test_namespace_control",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_namespace_control.c",
+          "services/namespace_client.c",
+          "services/namespace_handles.c",
+          "services/namespace_control.c",
+          "services/namespace.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": true
+      },
+      {
+        "name": "test_namespace_frontend",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_namespace_frontend.c",
+          "services/namespace_client.c",
+          "services/namespace_handles.c",
+          "services/namespace_frontend.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": true
+      },
+      {
+        "name": "test_namespace_runtime",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_namespace_runtime.c",
+          "services/namespace_client.c",
+          "services/namespace_handles.c",
+          "services/namespace_runtime.c",
+          "services/namespace_control.c",
+          "services/namespace.c",
+          "services/sfrw.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": true
+      },
+      {
+        "name": "test_namespace_mutations",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_namespace_mutations.c",
+          "services/namespace.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": true
+      },
+      {
+        "name": "test_namespace_rw",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_namespace_rw.c",
+          "services/namespace_client.c",
+          "services/namespace_handles.c",
+          "services/namespace_runtime.c",
+          "services/namespace_control.c",
+          "services/namespace.c",
+          "services/sfrw.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": true
+      },
+      {
+        "name": "test_namespace_process",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_namespace_process.c",
+          "services/namespace_client.c",
+          "services/namespace_handles.c",
+          "services/namespace_runtime.c",
+          "services/namespace_control.c",
+          "services/namespace.c",
+          "services/fs_format.c",
+          "services/readfs.c",
+          "services/sfrw.c"
+        ],
+        "crypto": true,
+        "no_unused": false,
+        "include_services": true
+      },
+      {
+        "name": "test_namespace_transport",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_namespace_transport.c",
+          "services/namespace_transport.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": true
+      },
+      {
+        "name": "test_emergency_console",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_emergency_console.c",
+          "services/emergency_console.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": true
+      },
+      {
+        "name": "test_accounts",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_accounts.c",
+          "services/accounts.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
+        "name": "test_sessions",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_sessions.c",
+          "services/session.c",
+          "services/accounts.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
+        "name": "test_console_policy",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_console_policy.c",
+          "services/console_policy.c",
+          "services/session.c",
+          "services/accounts.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": true
+      },
+      {
+        "name": "test_launch_policy",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_launch_policy.c",
+          "services/launch_policy.c"
+        ],
+        "crypto": true,
+        "no_unused": false,
+        "include_services": true
+      },
+      {
+        "name": "test_linux_elf",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_linux_elf.c",
+          "services/linux_image.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
+        "name": "test_file_client",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_file_client.c",
+          "services/namespace.c",
+          "services/file_rpc.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
+        "name": "test_file_dup",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_file_dup.c",
+          "services/namespace.c",
+          "services/file_rpc.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
+        "name": "test_file_pread",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_file_pread.c",
+          "services/namespace.c",
+          "services/file_rpc.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
+        "name": "test_stat",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_stat.c",
+          "services/namespace.c",
+          "services/file_rpc.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
+        "name": "test_rmdir",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_rmdir.c",
+          "services/namespace.c",
+          "services/file_rpc.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
+        "name": "test_unlink",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_unlink.c",
+          "services/namespace.c",
+          "services/file_rpc.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
+        "name": "test_truncate",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_truncate.c",
+          "services/namespace.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
+        "name": "test_projection",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_projection.c",
+          "services/namespace.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
+        "name": "test_projection_width",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_projection_width.c",
+          "services/namespace.c",
+          "services/file_rpc.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
+        "name": "test_resize_txn",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_resize_txn.c",
+          "services/txn.c"
+        ],
+        "crypto": false,
+        "no_unused": true,
+        "include_services": false
+      },
+      {
+        "name": "test_storage",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_storage.c",
+          "services/namespace.c"
+        ],
+        "crypto": false,
+        "no_unused": true,
+        "include_services": false
+      },
+      {
+        "name": "test_txn",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_txn.c",
+          "services/txn.c"
+        ],
+        "crypto": false,
+        "no_unused": true,
+        "include_services": false
+      },
+      {
+        "name": "test_txn_compat",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_txn_compat.c",
+          "services/txn.c"
+        ],
+        "crypto": false,
+        "no_unused": true,
+        "include_services": false
+      },
+      {
+        "name": "test_sfrw",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_sfrw.c",
+          "services/sfrw.c"
+        ],
+        "crypto": false,
+        "no_unused": true,
+        "include_services": false
+      },
+      {
+        "name": "test_fs_rw",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_fs_rw.c",
+          "services/sfrw.c"
+        ],
+        "crypto": false,
+        "no_unused": true,
+        "include_services": true
+      },
+      {
+        "name": "test_update",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_update.c",
+          "services/update.c",
+          "services/txn.c"
+        ],
+        "crypto": false,
+        "no_unused": true,
+        "include_services": false
+      },
+      {
+        "name": "test_persist_metadata",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_persist_metadata.c",
+          "services/storage_reply_owner.c",
+          "tests/host/persist_volume_fixture.c",
+          "services/persist_metadata.c",
+          "services/namespace.c",
+          "services/txn.c",
+          "services/update.c",
+          "services/version.c"
+        ],
+        "crypto": true,
+        "no_unused": true,
+        "include_services": false
+      },
+      {
+        "name": "test_persist_write_reply",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_persist_write_reply.c",
+          "services/storage_reply_owner.c",
+          "services/namespace.c"
+        ],
+        "crypto": true,
+        "no_unused": true,
+        "include_services": false
+      },
+      {
+        "name": "test_persist_stage",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_persist_stage.c"
+        ],
+        "crypto": false,
+        "no_unused": true,
+        "include_services": false
+      },
+      {
+        "name": "test_persist_driver_info",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_persist_driver_info.c"
+        ],
+        "crypto": false,
+        "no_unused": true,
+        "include_services": true
+      },
+      {
+        "name": "test_storage_reply_owner",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_storage_reply_owner.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": true
+      },
+      {
+        "name": "test_persist_terminal",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_persist_terminal.c",
+          "services/persist_metadata.c",
+          "services/persist_idle.c",
+          "services/persist_snapshot.c",
+          "services/persist_verify.c",
+          "services/persist_stage.c",
+          "services/persist_driver_info.c"
+        ],
+        "crypto": false,
+        "no_unused": true,
+        "include_services": false
+      },
+      {
+        "name": "test_persist_idle",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_persist_idle.c",
+          "services/persist_idle.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": true
+      },
+      {
+        "name": "test_persist_snapshot",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_persist_snapshot.c"
+        ],
+        "crypto": false,
+        "no_unused": true,
+        "include_services": true
+      },
+      {
+        "name": "test_persist_verify",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_persist_verify.c"
+        ],
+        "crypto": false,
+        "no_unused": true,
+        "include_services": true
+      },
+      {
+        "name": "test_persist_candidate_volume",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_persist_candidate_volume.c",
+          "services/txn.c",
+          "services/update.c",
+          "services/version.c"
+        ],
+        "crypto": true,
+        "no_unused": true,
+        "include_services": true
+      },
+      {
+        "name": "test_persist_terminal_owner",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_persist_terminal_owner.c",
+          "services/storage_reply_owner.c",
+          "services/manager.c",
+          "services/namespace.c",
+          "services/namespace_control.c",
+          "services/namespace_transport.c"
+        ],
+        "crypto": true,
+        "no_unused": true,
+        "include_services": true
+      },
+      {
+        "name": "test_persist_candidate_owner",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_persist_candidate_owner.c",
+          "services/storage_reply_owner.c",
+          "services/manager.c",
+          "services/namespace.c",
+          "services/namespace_control.c",
+          "services/namespace_transport.c"
+        ],
+        "crypto": true,
+        "no_unused": true,
+        "include_services": true
+      },
+      {
+        "name": "test_persist_idle_owner",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_persist_idle_owner.c",
+          "services/storage_reply_owner.c",
+          "services/manager.c",
+          "services/namespace.c",
+          "services/namespace_control.c",
+          "services/namespace_transport.c"
+        ],
+        "crypto": true,
+        "no_unused": true,
+        "include_services": true
+      },
+      {
+        "name": "test_persist_snapshot_owner",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_persist_snapshot_owner.c",
+          "services/storage_reply_owner.c",
+          "services/manager.c",
+          "services/namespace.c",
+          "services/namespace_control.c",
+          "services/namespace_transport.c"
+        ],
+        "crypto": true,
+        "no_unused": true,
+        "include_services": true
+      },
+      {
+        "name": "test_persist_verify_owner",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_persist_verify_owner.c",
+          "services/storage_reply_owner.c",
+          "services/manager.c",
+          "services/namespace.c",
+          "services/namespace_control.c",
+          "services/namespace_transport.c"
+        ],
+        "crypto": true,
+        "no_unused": true,
+        "include_services": true
+      },
+      {
+        "name": "test_persist_hold_owner",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_persist_hold_owner.c",
+          "services/storage_reply_owner.c",
+          "services/manager.c",
+          "services/namespace.c",
+          "services/namespace_control.c",
+          "services/namespace_transport.c"
+        ],
+        "crypto": true,
+        "no_unused": true,
+        "include_services": true
+      },
+      {
+        "name": "test_persist_caps_owner",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_persist_caps_owner.c",
+          "services/storage_reply_owner.c",
+          "services/manager.c",
+          "services/namespace.c",
+          "services/namespace_control.c",
+          "services/namespace_transport.c"
+        ],
+        "crypto": true,
+        "no_unused": true,
+        "include_services": true
+      },
+      {
+        "name": "test_persist_reply_owner",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_persist_reply_owner.c",
+          "services/storage_reply_owner.c",
+          "services/manager.c",
+          "services/namespace.c",
+          "services/namespace_control.c",
+          "services/namespace_transport.c"
+        ],
+        "crypto": true,
+        "no_unused": true,
+        "include_services": true
+      },
+      {
+        "name": "test_persist_fence",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_persist_fence.c",
+          "services/storage_reply_owner.c",
+          "services/manager.c",
+          "services/namespace.c",
+          "services/namespace_control.c",
+          "services/namespace_transport.c"
+        ],
+        "crypto": true,
+        "no_unused": true,
+        "include_services": true
+      },
+      {
+        "name": "test_persist_quiescence",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_persist_quiescence.c",
+          "services/storage_reply_owner.c",
+          "tests/host/persist_volume_fixture.c",
+          "services/persist_metadata.c",
+          "services/namespace.c",
+          "services/txn.c",
+          "services/update.c",
+          "services/version.c"
+        ],
+        "crypto": true,
+        "no_unused": true,
+        "include_services": false
+      },
+      {
+        "name": "test_trust_sync",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_trust_sync.c",
+          "services/storage_reply_owner.c",
+          "services/namespace.c"
+        ],
+        "crypto": true,
+        "no_unused": true,
+        "include_services": false
+      },
+      {
+        "name": "test_version",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_version.c",
+          "services/version.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
+        "name": "test_ipc",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_ipc.c",
+          "kernel/ipc.c"
+        ],
+        "crypto": false,
+        "no_unused": true,
+        "include_services": false
+      },
+      {
+        "name": "test_memory",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_memory.c",
+          "kernel/memory.c"
+        ],
+        "crypto": false,
+        "no_unused": true,
+        "include_services": false
+      },
+      {
+        "name": "test_net",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_net.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
+        "name": "bench_net",
+        "kind": "host",
+        "sources": [
+          "tests/host/bench_net.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
+        "name": "test_sdk",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_sdk.c",
+          "services/sdk.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
+        "name": "test_iommu",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_iommu.c",
+          "kernel/acpi.c",
+          "kernel/vtd_tables.c"
+        ],
+        "crypto": false,
+        "no_unused": true,
+        "include_services": false
+      },
+      {
+        "name": "test_madt",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_madt.c",
+          "kernel/acpi.c"
+        ],
+        "crypto": false,
+        "no_unused": true,
+        "include_services": false
+      },
+      {
+        "name": "test_tiling",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_tiling.c",
+          "services/tiling.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
+        "name": "test_launcher",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_launcher.c",
+          "services/launcher.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
+        "name": "test_sfk",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_sfk.c",
+          "services/sfk.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
+        "name": "test_trust",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_trust.c"
+        ],
+        "crypto": true,
+        "no_unused": false,
+        "include_services": false
+      }
+    ],
+    "integration": [
+      {
+        "name": "integration.test_packages",
+        "kind": "integration",
+        "script": "tests/integration/test_packages.py"
+      },
+      {
+        "name": "integration.test_trust",
+        "kind": "integration",
+        "script": "tests/integration/test_trust.py"
+      },
+      {
+        "name": "integration.test_readfs",
+        "kind": "integration",
+        "script": "tests/integration/test_readfs.py"
+      },
+      {
+        "name": "integration.test_native",
+        "kind": "integration",
+        "script": "tests/integration/test_native.py"
+      },
+      {
+        "name": "integration.test_linux_elf",
+        "kind": "integration",
+        "script": "tests/integration/test_linux_elf.py"
+      },
+      {
+        "name": "integration.test_manifest_profile",
+        "kind": "integration",
+        "script": "tests/integration/test_manifest_profile.py"
+      },
+      {
+        "name": "integration.test_abi_snapshot",
+        "kind": "integration",
+        "script": "tests/integration/test_abi_snapshot.py"
+      },
+      {
+        "name": "integration.test_rust_archive",
+        "kind": "integration",
+        "script": "tests/integration/test_rust_archive.py"
+      },
+      {
+        "name": "integration.test_poll_deadline",
+        "kind": "integration",
+        "script": "tests/integration/test_poll_deadline.py"
+      },
+      {
+        "name": "integration.test_namespace_boundary",
+        "kind": "integration",
+        "script": "tests/integration/test_namespace_boundary.py"
+      },
+      {
+        "name": "integration.test_namespace_ownership",
+        "kind": "integration",
+        "script": "tests/integration/test_namespace_ownership.py"
+      },
+      {
+        "name": "integration.test_policy_boundary",
+        "kind": "integration",
+        "script": "tests/integration/test_policy_boundary.py"
+      },
+      {
+        "name": "integration.test_trust_boundary",
+        "kind": "integration",
+        "script": "tests/integration/test_trust_boundary.py"
+      },
+      {
+        "name": "integration.test_block_reply",
+        "kind": "integration",
+        "script": "tests/integration/test_block_reply.py"
+      },
+      {
+        "name": "integration.test_persist_quiescence",
+        "kind": "integration",
+        "script": "tests/integration/test_persist_quiescence.py"
+      },
+      {
+        "name": "integration.test_persist_fence_evidence",
+        "kind": "integration",
+        "script": "tests/integration/test_persist_fence_evidence.py"
+      },
+      {
+        "name": "integration.test_persist_terminal_evidence",
+        "kind": "integration",
+        "script": "tests/integration/test_persist_terminal_evidence.py"
+      },
+      {
+        "name": "integration.test_persist_idle_evidence",
+        "kind": "integration",
+        "script": "tests/integration/test_persist_idle_evidence.py"
+      },
+      {
+        "name": "integration.test_persist_snapshot_evidence",
+        "kind": "integration",
+        "script": "tests/integration/test_persist_snapshot_evidence.py"
+      },
+      {
+        "name": "integration.test_persist_verify_evidence",
+        "kind": "integration",
+        "script": "tests/integration/test_persist_verify_evidence.py"
+      },
+      {
+        "name": "integration.test_persist_hold_evidence",
+        "kind": "integration",
+        "script": "tests/integration/test_persist_hold_evidence.py"
+      },
+      {
+        "name": "integration.test_persist_stage_evidence",
+        "kind": "integration",
+        "script": "tests/integration/test_persist_stage_evidence.py"
+      },
+      {
+        "name": "integration.test_storage_reply_owner_evidence",
+        "kind": "integration",
+        "script": "tests/integration/test_storage_reply_owner_evidence.py"
+      },
+      {
+        "name": "integration.test_ipc_revocation_evidence",
+        "kind": "integration",
+        "script": "tests/integration/test_ipc_revocation_evidence.py"
+      },
+      {
+        "name": "integration.test_ipc_branch_evidence",
+        "kind": "integration",
+        "script": "tests/integration/test_ipc_branch_evidence.py"
+      },
+      {
+        "name": "integration.test_persist_candidate_image",
+        "kind": "integration",
+        "script": "tests/integration/test_persist_candidate_image.py"
+      },
+      {
+        "name": "integration.test_trust_fingerprint",
+        "kind": "integration",
+        "script": "tests/integration/test_trust_fingerprint.py"
+      },
+      {
+        "name": "integration.test_persist_snapshot_volume",
+        "kind": "integration",
+        "script": "tests/integration/test_persist_snapshot_volume.py"
+      },
+      {
+        "name": "integration.test_file_ingress",
+        "kind": "integration",
+        "script": "tests/integration/test_file_ingress.py"
+      },
+      {
+        "name": "integration.test_linux_blob_assembly",
+        "kind": "integration",
+        "script": "tests/integration/test_linux_blob_assembly.py"
+      }
+    ],
+    "qemu": [
+      {
+        "name": "qemu_capability_test",
+        "kind": "qemu",
+        "group": "baseline",
+        "script": "tests/qemu/qemu_capability_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_fpu_test",
+        "kind": "qemu",
+        "group": "baseline",
+        "script": "tests/qemu/qemu_fpu_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_priority_test",
+        "kind": "qemu",
+        "group": "baseline",
+        "script": "tests/qemu/qemu_priority_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_cap_limit_test",
+        "kind": "qemu",
+        "group": "baseline",
+        "script": "tests/qemu/qemu_cap_limit_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_page_quota_test",
+        "kind": "qemu",
+        "group": "baseline",
+        "script": "tests/qemu/qemu_page_quota_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_capacity_test",
+        "kind": "qemu",
+        "group": "baseline",
+        "script": "tests/qemu/qemu_capacity_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_ipc_cancel_test",
+        "kind": "qemu",
+        "group": "baseline",
+        "script": "tests/qemu/qemu_ipc_cancel_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_ipc_revocation_test",
+        "kind": "qemu",
+        "group": "baseline",
+        "script": "tests/qemu/qemu_ipc_revocation_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_ipc_branch_test",
+        "kind": "qemu",
+        "group": "baseline",
+        "script": "tests/qemu/qemu_ipc_branch_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_ipc_stats_test",
+        "kind": "qemu",
+        "group": "baseline",
+        "script": "tests/qemu/qemu_ipc_stats_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_file_client_test",
+        "kind": "qemu",
+        "group": "baseline",
+        "script": "tests/qemu/qemu_file_client_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_rmdir_test",
+        "kind": "qemu",
+        "group": "baseline",
+        "script": "tests/qemu/qemu_rmdir_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_stat_test",
+        "kind": "qemu",
+        "group": "baseline",
+        "script": "tests/qemu/qemu_stat_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_projection_test",
+        "kind": "qemu",
+        "group": "baseline",
+        "script": "tests/qemu/qemu_projection_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_unlink_test",
+        "kind": "qemu",
+        "group": "baseline",
+        "script": "tests/qemu/qemu_unlink_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_invocation_preflight_test",
+        "kind": "qemu",
+        "group": "baseline",
+        "script": "tests/qemu/qemu_invocation_preflight_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_native_supervision_test",
+        "kind": "qemu",
+        "group": "baseline",
+        "script": "tests/qemu/qemu_native_supervision_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_echo_health_test",
+        "kind": "qemu",
+        "group": "baseline",
+        "script": "tests/qemu/qemu_echo_health_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_supervision_test",
+        "kind": "qemu",
+        "group": "baseline",
+        "script": "tests/qemu/qemu_supervision_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_launch_kind_test",
+        "kind": "qemu",
+        "group": "baseline",
+        "script": "tests/qemu/qemu_launch_kind_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_echo_channel_test",
+        "kind": "qemu",
+        "group": "baseline",
+        "script": "tests/qemu/qemu_echo_channel_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_block_channel_test",
+        "kind": "qemu",
+        "group": "baseline",
+        "script": "tests/qemu/qemu_block_channel_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_file_rpc_test",
+        "kind": "qemu",
+        "group": "baseline",
+        "script": "tests/qemu/qemu_file_rpc_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_sfrwfs_test",
+        "kind": "qemu",
+        "group": "baseline",
+        "script": "tests/qemu/qemu_sfrwfs_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_file_peer_test",
+        "kind": "qemu",
+        "group": "baseline",
+        "script": "tests/qemu/qemu_file_peer_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_native_test",
+        "kind": "qemu",
+        "group": "baseline",
+        "script": "tests/qemu/qemu_native_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_posix_test",
+        "kind": "qemu",
+        "group": "baseline",
+        "script": "tests/qemu/qemu_posix_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_environment_test",
+        "kind": "qemu",
+        "group": "baseline",
+        "script": "tests/qemu/qemu_environment_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_arguments_test",
+        "kind": "qemu",
+        "group": "baseline",
+        "script": "tests/qemu/qemu_arguments_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_trust_policy_test",
+        "kind": "qemu",
+        "group": "baseline",
+        "script": "tests/qemu/qemu_trust_policy_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_test.memory_128",
+        "kind": "qemu",
+        "group": "baseline",
+        "script": "tests/qemu/qemu_test.py",
+        "args": [
+          "--memory",
+          "128"
+        ]
+      },
+      {
+        "name": "qemu_test.memory_256",
+        "kind": "qemu",
+        "group": "baseline",
+        "script": "tests/qemu/qemu_test.py",
+        "args": [
+          "--memory",
+          "256"
+        ]
+      },
+      {
+        "name": "qemu_test.memory_512",
+        "kind": "qemu",
+        "group": "baseline",
+        "script": "tests/qemu/qemu_test.py",
+        "args": [
+          "--memory",
+          "512"
+        ]
+      },
+      {
+        "name": "qemu_test.storage_missing",
+        "kind": "qemu",
+        "group": "baseline",
+        "script": "tests/qemu/qemu_test.py",
+        "args": [
+          "--storage",
+          "missing"
+        ]
+      },
+      {
+        "name": "qemu_test.storage_badheader",
+        "kind": "qemu",
+        "group": "baseline",
+        "script": "tests/qemu/qemu_test.py",
+        "args": [
+          "--storage",
+          "badheader"
+        ]
+      },
+      {
+        "name": "qemu_test.storage_badhash",
+        "kind": "qemu",
+        "group": "baseline",
+        "script": "tests/qemu/qemu_test.py",
+        "args": [
+          "--storage",
+          "badhash"
+        ]
+      },
+      {
+        "name": "qemu_test.storage_badsignature",
+        "kind": "qemu",
+        "group": "baseline",
+        "script": "tests/qemu/qemu_test.py",
+        "args": [
+          "--storage",
+          "badsignature"
+        ]
+      },
+      {
+        "name": "qemu_test.storage_writable",
+        "kind": "qemu",
+        "group": "baseline",
+        "script": "tests/qemu/qemu_test.py",
+        "args": [
+          "--storage",
+          "writable"
+        ]
+      },
+      {
+        "name": "qemu_test.storage_ioerror",
+        "kind": "qemu",
+        "group": "baseline",
+        "script": "tests/qemu/qemu_test.py",
+        "args": [
+          "--storage",
+          "ioerror"
+        ]
+      },
+      {
+        "name": "qemu_persist_test",
+        "kind": "qemu",
+        "group": "persistence",
+        "script": "tests/qemu/qemu_persist_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_persist_metadata_test",
+        "kind": "qemu",
+        "group": "persistence",
+        "script": "tests/qemu/qemu_persist_metadata_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_persist_quiescence_test",
+        "kind": "qemu",
+        "group": "persistence",
+        "script": "tests/qemu/qemu_persist_quiescence_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_persist_chunk_test",
+        "kind": "qemu",
+        "group": "persistence",
+        "script": "tests/qemu/qemu_persist_chunk_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_trust_sync_test",
+        "kind": "qemu",
+        "group": "persistence",
+        "script": "tests/qemu/qemu_trust_sync_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_block_reply_test",
+        "kind": "qemu",
+        "group": "persistence",
+        "script": "tests/qemu/qemu_block_reply_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_revoke_failure_test",
+        "kind": "qemu",
+        "group": "persistence",
+        "script": "tests/qemu/qemu_revoke_failure_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_persist_write_reply_test",
+        "kind": "qemu",
+        "group": "persistence",
+        "script": "tests/qemu/qemu_persist_write_reply_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_persist_fence_test",
+        "kind": "qemu",
+        "group": "persistence",
+        "script": "tests/qemu/qemu_persist_fence_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_persist_terminal_test",
+        "kind": "qemu",
+        "group": "persistence",
+        "script": "tests/qemu/qemu_persist_terminal_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_persist_idle_test",
+        "kind": "qemu",
+        "group": "persistence",
+        "script": "tests/qemu/qemu_persist_idle_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_persist_snapshot_test",
+        "kind": "qemu",
+        "group": "persistence",
+        "script": "tests/qemu/qemu_persist_snapshot_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_persist_verify_test",
+        "kind": "qemu",
+        "group": "persistence",
+        "script": "tests/qemu/qemu_persist_verify_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_persist_hold_test",
+        "kind": "qemu",
+        "group": "persistence",
+        "script": "tests/qemu/qemu_persist_hold_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_persist_stage_test",
+        "kind": "qemu",
+        "group": "persistence",
+        "script": "tests/qemu/qemu_persist_stage_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_storage_reply_owner_test",
+        "kind": "qemu",
+        "group": "persistence",
+        "script": "tests/qemu/qemu_storage_reply_owner_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_persist_driver_info_test",
+        "kind": "qemu",
+        "group": "persistence",
+        "script": "tests/qemu/qemu_persist_driver_info_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_namespace_recovery_test",
+        "kind": "qemu",
+        "group": "persistence",
+        "script": "tests/qemu/qemu_namespace_recovery_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_hardware_test",
+        "kind": "qemu",
+        "group": "devices",
+        "script": "tests/qemu/qemu_hardware_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_usb_test",
+        "kind": "qemu",
+        "group": "devices",
+        "script": "tests/qemu/qemu_usb_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_usb_test.iommu",
+        "kind": "qemu",
+        "group": "devices",
+        "script": "tests/qemu/qemu_usb_test.py",
+        "args": [
+          "--iommu"
+        ]
+      },
+      {
+        "name": "qemu_net_test",
+        "kind": "qemu",
+        "group": "devices",
+        "script": "tests/qemu/qemu_net_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_net_test.disk",
+        "kind": "qemu",
+        "group": "devices",
+        "script": "tests/qemu/qemu_net_test.py",
+        "args": [
+          "--disk"
+        ]
+      },
+      {
+        "name": "qemu_net_test.benchmark",
+        "kind": "qemu",
+        "group": "devices",
+        "script": "tests/qemu/qemu_net_test.py",
+        "args": [
+          "--benchmark"
+        ]
+      },
+      {
+        "name": "qemu_net_bench",
+        "kind": "qemu",
+        "group": "devices",
+        "script": "tests/qemu/qemu_net_bench.py",
+        "args": []
+      },
+      {
+        "name": "qemu_gui_test",
+        "kind": "qemu",
+        "group": "devices",
+        "script": "tests/qemu/qemu_gui_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_gui_test.benchmark",
+        "kind": "qemu",
+        "group": "devices",
+        "script": "tests/qemu/qemu_gui_test.py",
+        "args": [
+          "--benchmark"
+        ]
+      },
+      {
+        "name": "qemu_gui_screenshot_test",
+        "kind": "qemu",
+        "group": "devices",
+        "script": "tests/qemu/qemu_gui_screenshot_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_gfx_bench",
+        "kind": "qemu",
+        "group": "devices",
+        "script": "tests/qemu/qemu_gfx_bench.py",
+        "args": []
+      },
+      {
+        "name": "qemu_iommu_test",
+        "kind": "qemu",
+        "group": "devices",
+        "script": "tests/qemu/qemu_iommu_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_smp_test",
+        "kind": "qemu",
+        "group": "system",
+        "script": "tests/qemu/qemu_smp_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_security_test",
+        "kind": "qemu",
+        "group": "system",
+        "script": "tests/qemu/qemu_security_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_openat_test",
+        "kind": "qemu",
+        "group": "system",
+        "script": "tests/qemu/qemu_openat_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_user_test",
+        "kind": "qemu",
+        "group": "system",
+        "script": "tests/qemu/qemu_user_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_truncate_test",
+        "kind": "qemu",
+        "group": "system",
+        "script": "tests/qemu/qemu_truncate_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_trust_test",
+        "kind": "qemu",
+        "group": "system",
+        "script": "tests/qemu/qemu_trust_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_txn_compat_test",
+        "kind": "qemu",
+        "group": "system",
+        "script": "tests/qemu/qemu_txn_compat_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_linux_compat_test",
+        "kind": "qemu",
+        "group": "system",
+        "script": "tests/qemu/qemu_linux_compat_test.py",
+        "args": []
+      }
+    ]
+  }
+}

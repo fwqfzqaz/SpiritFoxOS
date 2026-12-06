@@ -1,0 +1,44 @@
+name: Limits nightly
+
+on:
+  schedule:
+    - cron: '0 18 * * *'
+  workflow_dispatch:
+
+jobs:
+  limits-full:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Cache workspace toolchain
+        uses: actions/cache@v4
+        with:
+          path: .tools
+          key: zig-0.13.0-${{ runner.os }}
+      - name: Install QEMU and OVMF
+        timeout-minutes: 5
+        run: |
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 --error-on=any update
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends qemu-system-x86 ovmf
+      - name: Bootstrap workspace toolchain
+        run: python3 tools/bootstrap.py
+      - name: Install Rust targets
+        run: rustup target add x86_64-unknown-none x86_64-unknown-linux-gnu x86_64-pc-windows-gnu
+      - name: Build kernel and images
+        run: python3 tools/build.py
+      - name: Full limits (host + QEMU)
+        run: python3 tools/limits.py --json build/limits-full.json
+      - name: Compare against committed baseline
+        run: python3 tools/limits_compare.py --current build/limits-full.json
+      - name: Upload limits evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: spiritfoxos-limits-nightly
+          path: |
+            build/limits-full.json
+            build/qemu-baseline.log

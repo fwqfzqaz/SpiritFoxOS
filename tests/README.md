@@ -1,22 +1,27 @@
 # 测试
 
-测试按运行方式分为三类，统一入口是 `python3 tools/test.py`。
+测试按运行方式分为三类，统一入口是 `python3 tools/test.py`。清单是数据：`tests/manifest.json`。
 
 | 目录 | 类型 | 说明 |
 | --- | --- | --- |
 | `host/` | C 宿主测试 | 直接编译并链接真实内核/服务实现，覆盖边界、损坏与故障注入。 |
 | `integration/` | Python 集成测试 | 包格式、CBOR、签名锚点、SFRFS1 磁盘格式与变异测试。 |
-| `qemu/` | QEMU 端到端测试 | 真实 UEFI/ring-3 启动，覆盖存储、持久化、IOMMU、目录能力、截断、更新、信任撤销与 legacy virtio-net 网络。 |
+| `qemu/` | QEMU 端到端测试 | 真实 UEFI/ring-3 启动，按 baseline/persistence/devices/system 分组。 |
 
 ## 运行
 
 ```bash
-python3 tools/test.py              # 构建 + 宿主 + 全部 QEMU
-python3 tools/test.py --host-only  # 仅构建与宿主测试
-python3 tools/test.py --skip-build # 复用已有构建镜像
+python3 tools/test.py                         # 构建 + 宿主 + 全部 QEMU
+python3 tools/test.py --host-only             # 仅构建与宿主/集成测试
+python3 tools/test.py --group baseline        # 一个 QEMU 分组（可并行 CI）
+python3 tools/test.py --only qemu_trust_test  # 单个用例，便于复现
+python3 tools/test.py --skip-build            # 复用已有构建镜像
+python3 tools/test.py --aggregate-only        # 只聚合已有 build/results/
 ```
 
-对应的 Make 目标为 `make test`、`make test-host`、`make test-reuse`。
+对应的 Make 目标为 `make test`、`make test-host`、`make test-group GROUP=...`、`make test-reuse`。
+
+每个用例写自己的 `build/results/<name>.json`（含退出码、耗时、命令、日志路径与证据文件摘要），编排器只负责聚合。新增用例改 `tests/manifest.json`，不需要修改 `tools/test.py`。
 
 `python3 tests/integration/test_linux_elf.py` 用项目固定 Zig 交叉生成真实 x86_64 static-PIE（含一条 `R_X86_64_RELATIVE`），验证 S1 装载核心的校验、段计划与检查工具；宿主侧正负例与固定种子变异在 `tests/host/test_linux_elf.c`。
 

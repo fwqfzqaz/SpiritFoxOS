@@ -60,19 +60,42 @@
 
 ## 5. 当前硬上限
 
+<!-- BEGIN GENERATED:limits -->
+<!-- 由 `python3 tools/docs_facts.py --write` 生成；来源：tests/host/limits_probe.c、tools/build.py、tools/package/sfpack.py、abi/x86_64-current.json。请勿手改。 -->
+| 事实 | 当前值 |
+| --- | --- |
+| 任务槽 `SF_MAX_TASKS` | 256 |
+| 线程槽 `SF_MAX_THREADS` | 1024 |
+| CPU 核上限 `SF_MAX_CPUS` | 8 |
+| 每任务能力句柄 `SF_CAP_LIMIT_MAX` | 32 |
+| 端点槽 `SF_ENDPOINT_SLOTS` | 64 |
+| IPC 消息上限 `SF_MSG_BYTES` | 4096 B |
+| 命名空间节点 `SF_NS_NODE_MAX` | 128 |
+| SFRWFS1 卷容量 `SF_RW_MAX_BLOCKS` | 256 MiB |
+| SFRWFS1 inode `SF_RW_MAX_INODES` | 1024 |
+| 网络连接 `SF_NET_CONN_MAX` | 8 |
+| 网络载荷 `SF_NET_CONN_PAYLOAD_MAX` | 240 B |
+| 应用镜像上限 `SF_IMAGE_MAX` | 8 MiB |
+| ABI 快照条目 | 740 |
+| POSIX 运行时导出 | 19 |
+| 包导入项上限 `native_imports` | 32 |
+| 包导出项上限 `native_exports` | 64 |
+<!-- END GENERATED:limits -->
+
+
 “提高系统上限”首先要把上限写清楚、测量出来，再逐项抬高。当前实现的主要上限如下（细节以代码与 [IMPLEMENTATION](IMPLEMENTATION.md) 为准）：
 
 | 维度 | 当前上限 | 所在层 | 提高方向 |
 | --- | --- | --- | --- |
 | CPU | 最多 8 核；BSP 计时 + LAPIC IPI | Core 0 | x2APIC、更多核心、中断亲和 |
-| 任务/线程 | 32 个任务槽、64 个线程 | Core 0 | 按内存预算动态配置，目标 ≥ 256 进程 / ≥ 1024 线程 |
+| 任务/线程 | 256 个任务槽、1024 个线程槽 | Core 0 | 按内存预算动态配置，目标 ≥ 256 进程 / ≥ 1024 线程 |
 | 物理内存 | 内核页池固定 4096 页（16 MiB）；已验证 128–512 MiB | Core 0 | 覆盖整机 RAM（≥ 4 GiB），按需分页与回收 |
 | 能力句柄 | 每任务 32 槽；端点上限 64 | Core 0 | 按任务预算配置，保持有界 |
 | IPC | 4168 字节消息（4096 正文字节） | Core 0 | 共享内存承载大消息，保持小消息低延迟 |
 | 存储 | 块协议固定 512 B；设备逻辑扇区 512–4096 B | 驱动 + `sf-fs` | 通用可写卷 ≥ 100 GiB、≥ 100k 文件 |
 | 只读镜像 | SFRFS2 ≤ 32 MiB、≤ 48 条目、单文件 ≤ 1 MiB | `sf-fs` | 大镜像与更多条目 |
 | 可写卷 | SFRWFS1 128–65536 块 × 4 KiB（最大 256 MiB） | `sf-fs` | 更大卷、快照、配额与恢复 |
-| 网络 | 8 个连接对象、248 B 载荷、legacy virtio-net | 网络模块 | ≥ 64 连接、IPv6/DNS、现代网卡与 MSI-X |
+| 网络 | 8 个连接对象、240 B 载荷、legacy virtio-net | 网络模块 | ≥ 64 连接、IPv6/DNS、现代网卡与 MSI-X |
 | 图形 | 单一 `sf-wm` 直写 framebuffer，≤ 64 MiB | `sf-wm` | 客户端 surface 协议、多窗口、文本输入 |
 | 应用 | 8 MiB 映像、8 段、32 导入 / 64 导出、单一运行时库 | 运行时 + Core 0 | ABI 1.0、更完整导出集、SDK 与包仓库 |
 

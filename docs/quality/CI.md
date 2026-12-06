@@ -13,7 +13,7 @@ Windows/POSIX/含空格路径交给真实汇编器，逐字节核对三个 blob�
 入口（含返回拒绝的输入注入），保留真实 Core 的 PID/调度/资源等检查；真实 USB
 控制器和输入仍由独立 USB QEMU 测试验证（`sf-usb` ring 3 模块），不把宿主桩称为驱动验证。
 
-仓库有两个工作流，配置文件必须位于 `.github/workflows/`，使用 UTF-8、空格缩进的 YAML。以下配置与本轮修复后的文件一致；修改工作流时同步更新本页。它们是 GitHub Actions，不是本地 Codex 的额度监测任务。
+仓库有三个工作流，配置文件必须位于 `.github/workflows/`，使用 UTF-8、空格缩进的 YAML。以下配置与本轮修复后的文件一致；修改工作流时同步更新本页。它们是 GitHub Actions，不是本地 Codex 的额度监测任务。
 
 2026-11-11：通用串口 VM 等待使用 `tests/qemu/poll_deadline.py` 的轮询预算。正常每 0.1 秒轮询时，原 45/60 秒预算保持；单次宿主未获调度超过 2 秒时只扣 2 秒，避免电脑暂停后尚未消费已排队输出就直接超时。这只识别调度间隔，不据此断言系统发生了休眠，也不是性能测量。持续无应答仍会耗尽有效轮询预算，客户机故障/退出/响应内容检查保留；Windows CI 原90分钟绝对作业时限现调整为下述120分钟（单次VM等待预算不变）。8 组确定性宿主测试覆盖正常预算、长间隔、重复间隔仍超时、坏时钟，以及真实 VM 等待方法的排队响应和静默客户机拒绝路径；并入宿主套件和发布门。
 
@@ -84,50 +84,53 @@ jobs:
             build/SpiritFoxOS-M6-Updates.zip
 ```
 
-## Linux host tests
+## Linux 测试证据流水线
 
-源文件：[linux.yml](../../.github/workflows/linux.yml)。固定 `ubuntu-24.04`，同样在 push/PR 触发，作业上限仍为 30 分钟。安装 QEMU/OVMF 单独限时 5 分钟；APT 每个传输请求设 20 秒连接/数据等待与两次重试，`--error-on=any` 让索引更新的临时错误也失败。依赖成功后执行含初始构建的宿主/集成测试，**不执行 QEMU，也不生成发布 ZIP**。
+源文件：[linux.yml](../../.github/workflows/linux.yml)。固定 `ubuntu-24.04`，push/PR 触发。安装 QEMU/OVMF 后并行运行宿主与四个 QEMU 分组，最后聚合发布证据；Linux 不再只跑宿主。
+
+| job | 内容 |
+| --- | --- |
+| `host` | 构建 + 宿主/集成测试 + `limits.py --host-only` 与入库基线比对 + `doc_lint.py`。 |
+| `qemu` | matrix：`baseline` / `persistence` / `devices` / `system` 四组并行，各自构建并运行 `tools/test.py --group <组>`。 |
+| `evidence` | 下载全部 `build/results/*.json`，`tools/test.py --aggregate-only` 生成 `build/release-evidence.json` 与汇总。 |
+
+每个用例只写自己的 `build/results/<name>.json`；新增用例改 `tests/manifest.json` 即可，不需要改编排器。工作流要点：
 
 ```yaml
-name: Linux host tests
-
 on: [push, pull_request]
-
 jobs:
   host:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
-        with:
-          python-version: '3.13'
-      - name: Cache workspace toolchain
-        uses: actions/cache@v4
-        with:
-          path: .tools
-          key: zig-0.13.0-${{ runner.os }}
-      - name: Install QEMU and OVMF
-        timeout-minutes: 5
-        run: |
-          sudo env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 --error-on=any update
-          sudo env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends qemu-system-x86 ovmf
-      - name: Bootstrap workspace toolchain
-        run: python3 tools/bootstrap.py
-      - name: Install Rust targets
-        # host-only still builds BOOTX64.EFI, so it also needs the COFF target.
-        run: rustup target add x86_64-unknown-none x86_64-unknown-linux-gnu x86_64-pc-windows-gnu
-      - name: Build and run host tests
-        run: python3 tools/test.py --host-only
-      - name: Upload host test results
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: spiritfoxos-linux-host-results
-          path: |
-            build/test-results.json
-            build/esp/EFI/BOOT/BOOTX64.EFI
+        with: {python-version: '3.13'}
+      - run: python3 tools/bootstrap.py
+      - run: rustup target add x86_64-unknown-none x86_64-unknown-linux-gnu x86_64-pc-windows-gnu
+      - run: python3 tools/test.py --host-only
+      - run: python3 tools/limits.py --host-only --json build/limits-pr.json
+      - run: python3 tools/limits_compare.py --current build/limits-pr.json
+      - run: python3 tools/doc_lint.py --check-generated
+  qemu:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix: {group: [baseline, persistence, devices, system]}
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tools/bootstrap.py
+      - run: python3 tools/test.py --group ${{ matrix.group }}
+  evidence:
+    needs: [host, qemu]
+    steps:
+      - uses: actions/download-artifact@v4
+        with: {pattern: 'qemu-*', path: build/results, merge-multiple: true}
+      - run: python3 tools/test.py --aggregate-only
 ```
+
+## Limits nightly
+
+源文件：[limits-nightly.yml](../../.github/workflows/limits-nightly.yml)。每天定时或手动触发，构建内核与镜像后跑全量 `tools/limits.py`（宿主 + QEMU 启动/存储/GUI/网络），再与 `tests/limits-baseline.json` 比较并上传证据。PR 只跑 `--host-only` 与阈值比对；声明上限（`sf_*`）要求精确相等，性能指标默认容忍共享 runner 抖动。
 
 ## 本地等价命令
 
@@ -150,9 +153,13 @@ sudo apt-get install -y qemu-system-x86 ovmf
 python3 tools/bootstrap.py
 rustup target add x86_64-unknown-none x86_64-unknown-linux-gnu x86_64-pc-windows-gnu
 python3 tools/test.py --host-only
+python3 tools/test.py --group baseline       # 单组 QEMU，可换 persistence/devices/system
+python3 tools/limits.py --host-only --json build/limits-pr.json
+python3 tools/limits_compare.py --current build/limits-pr.json
+python3 tools/doc_lint.py --check-generated
 ```
 
-Linux 如需完整 VM 验证，改用 `python3 tools/test.py`；只有完整测试通过才运行 `python3 tools/package_release.py`。`--skip-build` 仅适合已用完全相同源码/策略构建的本地复测，不能用来绕过 CI 的初始构建。两个工作流均没有 `workflow_dispatch`：通过 push/PR 自动触发，或对相同旧提交使用 Actions 的 Re-run；旧失败提交的重跑不会包含新修复。
+Linux 如需完整 VM 验证，改用 `python3 tools/test.py`；只有完整测试通过才运行 `python3 tools/package_release.py`。`--skip-build` 仅适合已用完全相同源码/策略构建的本地复测，不能用来绕过 CI 的初始构建。Linux/Windows 工作流均没有 `workflow_dispatch`：通过 push/PR 自动触发，或对相同旧提交使用 Actions 的 Re-run；limits nightly 支持定时与手动触发。
 
 `tools/test.py` 在整个测试进程树中启用 `SPIRITFOX_BOOT_SELFTEST=1`。信任策略用例的临时构建和恢复构建继承同一设置；直接运行 `tools/build.py` 仍默认生成关闭启动自检的产品镜像。用 `--skip-build` 跑 QEMU 前，应先准备相同源码和信任策略的测试镜像。
 
@@ -162,7 +169,7 @@ Linux 如需完整 VM 验证，改用 `python3 tools/test.py`；只有完整测�
 2. `error[E0463]: can't find crate for core`：核对报错中的目标及 `rustup target list --installed`。Linux UEFI 缺 `x86_64-pc-windows-gnu` 时补上该目标，不要改成 Linux ELF 目标。
 3. `duplicate symbol: ___chkstk_ms`：确认使用修复后的 `tools/build.py` 与 `tools/rust_archive.py`，并通过构建入口链接 `libsfcore-zig.a`；不要删掉栈探测调用，也不要添加全局允许重复符号的链接选项。
 4. 工具链构建成功后的断言失败、ABI 漂移、VM 超时要按各自日志排查，不能通过安装目标或跳过测试宣称解决。宿主绿色不代表 QEMU 或 Windows 绿色。
-5. Windows 产物 `spiritfoxos-test-results` 包含已有 `build/*.log`、测试 JSON、EFI、测试盘与发布 ZIP；Linux `spiritfoxos-linux-host-results` 只包含宿主结果与 EFI。构建早期失败时这些文件可能尚不存在，需看 Actions 步骤日志。发布门会拒绝 host-only 结果和与结果摘要不符的产物。
+5. Windows 产物 `spiritfoxos-test-results` 包含已有 `build/*.log`、测试 JSON、EFI、测试盘与发布 ZIP；Linux 按 job 上传 `qemu-host` / `qemu-baseline` / `qemu-persistence` / `qemu-devices` / `qemu-system` 证据目录，`evidence` job 聚合为 `spiritfoxos-release-evidence`。构建早期失败时这些文件可能尚不存在，需看 Actions 步骤日志。发布门会拒绝 host-only 结果和与结果摘要不符的产物。
 
 截图中的 Windows #90 / Linux #73 对应 `49434cf`：前者在宿主 DLL 链接时遇到 Rust/Zig 栈探测重复，后者在 UEFI 构建时缺少 Windows GNU Rust 目标。它们不是 YAML 解析失败；修复是否通过以新提交的真实检查为准，不沿用旧绿色记录。更早的 #89 / #72 是不同提交的历史失败，本次没有把它们重写为成功。
 

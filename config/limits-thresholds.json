@@ -1,0 +1,33 @@
+{
+  "_comment": "limits 门禁阈值。声明上限（sf_*）精确相等；性能指标按方向比较。default 用于 PR（容忍共享 runner 抖动），strict 使用文档声明的 10% 门。",
+  "exact_prefixes": ["sf_"],
+  "ignore": ["qemu_memory_mib"],
+  "require_all": true,
+  "default": {
+    "higher_is_better": 0.5,
+    "lower_is_better": 2.0
+  },
+  "strict": {
+    "higher_is_better": 0.9,
+    "lower_is_better": 1.1
+  },
+  "direction": {
+    "lower_is_better": [
+      "ipc_roundtrip_ns",
+      "qemu_ipc_roundtrip_ns",
+      "qemu_udp_echo_mean_us",
+      "qemu_wm_click_to_redraw_p50_ms",
+      "qemu_wm_click_to_redraw_p95_ms",
+      "sfrw_write_us_per_block",
+      "sfrw_write_fsync_ms",
+      "sfrw_fsck_ms",
+      "qemu_boot_ms_boot_tests",
+      "qemu_boot_ms_dependency_tests",
+      "qemu_boot_ms_selftest",
+      "qemu_boot_ms_shell_prompt",
+      "qemu_net_udp_loss",
+      "qemu_net_rx_loss",
+      "qemu_net_bench_loss"
+    ]
+  }
+}

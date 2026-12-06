@@ -1,11 +1,55 @@
-name: Linux host tests
+name: Linux test evidence
 
 on: [push, pull_request]
 
 jobs:
   host:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Cache workspace toolchain
+        uses: actions/cache@v4
+        with:
+          path: .tools
+          key: zig-0.13.0-${{ runner.os }}
+      - name: Bootstrap workspace toolchain
+        run: python3 tools/bootstrap.py
+      - name: Install Rust targets
+        # host-only still builds BOOTX64.EFI, so it also needs the COFF target.
+        run: rustup target add x86_64-unknown-none x86_64-unknown-linux-gnu x86_64-pc-windows-gnu
+      - name: Build and run host tests
+        run: python3 tools/test.py --host-only
+      - name: Limits gate (host-only)
+        run: |
+          python3 tools/limits.py --host-only --json build/limits-pr.json
+          python3 tools/limits_compare.py --current build/limits-pr.json
+      - name: Documentation drift gate
+        run: python3 tools/doc_lint.py --check-generated
+      - name: Drop per-job summary before upload
+        if: always()
+        run: rm -f build/results/summary.json
+      - name: Upload host evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-host
+          path: |
+            build/results/
+            build/test-results.partial.json
+            build/limits-pr.json
+            build/esp/EFI/BOOT/BOOTX64.EFI
+
+  qemu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [baseline, persistence, devices, system]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -24,15 +68,41 @@ jobs:
       - name: Bootstrap workspace toolchain
         run: python3 tools/bootstrap.py
       - name: Install Rust targets
-        # host-only still builds BOOTX64.EFI, so it also needs the COFF target.
         run: rustup target add x86_64-unknown-none x86_64-unknown-linux-gnu x86_64-pc-windows-gnu
-      - name: Build and run host tests
-        run: python3 tools/test.py --host-only
-      - name: Upload host test results
+      - name: Run QEMU group ${{ matrix.group }}
+        run: python3 tools/test.py --group ${{ matrix.group }}
+      - name: Drop per-job summary before upload
+        if: always()
+        run: rm -f build/results/summary.json
+      - name: Upload ${{ matrix.group }} evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: spiritfoxos-linux-host-results
+          name: qemu-${{ matrix.group }}
+          path: build/results/
+
+  evidence:
+    needs: [host, qemu]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Download all case evidence
+        uses: actions/download-artifact@v4
+        with:
+          pattern: qemu-*
+          path: build/results
+          merge-multiple: true
+      - name: Aggregate release evidence
+        run: python3 tools/test.py --aggregate-only
+      - name: Upload aggregated evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: spiritfoxos-release-evidence
           path: |
-            build/test-results.json
-            build/esp/EFI/BOOT/BOOTX64.EFI
+            build/release-evidence.json
+            build/results/summary.json

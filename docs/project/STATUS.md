@@ -24,6 +24,29 @@ SpiritFoxOS 已是可启动、可运行模块与签名应用的 x86_64 UEFI 微�
 
 ## 2. 当前上限与下一档目标
 
+<!-- BEGIN GENERATED:limits -->
+<!-- 由 `python3 tools/docs_facts.py --write` 生成；来源：tests/host/limits_probe.c、tools/build.py、tools/package/sfpack.py、abi/x86_64-current.json。请勿手改。 -->
+| 事实 | 当前值 |
+| --- | --- |
+| 任务槽 `SF_MAX_TASKS` | 256 |
+| 线程槽 `SF_MAX_THREADS` | 1024 |
+| CPU 核上限 `SF_MAX_CPUS` | 8 |
+| 每任务能力句柄 `SF_CAP_LIMIT_MAX` | 32 |
+| 端点槽 `SF_ENDPOINT_SLOTS` | 64 |
+| IPC 消息上限 `SF_MSG_BYTES` | 4096 B |
+| 命名空间节点 `SF_NS_NODE_MAX` | 128 |
+| SFRWFS1 卷容量 `SF_RW_MAX_BLOCKS` | 256 MiB |
+| SFRWFS1 inode `SF_RW_MAX_INODES` | 1024 |
+| 网络连接 `SF_NET_CONN_MAX` | 8 |
+| 网络载荷 `SF_NET_CONN_PAYLOAD_MAX` | 240 B |
+| 应用镜像上限 `SF_IMAGE_MAX` | 8 MiB |
+| ABI 快照条目 | 740 |
+| POSIX 运行时导出 | 19 |
+| 包导入项上限 `native_imports` | 32 |
+| 包导出项上限 `native_exports` | 64 |
+<!-- END GENERATED:limits -->
+
+
 | 上限 | 当前 | 下一档目标 |
 | --- | --- | --- |
 | CPU | 最多 8 核，QEMU 2 核 | ≥ 4 核真机稳定，x2APIC 与中断亲和 |
@@ -32,7 +55,7 @@ SpiritFoxOS 已是可启动、可运行模块与签名应用的 x86_64 UEFI 微�
 | 能力/IPC | 32 句柄/任务、64 端点、4096 B 正文 | 按任务预算配置；大消息走共享内存 |
 | 存储容量 | SFRWFS1 最大 256 MiB | ≥ 100 GiB 卷、≥ 100k 文件 |
 | 存储可靠性 | 随机掉电采样、fsck、只读降级 | 1000 次掉电注入、E4 证据 |
-| 网络 | 8 连接、248 B 载荷、legacy virtio-net | ≥ 64 连接、IPv6/DNS、≥ 500 Mbps、现代网卡 |
+| 网络 | 8 连接、240 B 载荷、legacy virtio-net | ≥ 64 连接、IPv6/DNS、≥ 500 Mbps、现代网卡 |
 | 图形 | 单一合成器直写 framebuffer | 客户端 surface 协议、多窗口、文本输入 |
 | 应用生态 | 8 MiB 映像、单一运行时库 | ABI 1.0、SDK、包仓库、第三方分发 |
 | 性能 | `tools/limits.py` 可重复基线（宿主 IPC/存储 + QEMU 启动） | 启动 ≤ 10 s / 图形 ≤ 20 s；回退 > 10% 阻断 |

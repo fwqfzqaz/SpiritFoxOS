@@ -20,8 +20,9 @@ DEVICE ?=
 
 BUILD_ARGS := $(if $(strip $(TRUST_POLICY)),--trust-policy "$(TRUST_POLICY)")
 
-.PHONY: help all bootstrap setup build image test test-host test-reuse \
-        run run-persist run-iommu qemu-test qemu-list limits \
+.PHONY: help all bootstrap setup build image test test-host test-reuse test-group \
+        run run-persist run-iommu qemu-test qemu-list limits limits-pr \
+        docs-facts doc-lint \
         usb-status usb-deploy usb-collect \
         release dist inspect show-trust \
         check-build check-toolchain clean distclean clean-tools
@@ -57,8 +58,22 @@ test-host: check-toolchain ## 构建并只运行宿主与集成测试（不含 Q
 test-reuse: check-toolchain ## 复用已有镜像重跑宿主、集成与 QEMU 测试（--skip-build）
 	$(PYTHON) tools/test.py --skip-build $(TEST_ARGS)
 
+test-group: check-toolchain ## 只跑一个分组：make test-group GROUP=baseline|persistence|devices|system
+	@test -n "$(GROUP)" || { echo "用法: make test-group GROUP=baseline|persistence|devices|system"; exit 2; }
+	$(PYTHON) tools/test.py --group "$(GROUP)" $(TEST_ARGS)
+
 limits: check-build ## 测量系统上限基线（宿主基准 + QEMU 启动耗时）
 	$(PYTHON) tools/limits.py $(LIMITS_ARGS)
+
+limits-pr: check-toolchain ## PR 门：宿主 limits + 与入库基线比较
+	$(PYTHON) tools/limits.py --host-only --json $(BUILD_DIR)/limits-pr.json
+	$(PYTHON) tools/limits_compare.py --current $(BUILD_DIR)/limits-pr.json
+
+docs-facts: ## 从源码/ABI 刷新文档事实块
+	$(PYTHON) tools/docs_facts.py --write
+
+doc-lint: ## 检查生成事实块与陈旧数字声明
+	$(PYTHON) tools/doc_lint.py --check-generated
 
 usb-status: ## 列出可部署的 U 盘 FAT32 启动分区
 	$(PYTHON) tools/dev/usb_boot.py status

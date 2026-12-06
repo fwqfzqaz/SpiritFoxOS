@@ -32,6 +32,29 @@
 
 ## 架构
 
+<!-- BEGIN GENERATED:limits -->
+<!-- 由 `python3 tools/docs_facts.py --write` 生成；来源：tests/host/limits_probe.c、tools/build.py、tools/package/sfpack.py、abi/x86_64-current.json。请勿手改。 -->
+| 事实 | 当前值 |
+| --- | --- |
+| 任务槽 `SF_MAX_TASKS` | 256 |
+| 线程槽 `SF_MAX_THREADS` | 1024 |
+| CPU 核上限 `SF_MAX_CPUS` | 8 |
+| 每任务能力句柄 `SF_CAP_LIMIT_MAX` | 32 |
+| 端点槽 `SF_ENDPOINT_SLOTS` | 64 |
+| IPC 消息上限 `SF_MSG_BYTES` | 4096 B |
+| 命名空间节点 `SF_NS_NODE_MAX` | 128 |
+| SFRWFS1 卷容量 `SF_RW_MAX_BLOCKS` | 256 MiB |
+| SFRWFS1 inode `SF_RW_MAX_INODES` | 1024 |
+| 网络连接 `SF_NET_CONN_MAX` | 8 |
+| 网络载荷 `SF_NET_CONN_PAYLOAD_MAX` | 240 B |
+| 应用镜像上限 `SF_IMAGE_MAX` | 8 MiB |
+| ABI 快照条目 | 740 |
+| POSIX 运行时导出 | 19 |
+| 包导入项上限 `native_imports` | 32 |
+| 包导出项上限 `native_exports` | 64 |
+<!-- END GENERATED:limits -->
+
+
 ```mermaid
 flowchart LR
     FW[UEFI 固件] --> EFI[BOOTX64.EFI<br/>验证启动包]
@@ -158,7 +181,7 @@ python3 tools/package/sfpack.py inspect build/hello.sfk --trust-policy build/tru
 python3 tools/package/sfpack.py trust --policy build/trust-policy.json
 ```
 
-当前支持固定地址 native、`relative-v1` 应用，以及经 `native_imports` 绑定 `sf-libsf.sfmod` 的 15 项 POSIX 子集；不支持资源包、多库依赖、通用动态链接、TLS 或压缩。只有应用清单显式声明 `namespace.read` 且通过 `runat`/`runenvat` 指定目录时，才会获得只读目录能力。
+当前支持固定地址 native、`relative-v1` 应用，以及经 `native_imports` 绑定 `sf-libsf.sfmod` 的 19 项 POSIX 子集；不支持资源包、多库依赖、通用动态链接、TLS 或压缩。只有应用清单显式声明 `namespace.read` 且通过 `runat`/`runenvat` 指定目录时，才会获得只读目录能力。
 
 ## 仓库结构
 

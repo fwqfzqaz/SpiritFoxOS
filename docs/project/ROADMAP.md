@@ -29,15 +29,38 @@
 
 ## 2. 当前上限基线
 
+<!-- BEGIN GENERATED:limits -->
+<!-- 由 `python3 tools/docs_facts.py --write` 生成；来源：tests/host/limits_probe.c、tools/build.py、tools/package/sfpack.py、abi/x86_64-current.json。请勿手改。 -->
+| 事实 | 当前值 |
+| --- | --- |
+| 任务槽 `SF_MAX_TASKS` | 256 |
+| 线程槽 `SF_MAX_THREADS` | 1024 |
+| CPU 核上限 `SF_MAX_CPUS` | 8 |
+| 每任务能力句柄 `SF_CAP_LIMIT_MAX` | 32 |
+| 端点槽 `SF_ENDPOINT_SLOTS` | 64 |
+| IPC 消息上限 `SF_MSG_BYTES` | 4096 B |
+| 命名空间节点 `SF_NS_NODE_MAX` | 128 |
+| SFRWFS1 卷容量 `SF_RW_MAX_BLOCKS` | 256 MiB |
+| SFRWFS1 inode `SF_RW_MAX_INODES` | 1024 |
+| 网络连接 `SF_NET_CONN_MAX` | 8 |
+| 网络载荷 `SF_NET_CONN_PAYLOAD_MAX` | 240 B |
+| 应用镜像上限 `SF_IMAGE_MAX` | 8 MiB |
+| ABI 快照条目 | 740 |
+| POSIX 运行时导出 | 19 |
+| 包导入项上限 `native_imports` | 32 |
+| 包导出项上限 `native_exports` | 64 |
+<!-- END GENERATED:limits -->
+
+
 | 维度 | 当前 | 下一档目标 | 证据等级 |
 | --- | --- | --- | --- |
 | CPU | 最多 8 核；QEMU 2 核验证 | ≥ 4 核真机稳定，x2APIC 与中断亲和 | E2 → E3 |
-| 任务/线程 | 32 任务槽 / 64 线程 | 按预算配置，≥ 256 进程 / ≥ 1024 线程 | E1/E2 |
+| 任务/线程 | 256 任务槽 / 1024 线程槽 | 按预算配置，≥ 256 进程 / ≥ 1024 线程 | E1/E2 |
 | 物理内存 | 4 GiB QEMU 来宾管理 4022 MiB；内核页表用到 4 GiB 边界处的物理页 | 覆盖整机 RAM ≥ 4 GiB，按需分配与回收 | E2 → E3 |
 | 能力/IPC | 每任务 32 句柄、64 端点、4096 B 正文 | 按任务预算配置；大消息走共享内存 | E1/E2 |
 | 存储 | 块协议 512 B；设备扇区 512–4096 B | 通用可写卷 ≥ 100 GiB、≥ 100k 文件 | E2 → E3/E4 |
 | 可写卷 | SFRWFS1 最大 256 MiB | 更大卷、配额、快照与恢复 | E1/E2 |
-| 网络 | 8 连接、248 B 载荷、legacy virtio-net | ≥ 64 连接、IPv6/DNS、≥ 500 Mbps、现代网卡 | E2 → E3 |
+| 网络 | 8 连接、240 B 载荷、legacy virtio-net | ≥ 64 连接、IPv6/DNS、≥ 500 Mbps、现代网卡 | E2 → E3 |
 | 图形 | 单一 `sf-wm` 直写 framebuffer | 客户端 surface 协议、多窗口与文本输入 | E2 → E3 |
 | 应用 | 8 MiB 映像、单一运行时库、19 项 POSIX 子集 | ABI 1.0、SDK、第三方打包与分发 | E1/E2 → E3 |
 | 可靠性 | QEMU 故障注入；SFRWFS 掉电采样 | 1000 次掉电、72h soak、真机升级回滚 | E2 → E4 |

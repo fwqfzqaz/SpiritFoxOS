@@ -46,11 +46,11 @@ SpiritFoxOS 只有一个核心：**极简的 Core 0 内核**。文件系统、�
 | 上限 | 目标 | 当前基线 |
 | --- | --- | --- |
 | CPU | ≥ 4 核真机稳定，x2APIC 与中断亲和 | 最多 8 核；QEMU 2 核验证 |
-| 任务/线程 | ≥ 256 进程、≥ 1024 线程，按预算配置 | 32 任务 / 64 线程固定槽 |
-| 物理内存 | 覆盖整机 ≥ 4 GiB，按需分配与回收 | 内核页池 16 MiB；已验证 512 MiB |
+| 任务/线程 | ≥ 256 进程、≥ 1024 线程，按预算配置 | 256 任务槽 / 1024 线程槽，按启动页框预算伸缩 |
+| 物理内存 | 覆盖整机 ≥ 4 GiB，按需分配与回收 | 已验证 4 GiB QEMU 来宾；内核页池按任务预算 |
 | 存储 | ≥ 100 GiB 卷、≥ 100k 文件、原子重命名与 fsync | SFRWFS1 最大 256 MiB |
 | 网络 | ≥ 64 并发连接、IPv6/DNS、≥ 500 Mbps | 8 连接、legacy virtio-net |
-| 性能 | 启动到 shell ≤ 10 s、到图形 ≤ 20 s；回退 > 10% 阻断合入 | 尚无公开基线与性能门 |
+| 性能 | 启动到 shell ≤ 10 s、到图形 ≤ 20 s；回退 > 10% 阻断合入 | `tools/limits.py` 入库基线与 PR 阈值门；nightly 全量 |
 | 可靠性 | 1000 次掉电、72h soak、升级回滚无变砖 | QEMU 故障注入与掉电采样 |
 
 上限目标的执行拆解与优先级见 [ROADMAP](ROADMAP.md)；当前实测值与差距见 [STATUS](STATUS.md)。
@@ -218,14 +218,37 @@ G5 不改变 G0–G4 的退出条件与 v1.0 验收矩阵；启用或取消该�
 
 ## 6. 当前能力与目标差距
 
-| 能力 | 当前（2026-11-12） | v1.0 目标 |
+<!-- BEGIN GENERATED:limits -->
+<!-- 由 `python3 tools/docs_facts.py --write` 生成；来源：tests/host/limits_probe.c、tools/build.py、tools/package/sfpack.py、abi/x86_64-current.json。请勿手改。 -->
+| 事实 | 当前值 |
+| --- | --- |
+| 任务槽 `SF_MAX_TASKS` | 256 |
+| 线程槽 `SF_MAX_THREADS` | 1024 |
+| CPU 核上限 `SF_MAX_CPUS` | 8 |
+| 每任务能力句柄 `SF_CAP_LIMIT_MAX` | 32 |
+| 端点槽 `SF_ENDPOINT_SLOTS` | 64 |
+| IPC 消息上限 `SF_MSG_BYTES` | 4096 B |
+| 命名空间节点 `SF_NS_NODE_MAX` | 128 |
+| SFRWFS1 卷容量 `SF_RW_MAX_BLOCKS` | 256 MiB |
+| SFRWFS1 inode `SF_RW_MAX_INODES` | 1024 |
+| 网络连接 `SF_NET_CONN_MAX` | 8 |
+| 网络载荷 `SF_NET_CONN_PAYLOAD_MAX` | 240 B |
+| 应用镜像上限 `SF_IMAGE_MAX` | 8 MiB |
+| ABI 快照条目 | 740 |
+| POSIX 运行时导出 | 19 |
+| 包导入项上限 `native_imports` | 32 |
+| 包导出项上限 `native_exports` | 64 |
+<!-- END GENERATED:limits -->
+
+
+| 能力 | 当前（2026-12-06） | v1.0 目标 |
 | --- | --- | --- |
 | 启动 | QEMU + OVMF 为主；已有可启动镜像；真机启动矩阵尚未建立 | 真机安装、Secure Boot、升级/回滚/救援 |
-| CPU/内存 | 最多 8 核；32 任务 / 64 线程固定槽；固定内核页池 | 按预算配置容量；整机 RAM；SMP 扩展与亲和 |
+| CPU/内存 | 最多 8 核；256 任务槽 / 1024 线程槽；内核页池按启动预算 | 按预算配置容量；整机 RAM；SMP 扩展与亲和 |
 | 存储 | virtio-blk/AHCI/NVMe；SFRFS1/SFRFS2 只读；5 × 16 KiB 事务卷 | 通用可写文件系统、fsck、配额、快照/回滚 |
 | 应用 | 单一认证运行时库；19 项 POSIX 子集；8 MiB 映像；应用内 mmap 堆 | ABI 1.0；覆盖目标工作负载的导出集；完整 SDK 与分发 |
 | 图形 | 单一 `sf-wm` 合成器直写 framebuffer；PS/2 + xHCI USB HID + 串口输入 | 客户端 surface 协议、终端与编辑器、HID 布局/滚轮 |
-| 网络 | legacy virtio-net；IPv4/ICMP/UDP/TCP；8 连接；248 B 载荷 | IPv6/DNS/socket API；≥ 64 连接；现代网卡与 MSI-X |
+| 网络 | legacy virtio-net；IPv4/ICMP/UDP/TCP；8 连接；240 B 载荷 | IPv6/DNS/socket API；≥ 64 连接；现代网卡与 MSI-X |
 | 安全 | 签名包、W^X、VT-d、能力模型；无 Secure Boot/TPM/ASLR | 完整启动信任链、ASLR、IOMMU 默认开启、审计流程 |
 | 可靠性 | QEMU 故障注入与单点服务恢复 | 真机故障注入、72 小时 soak、转储与看门狗 |
 | 生态 | 交叉编译、`sfpack`、示例应用 | 包仓库、第三方 SDK、可复现发布与支持矩阵 |

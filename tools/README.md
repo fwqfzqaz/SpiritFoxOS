@@ -8,7 +8,13 @@
 | --- | --- |
 | `bootstrap.py` | 下载并校验固定版本 Zig、检查系统 QEMU/OVMF，准备 Monocypher。 |
 | `build.py` | 构建内核、UEFI 镜像、sfmod、应用与测试盘。 |
-| `test.py` | 构建并运行宿主与 QEMU 测试，写出 `build/test-results.json`。 |
+| `test.py` | 按 `tests/manifest.json` 运行宿主/集成/QEMU 用例；每个用例写 `build/results/<name>.json`，完整套件再聚合 `build/test-results.json`。 |
+| `evidence.py` | 用例证据的唯一写入/读取/汇总实现，供 `test.py` 与发布工具复用。 |
+| `release_report.py` | 完整套件通过后读取产物与用例证据，生成发布门 `build/test-results.json`。 |
+| `limits.py` | 测量声明上限与宿主/QEMU 性能；`--host-only` 用于 PR，全量用于 nightly。 |
+| `limits_compare.py` | 将当前 limits 结果与 `tests/limits-baseline.json` 比对，执行 PR 阈值门。 |
+| `docs_facts.py` | 从源码常量、ABI 快照与包格式生成文档事实块（`--write`）。 |
+| `doc_lint.py` | 校验事实块与文档数字声明，检出“32 任务”“15 项 POSIX”一类漂移。 |
 | `package_release.py` | 校验测试结果与镜像摘要后生成发布包。 |
 | `abi.py` | 实际编译共享头文件目录，采集固定宽度 ABI 数值，并离线检查或比较报告。 |
 | `dev/usb_boot.py` | 真机 U 盘部署与信息回收：`deploy` 写入 `\EFI\BOOT`，`collect` 归档 `BUILDINFO.TXT`（对应 `make usb-deploy` / `make usb-collect`）。 |
