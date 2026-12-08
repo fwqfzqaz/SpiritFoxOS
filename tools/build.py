@@ -418,7 +418,7 @@ def main(policy_path=None):
     shared = objects('user-common', ['services/start.S', 'services/memory.c', 'services/libsf.c', 'services/arguments.c'], extra=USER_SECTIONS)
     # sf-init：argparse.c/net_proto.c/sha256.c 已迁入 rust/sfcore，由 link_elf 追加链接。
     boot_selftest = '-DSF_BOOT_SELFTEST=' + ('1' if os.environ.get('SPIRITFOX_BOOT_SELFTEST') == '1' else '0')
-    init = shared + objects('init', ['services/init.c', 'services/console_policy.c', 'services/launch_policy.c', 'services/file_rpc.c', 'services/emergency_console.c', 'services/native_image.c', 'services/persist_candidate.c', 'services/storage.c', 'services/storage_reply_owner.c', 'services/persist_client.c', 'services/manager.c', 'services/lifecycle_rpc.c', 'services/supervisor.c', 'services/namespace_frontend.c', 'services/namespace_client.c', 'services/namespace_handles.c', 'services/namespace_transport.c', 'services/accounts.c', 'services/session.c', 'services/linux_image.c', 'build/linux_blobs.S', *CRYPTO], extra=USER_SECTIONS, defines=[boot_selftest])
+    init = shared + objects('init', ['services/init.c', 'services/pointer_input.c', 'services/usb_input.c', 'services/console_policy.c', 'services/launch_policy.c', 'services/file_rpc.c', 'services/emergency_console.c', 'services/native_image.c', 'services/persist_candidate.c', 'services/storage.c', 'services/storage_reply_owner.c', 'services/persist_client.c', 'services/manager.c', 'services/lifecycle_rpc.c', 'services/supervisor.c', 'services/namespace_frontend.c', 'services/namespace_client.c', 'services/namespace_handles.c', 'services/namespace_transport.c', 'services/accounts.c', 'services/session.c', 'services/linux_image.c', 'build/linux_blobs.S', *CRYPTO], extra=USER_SECTIONS, defines=[boot_selftest])
     packages = []
     image = link_elf('sf-init', init, 'services/user.ld')
     manifest = {'module_id': 'org.spiritfox.init', 'version': '0.1.0', 'category': 'bootstrap', 'requested_caps': ['bootstrap'], 'resource_limits': {'memory': 2097152}}
@@ -545,7 +545,7 @@ def main(policy_path=None):
     Path('build/interrupts.S').write_text('\n'.join(asm)+'\n')
     print('Building Core 0', flush=True)
     # 内核：sched_policy.c 策略函数已迁入 rust/sfcore（sf_sched_pick）。
-    kernel = objects('kernel', ['kernel/entry.S', 'kernel/arch.c', 'kernel/smp.c', 'kernel/core.c', 'kernel/pid.c', 'kernel/memory.c', 'kernel/compat.c', 'kernel/shm.c', 'kernel/ipc.c', 'kernel/device.c', 'kernel/ps2.c', 'kernel/acpi.c', 'kernel/vtd_tables.c', 'kernel/iommu.c', 'services/memory.c', 'services/arguments.c', 'build/interrupts.S'])
+    kernel = objects('kernel', ['kernel/entry.S', 'kernel/arch.c', 'kernel/smp.c', 'kernel/core.c', 'kernel/pid.c', 'kernel/memory.c', 'kernel/compat.c', 'kernel/shm.c', 'kernel/ipc.c', 'kernel/device.c', 'kernel/pointer_input.c', 'kernel/acpi.c', 'kernel/vtd_tables.c', 'kernel/iommu.c', 'services/memory.c', 'services/arguments.c', 'build/interrupts.S'])
     link_elf('kernel', kernel, 'kernel/linker.ld')
     build_efi()
 

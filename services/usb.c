@@ -1,9 +1,7 @@
-/* xHCI 主机控制器与 USB HID 输入（ring 3 驱动模块）。
- * 控制器 BAR 与 64 KiB DMA 区由内核按设备授权映射；本模块只做寄存器/DMA
- * 操作。键盘字符与指针位移经 SYS_INPUT_INJECT 写回内核输入缓冲：字符进入
- * 控制台队列，指针复用 PS/2 的加速与快照环，因此 PID 1 与 sf-wm 不需要
- * 新的 IPC 协议。事件与端口状态在本模块的轮询循环里处理。 */
+/* Ring-3 xHCI controller and HID driver. Reports travel over capability IPC. */
 #include "libsf.h"
+#include "usb_input.h"
+#include "pointer_event.h"
 
 #define USB_MAX_PORTS 32
 #define USB_MAX_DEVS 2
@@ -88,10 +86,29 @@ static inline void rt_write64(uint32_t off,uint64_t v){*(volatile uint64_t*)(usb
 static inline volatile uint32_t *port_reg(unsigned port){return(volatile uint32_t*)(usb_op+0x400u+(port-1u)*0x10u);}
 static inline uint64_t dma_bus(uint32_t off){return usb_dma_bus+off;}
 static inline void cpu_relax(void){__asm__ volatile("pause");}
-static void inject_key(uint8_t c){sf_sys(SYS_INPUT_INJECT,SF_INPUT_KEYBOARD,c,0);}
-static void inject_pointer(int32_t dx,int32_t dy,uint8_t buttons){
- sf_sys(SYS_INPUT_INJECT,SF_INPUT_POINTER,((uint64_t)(uint32_t)dy<<32)|(uint32_t)dx,buttons);
+static uint32_t input_events[SF_USB_INPUT_BATCH];
+static unsigned input_count, input_overflow;
+
+static void input_push(uint32_t event){
+ if(input_count==SF_USB_INPUT_BATCH){input_overflow=1;return;}
+ input_events[input_count++]=event;
 }
+
+static int input_flush(uint32_t endpoint){
+ if(!input_count&&!input_overflow)return 0;
+ SfMessage message;
+ sf_message(&message,SF_USB_INPUT_REPORTS,0);
+ message.mode=input_overflow;
+ message.length=input_count*sizeof(input_events[0]);
+ memcpy(message.data,input_events,message.length);
+ long result=sf_send(endpoint,&message);
+ if(result==SF_WOULD_BLOCK)return 0;
+ if(result)return (int)result;
+ input_count=input_overflow=0;
+ return 0;
+}
+
+
 
 static void ring_link(uint32_t off,unsigned count,unsigned cycle){
  Trb*t=(Trb*)(usb_dma+off)+count-1u;
@@ -174,7 +191,7 @@ static void xhci_event_loop(void){
    }
   }else if(type==TRB_PORT_STATUS){
    uint32_t port=(ev->d0>>24)&0xffu;
-   if(port&&port<=USB_MAX_PORTS)port_change|=1u<<port;
+   if(port&&port<=USB_MAX_PORTS)port_change|=1u<<(port-1u);
   }
   evt_idx++;if(evt_idx>=USB_RING_ENTRIES){evt_idx=0;evt_cycle^=1u;}
   any=1;
@@ -236,7 +253,7 @@ static void usb_keyboard_report(UsbDev*d,const uint8_t*report,uint32_t len){
   for(unsigned j=0;j<6u;j++)if(d->prev_keys[j]==key)seen=1;
   if(!seen){
    char c=usb_key_ascii(key,shift);
-   if(c)inject_key((uint8_t)c);
+   if(c)input_push((uint8_t)c);
   }
  }
  memcpy(d->prev_keys,report+2,6);
@@ -251,7 +268,9 @@ static void usb_arm_interrupt(UsbDev*d){
 static void usb_hid_report(UsbDev*d,uint32_t len){
  uint8_t*report=usb_dma+d->report_off;
  if(d->kind==1u)usb_keyboard_report(d,report,len);
- else if(d->kind==2u&&len>=3u)inject_pointer((int8_t)report[1],-(int8_t)report[2],report[0]&7u);
+ else if(d->kind==2u&&len>=3u){
+  input_push(SF_POINTER_USB_EVENT|report[0]|((uint32_t)report[1]<<8)|((uint32_t)report[2]<<16));
+ }
  usb_arm_interrupt(d);
 }
 
@@ -503,7 +522,13 @@ static int start(void){
  uint32_t caplen=usb_mmio[0];
  uint32_t dboff=*(volatile uint32_t*)(usb_mmio+0x14u);
  uint32_t rtsoff=*(volatile uint32_t*)(usb_mmio+0x18u);
- if(!caplen||!dboff||!rtsoff){sf_log("[USB] invalid capability registers\n");return SF_BAD_FORMAT;}
+ uint32_t mmio_bytes=(boot->device_rights>>SF_DEVICE_BAR_PAGES_SHIFT)*SF_FRAME_BYTES;
+ if(mmio_bytes<SF_FRAME_BYTES||mmio_bytes>65536u||
+    caplen<0x20u||(caplen&3u)||!dboff||(dboff&3u)||!rtsoff||(rtsoff&31u)||
+    caplen+0x400u+USB_MAX_PORTS*0x10u>mmio_bytes||
+    dboff>mmio_bytes-64u*sizeof(uint32_t)||rtsoff>mmio_bytes-0x40u){
+  sf_log("[USB] invalid capability registers\n");return SF_BAD_FORMAT;
+ }
  usb_op=(volatile uint8_t*)((uintptr_t)usb_mmio+caplen);
  usb_db=(volatile uint32_t*)((uintptr_t)usb_mmio+dboff);
  usb_rt=(volatile uint8_t*)((uintptr_t)usb_mmio+rtsoff);
@@ -539,9 +564,9 @@ static void usb_poll(void){
  xhci_event_loop();
  for(unsigned n=0;n<USB_MAX_PORTS&&port_change;n++){
   unsigned port=0;
-  for(unsigned i=1;i<=USB_MAX_PORTS;i++)if(port_change&(1u<<i)){port=i;break;}
+  for(unsigned i=1;i<=USB_MAX_PORTS;i++)if(port_change&(1u<<(i-1u))){port=i;break;}
   if(!port)break;
-  port_change&=~(1u<<port);
+  port_change&=~(1u<<(port-1u));
   if(port>usb_max_ports)continue;
   volatile uint32_t*p=port_reg(port);
   uint32_t v=*p;
@@ -558,8 +583,19 @@ static void usb_poll(void){
 }
 long sf_main(const SfBootArgs*a,size_t size){
  if(size!=sizeof(*a)||a->abi_major!=1)return SF_ABI_MISMATCH;
+ if(!a->service||!(a->device_rights&SF_DEVICE_MEMORY_BAR0))return SF_DENIED;
+ long timer=sf_sys(SYS_EP_CREATE,0,0,0);
+ if(timer<0)return timer;
  boot=a;
- int r=start();
- if(r)return r;
- for(;;){usb_poll();sf_yield();}
+ int result=start();
+ if(result)return result;
+ sf_log("[USB] sf-usb.sfmod in ring 3\n");
+ SfMessage unused;
+ for(;;){
+  usb_poll();
+  result=input_flush(a->service);
+  if(result)return result;
+  long wait=sf_recv((uint32_t)timer,&unused,sf_deadline(10));
+  if(wait<0&&wait!=SF_TIMEOUT)return wait;
+ }
 }
