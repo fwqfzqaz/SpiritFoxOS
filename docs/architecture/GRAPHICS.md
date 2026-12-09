@@ -58,9 +58,10 @@ WM: fb=<宽>x<高> bpp=<bpp> ws=<1..4> col=<列数> win=<窗口数> scroll=<像�
 
 图形化不再接受任何布局快捷键；桌面操作全部由指针命中完成。
 
-- 内核 `kernel/ps2.c` 以 IRQ12 中断驱动 PS/2 指针（i8042 端口 `0x60/0x64`）：`0xA8` 启用 AUX，`0xD4`+`0xF4` 启用数据上报，最后打开 i8042 的 AUX 中断并解除 8259 的级联 IRQ2/IRQ12 屏蔽；中断里排空 i8042、解析 3 字节包，把绝对坐标快照压进 16 项内核环形缓冲。PID1 经 `SYS_POINTER_READ` 只弹快照，突发移动不会因 i8042 队列（约 5 包）满而丢位移；中断未接通时同一读取路径仍以轮询兜底。
+- `sf-init` 配置 i8042 并解析 PS/2 三字节报文。Core 0 向 PID 1 提供受限端口访问、IRQ12 和原始 AUX 字节队列，读取时可轮询作为回退。
+- `sf-usb.sfmod` 负责 xHCI、HID 枚举、键位映射和热插拔。`sf-init` 选择 PCI 控制器并请求通用 BAR0 和 DMA 授权，再通过私有能力端点接收输入。接收端按内核报告的发送 PID 验证来源。
 - 指针加速对齐 niri 的默认输入行为（niri 把 `accel-profile=adaptive` 交给 libinput）：以包内最大轴位移近似速度，≤3px 保持 1:1 精细瞄准，随速度线性放大至 1.75 倍；增益按 1/16 像素累加，小位移不丢精度，闭环瞄准仍可收敛。
-- `sf-init` 在 `gui` 循环中调用 `SYS_POINTER_READ(34)`：`a=1` 复位到屏幕中心并清空积压，`a=0` 取事件。返回值打包为 `bit31 事件标记 | buttons[26..28] | y[13..25] | x[0..12]`，无事件返回 `SF_WOULD_BLOCK`。仅 PID 1 可调用。
+- `sf-init` 在 `gui` 开始时清空积压并把指针移到屏幕中心。它将 PS/2 和 USB 位移送入同一套加速与边界夹紧逻辑。`OP_WM_POINTER` 快照格式为 `bit31 事件标记 | buttons[26..28] | y[13..25] | x[0..12]`。
 - 同一轮询周期内环形缓冲中的多个快照合并为最新位置，再以 `OP_WM_POINTER=114` 发给合成器，避免逐包全屏重绘；`OP_WM_POINTER` 与 `OP_WM_INPUT` 一样只接受 PID 1。
 - 上栏高 32px：左侧 4 个工作区 pill（点击 `tile_focus_workspace`），中间 `WS/COL/WIN` 状态，右侧 `SHELL` 与 `SEARCH` 按钮；悬停用选中色、打开态保持激活色。
 - 光标为 12×12 箭头位图（四向黑色描边 + 白色填充），使用 14×14 静态备份区做增量重画：指针移动只恢复旧区域并绘制新箭头，不整屏重绘、不重算校验和；只有按下或悬停目标变化时才重绘场景，因此快速滑动不会闪烁。
@@ -127,7 +128,7 @@ SFK 打开时的文本输入（不是图形化快捷键）：
 1. 通过模块管理器登记并启动 `org.spiritfox.wm`。
 2. 创建服务端点、启动 `sf-wm.sfmod`、调用 `SYS_FB_GRANT` 授权该进程。
 3. 启动 `sf-gui-probe.sfmod`（授予服务端点发送权）演示应用注册；失败则回收并报 `gui: unavailable code=`。
-4. 打印 `GUI: started pid=<pid>`，把指针复位到屏幕中心；随后循环拉取 `SYS_POINTER_READ` 并以 `OP_WM_POINTER` 转发（合并同周期移动），同时读取 `SYS_CONSOLE_READ` 作为 SFK 文本输入转发。
+4. 把指针复位到屏幕中心，然后打印 `GUI: started pid=<pid>`。主循环处理指针事件并以 `OP_WM_POINTER` 转发，同时把串口或 USB 键盘字符转发为 SFK 文本输入。
 5. `Ctrl-]` 发送 `OP_WM_STOP`，先回收 probe、再有界等待模块结束，回收端点与模块状态，打印 `GUI: stopped`。
 6. 指针或按键转发失败时打印 `GUI: wm exited` 并返回 shell。
 
@@ -174,7 +175,7 @@ python3 tests/qemu/qemu_gui_screenshot_test.py
 
 ## 后续演进
 
-1. 真实输入：PS/2 指针已由 IRQ12 中断驱动；ring 3 驱动模块 `sf-usb` 通过 xHCI 支持 USB HID 键盘/鼠标与运行期热插拔，事件经 `SYS_INPUT_INJECT` 回注内核输入缓冲。后续补齐键盘布局映射、滚轮与输入事件转发。
+1. 真实输入：PS/2 和 USB HID 键鼠支持 QEMU 回归，USB 支持运行期热插拔。滚轮、通用输入事件转发和 USB 真机验证待补齐。
 2. 客户端协议：最小窗口 surface 提交/缓冲交换与结束同步，仍保持有界对象。
 3. 多显示器/热插拔：按输出枚举 framebuffer，布局核心增加输出维度。
 4. 合成加速：仅在有真实 GPU 驱动与内存隔离后再考虑。

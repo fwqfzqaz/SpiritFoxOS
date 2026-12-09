@@ -236,6 +236,7 @@ QEMU_PERSISTENCE = [
 QEMU_DEVICES = [
     ('qemu_hardware_test.py',),
     ('qemu_usb_test.py',),
+    ('qemu_usb_test.py', '--iommu'),
     ('qemu_net_test.py',),
     ('qemu_net_test.py', '--disk'),
     ('qemu_net_test.py', '--benchmark'),

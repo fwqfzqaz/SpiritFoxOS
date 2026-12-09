@@ -44,7 +44,7 @@ static int boot_memory(SfBootInfo*b,uint64_t start,uint64_t bytes){
  * 有父任务时源数据必须位于父任务用户区间；无父任务（bootstrap）时源数据必须
  * 位于 1 GiB 以下的内核保留区。任何越界或重叠都拒绝——这是进程装载的唯一入口。 */
 static int valid_plan(const SfLoadPlan*p,Task*parent){
- if(p->size!=sizeof(*p)||!p->count||p->count>16||!sf_image_base_valid(p->image_base)||sf_arguments_validate(&p->arguments)||p->grant_device>65536||(p->device_rights&~SF_DEVICE_WRITE)||(!p->grant_device&&p->device_rights))return 0;int entry=0;
+ if(p->size!=sizeof(*p)||!p->count||p->count>16||!sf_image_base_valid(p->image_base)||sf_arguments_validate(&p->arguments)||p->grant_device>65536||(p->device_rights&~(SF_DEVICE_WRITE|SF_DEVICE_MEMORY_BAR0))||(!p->grant_device&&p->device_rights))return 0;int entry=0;
  for(unsigned i=0;i<p->count;i++){const SfLoadSegment*s=&p->segments[i];
   if((s->rva&4095)||s->data>UINT64_MAX-s->bytes||!s->bytes||s->bytes>SF_IMAGE_MAX||s->reserved)return 0;
   /* bytes is the complete zero-extended segment, supplied by the loader. */
@@ -374,8 +374,13 @@ static long syscall(Frame*f){Task*t=&tasks[current];uint64_t a=f->rdi,b=f->rsi,c
   if(x->state!=T_DEAD)return SF_TASK_RUNNING;return (long)x->exit_status;
  }
  case SYS_CONSOLE_READ:if(t->pid!=1)return SF_DENIED;return console_read();
- case SYS_POINTER_READ:if(t->pid!=1)return SF_DENIED;return ps2_mouse_read((int)a);
- case SYS_INPUT_INJECT:return device_input_inject(t,a,b,c);
+ case SYS_POINTER_READ:if(t->pid!=1)return SF_DENIED;return SF_WOULD_BLOCK;
+ case SYS_POINTER_EVENT:
+  if(t->pid!=1)return SF_DENIED;
+  if(a>1||b||c)return SF_INVALID;
+  if(!a)return pointer_event_read(0);
+  pointer_event_read(1);return (long)((fb_height<<32)|fb_width);
+ case SYS_AUX_IO:if(t->pid!=1)return SF_DENIED;if(c)return SF_INVALID;return pointer_aux_io(a,b);
  case SYS_SHUTDOWN:if(t->pid!=1)return SF_DENIED;__asm__ volatile("outl %0,%1"::"a"((uint32_t)a),"Nd"((uint16_t)0xf4));outb(0x604,0);return 0;
  case SYS_MAP_TEST:return SF_DENIED;
  case SYS_PCI_READ:if(t->pid!=1)return SF_DENIED;return pci_read(a,b);
@@ -464,10 +469,10 @@ Frame *interrupt_dispatch(Frame*f){
  /* 设备 INTx：IOAPIC 固定投递到 0x50；固件只接 8259 时走 0x20+line，
   * 从片中断还需先经主片级联 0x22 并分别 EOI。PS/2 鼠标的 IRQ12 在两种
   * 拓扑下都可能落在 0x2c / 0x22 / 0x50，统一先排空 i8042 再按路径 EOI。 */
- if(f->vector==VEC_DEVICE_IRQ){ps2_irq();device_irq_vector();apic_eoi();}
- else if(f->vector==0x2c){ps2_irq();outb(0xa0,0x20);outb(0x20,0x20);}
+ if(f->vector==VEC_DEVICE_IRQ){pointer_aux_irq();device_irq_vector();apic_eoi();}
+ else if(f->vector==0x2c){pointer_aux_irq();outb(0xa0,0x20);outb(0x20,0x20);}
  else if(f->vector>=0x28&&f->vector<=0x2f){device_irq_vector();outb(0xa0,0x20);outb(0x20,0x20);}
- else if(f->vector==0x22){ps2_irq();outb(0xa0,0x20);outb(0x20,0x20);}
+ else if(f->vector==0x22){pointer_aux_irq();outb(0xa0,0x20);outb(0x20,0x20);}
  /* 其余 8259 投递的 IRQ（IRQ0/4 已分别由 PIT 与串口分支处理）只需应答，
   * 避免未处理向量让 8259 的 ISR 位滞留、后续中断被永久阻塞。 */
  else if(f->vector>=0x20&&f->vector<0x30&&f->vector!=VEC_PIT_TIMER&&f->vector!=VEC_SERIAL){outb(0xa0,0x20);outb(0x20,0x20);}
@@ -551,7 +556,7 @@ void kernel_main(SfBootInfo*b){
  serial(" endpoints=");hex(SF_ENDPOINT_SLOTS);serial("\n");
  save_framebuffer(b);
  bundle_phys=b->bundle;bundle_bytes=b->bundle_bytes;
- arch_init();ps2_mouse_init((uint32_t)fb_width,(uint32_t)fb_height);
+ arch_init();
  device_init(b);smp_init(b);device_irq_init();
  SfLoadPlan p={0};
  build_init_plan(b,&p);

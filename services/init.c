@@ -20,6 +20,8 @@
 #include "accounts.h"
 #include "session.h"
 #include "console_policy.h"
+#include "pointer_input.h"
+#include "usb_input.h"
 #include "launch_policy.h"
 #include "linux_image.h"
 #include "linux_blobs.h"
@@ -181,8 +183,7 @@ fail:
  if(net_reply)sf_sys(SYS_CAP_REVOKE,net_reply,0,0);net_reply=0;
  sfmod_prepare(&manager,net_slot);sfmod_stop(&manager,net_slot);net_ready=0;return r;
 }
-/* ring 3 USB HID：按 0C/03/30 找到 xHCI 控制器后授权给 sf-usb，模块轮询
- * 端口状态并经 SYS_INPUT_INJECT 把键盘/指针事件写回内核输入缓冲。 */
+/* The bootstrap passes the verified module a private send capability. */
 static int usb_start(void){
  if(usb_pid)return SF_BUSY;
  uint32_t device=0;
@@ -193,9 +194,21 @@ static int usb_start(void){
  if(!device)return SF_NOT_FOUND;
  if(usb_slot<0){usb_slot=sfmod_add(&manager,"org.spiritfox.usb",0,0);if(usb_slot<0)return usb_slot;}
  int r=sfmod_start(&manager,usb_slot);if(r)return r;
- int pid=spawn_package_device("sf-usb.sfmod",0,0,device,0);
- if(pid<0){sfmod_prepare(&manager,usb_slot);sfmod_stop(&manager,usb_slot);return pid;}
- usb_pid=(uint32_t)pid;sfmod_acquire(&manager,usb_slot,RES_DMA);return 0;
+ long input=sf_sys(SYS_EP_CREATE,0,0,0);
+ if(input<0){r=(int)input;goto fail;}
+ int pid=spawn_package_device("sf-usb.sfmod",(uint32_t)input,RIGHT_SEND,device,SF_DEVICE_MEMORY_BAR0);
+ if(pid<0){sf_sys(SYS_CAP_REVOKE,(uint32_t)input,0,0);r=pid;goto fail;}
+ usb_pid=(uint32_t)pid;
+ sf_usb_input_bind((uint32_t)input,usb_pid);
+ sfmod_acquire(&manager,usb_slot,RES_DMA);
+ return 0;
+fail:
+ sfmod_prepare(&manager,usb_slot);sfmod_stop(&manager,usb_slot);
+ return r;
+}
+static long console_read_input(void){
+ long event=sf_sys(SYS_CONSOLE_READ,0,0,0);
+ return event==SF_WOULD_BLOCK?sf_usb_keyboard_next():event;
 }
 static void net_status(void){
  if(!net_ready){sf_log("net: DOWN\n");return;}
@@ -1956,24 +1969,24 @@ static void gui_line(void){
  int r=gui_start();
  if(r){sf_log("gui: unavailable code=");sf_number(r<0?-(int64_t)r:r);sf_log("\n");return;}
  /* 指针从屏幕中心开始，同时清掉进入图形前的积压移动。 */
- sf_sys(SYS_POINTER_READ,1,0,0);
+ sf_pointer_reset();
  /* 已就绪日志必须在清队列之后，避免测试/输入方的首个移动被启动清理丢掉。 */
  gui_ready_log();
  for(;;){
   echo_supervise();native_supervise();manager_serve();
-  long pointer=sf_sys(SYS_POINTER_READ,0,0,0);
+  long pointer=sf_pointer_read();
   if(pointer>0){
    /* 合并同一轮询周期内的多个移动包，只转发最新位置，避免逐包全屏重绘。 */
    long latest=pointer;
    for(unsigned i=0;i<64;i++){
-    long next=sf_sys(SYS_POINTER_READ,0,0,0);
+    long next=sf_pointer_read();
     if(next<=0)break;
     latest=next;
    }
    SfMessage p;sf_message(&p,OP_WM_POINTER,0);p.handle=(uint64_t)latest;
    if(sf_send(wm_ep,&p)){sf_log("GUI: wm exited\n");break;}
   }
-  long key=sf_sys(SYS_CONSOLE_READ,0,0,0);
+  long key=console_read_input();
   if(key<0){
    if(key==SF_EVENT_OVERFLOW)continue;
    /* 图形模式用很短的等待，保证 PS/2 移动包在 i8042 队列溢出前被取走。 */
@@ -2383,7 +2396,7 @@ long sf_main(const SfBootArgs*a,size_t size){
  if(SF_BOOT_SELFTEST)linux_compat_tests(storage==0&&!sf_storage_sfrw());
  boot_splash();
  sf_log("BOOT TESTS PASSED\nSpiritFoxOS ready. Type help.\n");prompt();char line[192]={0};unsigned used=0;
- for(;;){echo_supervise();native_supervise();manager_serve();long c=sf_sys(SYS_CONSOLE_READ,0,0,0);
+ for(;;){echo_supervise();native_supervise();manager_serve();long c=console_read_input();
   if(c>=0){
    if(password_pending){
     if(c=='\r'||c=='\n'){char secret[SF_ACCOUNT_PASSWORD_MAX+1];memcpy(secret,password_buffer,password_used);secret[password_used]=0;password_pending=0;memset(password_buffer,0,sizeof(password_buffer));sf_log("\n");login_attempt(password_user,secret);memset(secret,0,sizeof(secret));prompt();}

@@ -17,8 +17,8 @@ sys.path.insert(0, str(ROOT / 'tools/package'))
 import qemu_test
 
 
-def command(qmp_endpoint):
-    return qemu_test.command(vga='std', qmp=qmp_endpoint.argument(), devices=[
+def command(qmp_endpoint, iommu):
+    return qemu_test.command(vga='std', qmp=qmp_endpoint.argument(), iommu=iommu, devices=[
         '-device', 'qemu-xhci,id=xhci',
         '-device', 'usb-kbd,id=ukbd,bus=xhci.0',
         '-device', 'usb-mouse,id=umouse,bus=xhci.0',
@@ -40,14 +40,14 @@ def select_usb_mouse(qmp):
     print('USB QMP mouse selected: index=%d' % index, flush=True)
 
 
-def main():
+def main(iommu=False):
     if not qemu_test.QEMU or not qemu_test.FIRMWARE:
         raise RuntimeError('Linux needs qemu-system-x86_64 and OVMF (ovmf package) installed')
     os.chdir(ROOT)
     shutil.copyfile(qemu_test.VARS_SRC, ROOT / 'build/OVMF_VARS.fd')
     qmp_endpoint = QmpListener()
     try:
-        process = subprocess.Popen(command(qmp_endpoint), stdin=subprocess.PIPE,
+        process = subprocess.Popen(command(qmp_endpoint, iommu), stdin=subprocess.PIPE,
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                    bufsize=0)
     except BaseException:
@@ -64,7 +64,7 @@ def main():
 
     threading.Thread(target=read, daemon=True).start()
     output = bytearray()
-    log = ROOT / 'build/qemu-usb.log'
+    log = ROOT / ('build/qemu-usb-iommu.log' if iommu else 'build/qemu-usb.log')
 
     def expect(text, timeout=60):
         until = time.monotonic() + timeout
@@ -113,20 +113,23 @@ def main():
     try:
         expect('BOOT TESTS PASSED', 60)
         expect('Type help.', 30)
+        if iommu:
+            expect('[IOMMU] VT-d active', 10)
+        expect('[USB] sf-usb.sfmod in ring 3', 20)
         expect('[USB] ports=', 10)
         expect('[USB] HID keyboard', 20)
         expect('[USB] HID mouse', 20)
         qmp = qmp_endpoint.accept()
         select_usb_mouse(qmp)
 
-        # USB 键盘：按键经 xHCI 中断端点进入内核控制台输入缓冲。
+        # USB keyboard reports reach the shell through private capability IPC.
         output.clear()
         qmp.execute('human-monitor-command', {'command-line': 'sendkey h-e-l-p-ret'})
         expect('help | login', 20)
         if b'help' not in output:
             raise RuntimeError('USB keyboard keystrokes missing from shell echo')
 
-        # USB 鼠标：合成器从 SYS_POINTER_READ 拿到注入后的绝对坐标。
+        # The ring-3 input path converts USB mouse reports before forwarding them.
         output.clear()
         send(b'gui\n')
         expect('GUI: started pid=', 30)
@@ -169,4 +172,8 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    import argparse
+
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('--iommu', action='store_true')
+    main(iommu=parser.parse_args().iommu)

@@ -165,3 +165,5 @@ E1与实际ABI核对通过，后续E2/完整宿主/新head托管与原始产物�
 
 2026-12-03 委派创建进程：目录共 733 项，新增 `constant.SYS_SPAWN_GRANT=47`
 与 `constant.SYS_SPAWN_REDEEM=48`。[实现](IMPLEMENTATION.md)
+
+2026-12-08 输入路径追加 `SYS_POINTER_EVENT=50`、`SYS_AUX_IO=51`、`SF_DEVICE_MEMORY_BAR0=8` 和 `SF_DEVICE_BAR_PAGES_SHIFT=8`，目录共 740 项。旧 `SYS_INPUT_INJECT=49` 保留编号，调用返回 `SF_INVALID`。旧 `SYS_POINTER_READ=34` 保留编号，PID 1 调用返回 `SF_WOULD_BLOCK`。`OP_WM_POINTER` 继续使用原快照格式。通用 BAR0 授权用 BootArgs 设备权限字段的上 8 位报告映射页数。[图形与输入](GRAPHICS.md)

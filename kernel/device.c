@@ -12,14 +12,15 @@ static int ioapic_ready,ioapic_max_gsi;
 static int quarantined;
 static uint8_t guard[4096] __attribute__((aligned(4096)));
 static SfDmaStatus dma_status;
+static const SfBootInfo *firmware;
 static void outl(uint16_t port,uint32_t value){__asm__ volatile("outl %0,%1"::"a"(value),"Nd"(port));}
 static uint32_t inl(uint16_t port){uint32_t v;__asm__ volatile("inl %1,%0":"=a"(v):"Nd"(port));return v;}
 static uint32_t config_read(uint32_t bdf,uint32_t offset){outl(0xcf8,0x80000000u|(bdf<<8)|offset);return inl(0xcfc);}
 static void config_write32(uint32_t bdf,uint32_t offset,uint32_t value){outl(0xcf8,0x80000000u|(bdf<<8)|offset);outl(0xcfc,value);}
 static void config_write_command(uint32_t bdf,uint16_t command){outl(0xcf8,0x80000004u|(bdf<<8));__asm__ volatile("outw %0,%1"::"a"(command),"Nd"((uint16_t)0xcfc));}
 long pci_read(uint64_t bdf,uint64_t offset){if(bdf>65535||offset>252||(offset&3))return SF_INVALID;return config_read(bdf,offset);}
-/* 设备类别：virtio 之外，真实机器上的存储/输入控制器按 PCI class code 识别。 */
-enum {DK_NONE,DK_VIRTIO_LEGACY_BLK,DK_VIRTIO_LEGACY_NET,DK_VIRTIO_MODERN,DK_AHCI,DK_NVME,DK_XHCI};
+/* Legacy grants retain their existing device profiles. */
+enum {DK_NONE,DK_VIRTIO_LEGACY_BLK,DK_VIRTIO_LEGACY_NET,DK_VIRTIO_MODERN,DK_AHCI,DK_NVME};
 static int device_kind(uint32_t bdf){
  uint32_t identity=config_read(bdf,0);
  if(identity==0x10011af4u)return DK_VIRTIO_LEGACY_BLK;
@@ -28,7 +29,6 @@ static int device_kind(uint32_t bdf){
  uint32_t rev=config_read(bdf,8);uint8_t class=(uint8_t)(rev>>24),sub=(uint8_t)(rev>>16),prog=(uint8_t)(rev>>8);
  if(class==1&&sub==6&&prog==1)return DK_AHCI; /* 01/06/01: SATA AHCI */
  if(class==1&&sub==8&&prog==2)return DK_NVME; /* 01/08/02: NVM Express */
- if(class==0x0c&&sub==3&&prog==0x30)return DK_XHCI; /* 0C/03/30: USB xHCI */
  return DK_NONE;
 }
 /* 读取内存 BAR 的基址与容量：PCI BAR 只读时无法探测，按拒绝处理。
@@ -44,14 +44,31 @@ static int memory_bar(uint32_t bdf,uint32_t offset,uint64_t*base,uint64_t*bytes)
  uint64_t mask=((uint64_t)probe_high<<32)|(probe_low&~15u);
  /* 32 位 BAR 的可写位掩码只有低 32 位有效，容量必须按 32 位回绕计算。 */
  uint64_t size=type==2?(~mask)+1ull:(uint64_t)(0u-(probe_low&~15u));
- if(!mask||size<4096||size>0x10000000ull||!address||(address&(size-1))){
+ if(!mask||size<4096||size>0x10000000ull||(size&(size-1))||!address||(address&(size-1))){
   serial("[DEV] BAR rejected bdf=");hex(bdf);serial(" off=");hex(offset);serial(" low=");hex(low);serial(" mask=");hex(mask);serial(" size=");hex(size);serial(" addr=");hex(address);serial("\n");return SF_DENIED;
  }
  *base=address;*bytes=size;return 0;
 }
+/* The PCI BAR can sit in an unreported MMIO hole. Keep firmware-described
+ * non-MMIO pages, core interrupt registers, and the framebuffer out of grants. */
+static int device_mmio_aperture(uint64_t base,uint32_t bytes){
+ uint64_t end=base+bytes;
+ if(base<SF_KERNEL_WINDOW||end>0x1000000000000ull||
+    (base<0xff000000ull&&end>0xfec00000ull))return SF_DENIED;
+ uint64_t fb=firmware->framebuffer_base,fb_bytes=firmware->framebuffer_size;
+ if(fb_bytes&&fb<end&&(base<=fb||base-fb<fb_bytes))return SF_DENIED;
+ const BootMemory *map=(const void*)firmware->memory_map;
+ uint64_t first=base/SF_FRAME_BYTES,last=end/SF_FRAME_BYTES;
+ for(uint64_t i=0;i<firmware->memory_map_entry_count;i++){
+  uint64_t page=map[i].physical/SF_FRAME_BYTES;
+  if(map[i].type!=11u&&page<last&&first<page+map[i].pages)return SF_DENIED;
+ }
+ return 0;
+}
 /* 设备初始化：金丝雀页填充 0xa5（后续校验内核 DMA 区未被设备越界写穿），
  * 关闭固件遗留的总线主控 DMA，再初始化 IOMMU。 */
 void device_init(SfBootInfo*b){
+ firmware=b;
  memset(guard,0xa5,sizeof(guard));
  for(unsigned i=0;i<SF_DEVICE_SLOTS;i++){slot_bdf[i]=UINT32_MAX;slot_irq_enabled[i]=slot_irq_pending[i]=0;}
  /* Firmware no longer owns any bus-zero DMA engines after ExitBootServices. */
@@ -106,18 +123,22 @@ int device_grant(Task*t,uint32_t bdf_plus_one,uint32_t rights,SfBootArgs*args){
  if(!bdf_plus_one||bdf_plus_one>65536)return SF_INVALID;
  if(quarantined)return SF_BUSY;if(iommu_mode()==2)return SF_DEVICE_GONE;
  uint32_t bdf=bdf_plus_one-1;for(unsigned i=0;i<SF_DEVICE_SLOTS;i++)if(slot_bdf[i]==bdf)return SF_BUSY;
- int kind=device_kind(bdf);if(kind==DK_NONE)return SF_DENIED;
+ int kind=device_kind(bdf);
+ int generic=(rights&SF_DEVICE_MEMORY_BAR0)!=0;
+ if(generic){
+  if(kind!=DK_NONE||bdf>255u||config_read(bdf,0)==UINT32_MAX||
+     ((config_read(bdf,0x0c)>>16)&0x7fu))return SF_DENIED;
+ }else if(kind==DK_NONE)return SF_DENIED;
  int modern=kind==DK_VIRTIO_MODERN;
  if(iommu_mode()==1&&(kind==DK_VIRTIO_LEGACY_BLK||kind==DK_VIRTIO_LEGACY_NET))return SF_DENIED; /* Legacy virtio bypasses platform DMA. */
  serial("[DEV] bdf=");hex(bdf);serial(" kind=");hex((uint64_t)kind);serial(" line=");hex(config_read(bdf,0x3c)&0xffu);serial("\n");
  uint64_t physical=0;uint32_t map_bytes=0;uint32_t io_port=0;t->device_modern=0;
- if(kind==DK_AHCI||kind==DK_NVME||kind==DK_XHCI){
+ if(kind==DK_AHCI||kind==DK_NVME||generic){
   uint32_t bar_off=kind==DK_AHCI?0x24:0x10;uint64_t bar_bytes;int r=memory_bar(bdf,bar_off,&physical,&bar_bytes);if(r)return r;
-  /* 只映射实际 BAR 容量，避免越过控制器寄存器窗口进入未分配 MMIO。
-   * AHCI 可能只有 4 KiB（端口数较少），NVMe 通常 16 KiB；xHCI 的 BAR0
-   * 通常为 64 KiB，运行期用寄存器偏移访问操作/运行时/门铃区。 */
-  uint32_t cap=kind==DK_XHCI?65536u:16384u;
-  map_bytes=(uint32_t)(bar_bytes>cap?cap:bar_bytes);if(physical>=0x1000000000000ull-map_bytes)return SF_DENIED;
+  uint32_t cap=generic?65536u:16384u;
+  map_bytes=(uint32_t)(bar_bytes>cap?cap:bar_bytes);
+  if(physical>=0x1000000000000ull-map_bytes)return SF_DENIED;
+  if(generic&&device_mmio_aperture(physical,map_bytes))return SF_DENIED;
   t->device_io=SF_DEVICE_MMIO;t->device_kind=kind;
  }else if(modern){
   uint32_t bar=config_read(bdf,32);
@@ -139,13 +160,14 @@ int device_grant(Task*t,uint32_t bdf_plus_one,uint32_t rights,SfBootArgs*args){
  uint16_t command=config_read(bdf,4)&0xffff,enable=(kind!=DK_VIRTIO_LEGACY_BLK&&kind!=DK_VIRTIO_LEGACY_NET)?6:5;config_write_command(bdf,command|enable);
  if((config_read(bdf,4)&enable)!=enable){device_release(t);return SF_DEVICE_GONE;}
  args->dma_virtual=SF_DMA;args->dma_physical=bus_address;args->device_io=t->device_io;args->device_bdf=bdf;args->device_rights=rights|(iommu_mode()==1?SF_DEVICE_ISOLATED:0)|(modern?SF_DEVICE_MODERN:0);
+ if(generic)args->device_rights|=(map_bytes/SF_FRAME_BYTES)<<SF_DEVICE_BAR_PAGES_SHIFT;
  return 0;
 }
 /* 受限端口 IO：仅设备持有者、legacy 设备的 [io, io+64) 窗口、1/2/4 字节宽度。 */
 long device_io(Task*t,uint64_t port,uint64_t operation,uint64_t value){
  unsigned width=operation&255;int write=(operation&256)!=0;
  if(operation&~0x1ffull||(width!=1&&width!=2&&width!=4))return SF_INVALID;
- if(t->device_modern||!t->device_io||t->device_slot>=SF_DEVICE_SLOTS||slot_owner[t->device_slot]!=t->pid||port<t->device_io||port>t->device_io+64u-width)return SF_DENIED;
+ if(!t->device_io||t->device_io==SF_DEVICE_MMIO||t->device_slot>=SF_DEVICE_SLOTS||slot_owner[t->device_slot]!=t->pid||port<t->device_io||port>t->device_io+64u-width)return SF_DENIED;
  if(write){if(width==1)outb(port,value);else if(width==2)__asm__ volatile("outw %0,%1"::"a"((uint16_t)value),"Nd"((uint16_t)port));else outl(port,value);return 0;}
  if(width==1)return inb(port);if(width==2){uint16_t v;__asm__ volatile("inw %1,%0":"=a"(v):"Nd"((uint16_t)port));return v;}return inl(port);
 }
@@ -240,22 +262,4 @@ void device_irq_vector(void){
   Task*t=&tasks[i];
   if(t->state==T_BLOCKED&&t->irq_waiting){t->irq_waiting=0;t->wait_deadline=0;t->frame->rax=0;task_wake(t);}
  }
-}
-/* 输入注入：只有当前持有 xHCI 授权、未进入隔离的主线程可把 HID 事件写回
- * 内核输入缓冲。键盘字符直接进控制台队列；指针位移复用 PS/2 的自适应加速、
- * 边界夹紧与快照环，因此 PID 1 与 sf-wm 不需要新的输入协议。 */
-int device_input_inject(Task*t,uint64_t type,uint64_t value,uint64_t extra){
- Task*m=task_main(t);
- if(m->device_slot>=SF_DEVICE_SLOTS||slot_owner[m->device_slot]!=m->pid||m->device_kind!=DK_XHCI)return SF_DENIED;
- if(m->device_fault||m->device_io!=SF_DEVICE_MMIO)return SF_DEVICE_GONE;
- if(type==SF_INPUT_KEYBOARD){
-  if(value>0xffu)return SF_INVALID;
-  console_input_push((uint8_t)value);return 0;
- }
- if(type==SF_INPUT_POINTER){
-  int32_t dx=(int32_t)(uint32_t)value,dy=(int32_t)(uint32_t)(value>>32);
-  if(extra>7u||dx<-32768||dx>32767||dy<-32768||dy>32767)return SF_INVALID;
-  ps2_pointer_report(dx,dy,(uint8_t)extra);return 0;
- }
- return SF_INVALID;
 }
