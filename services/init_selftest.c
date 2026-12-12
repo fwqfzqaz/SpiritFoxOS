@@ -1,5 +1,6 @@
 /* sf-init：启动自检与测试命令；仅 SPIRITFOX_BOOT_SELFTEST=1 的测试构建编译。 */
 #include "init_internal.h"
+#include "abi_corpus.h"
 static void file_peer_test(void){
  long before=sf_task_cap_usage(1),during=-1,after=-1;int control=0,pid=0,r=0;unsigned completed=0;
  if(before<0||before>SF_CAP_LIMIT_MAX-2){r=SF_NO_SPACE;goto done;}
@@ -1004,6 +1005,27 @@ int ep=sf_sys(SYS_EP_CREATE,0,0,0);int disk_module=spawn_echo("/disk/modules/dis
   int app=launch_app("/disk/bin/diskhello.sfk");if(app>0)sf_assert(wait_app(app)==0,"signed disk application runs through native runtime");else{sf_log("DISK PACKAGE REJECTED app code=");sf_number(-app);sf_log("\n");}
 }
 void sf_selftest_linux(int with_disk){linux_compat_tests(with_disk);}
+/* ABI 兼容语料：装载冻结的签名包并验证其行为；不改变后续 PIE 基址轮换。 */
+void sf_selftest_abi_corpus(void){
+ unsigned saved_pie=pie_sequence,passed=0;
+ for(unsigned i=0;i<SF_ABI_CORPUS_COUNT;i++){
+  const SfAbiCorpusEntry*entry=&sf_abi_corpus_entries[i];
+  sf_log("ABI CORPUS RUN ");sf_log(entry->name);sf_log("\n");
+  if(entry->kind==2){
+   int pid=launch_app(entry->name);
+   sf_assert(pid>0&&wait_app(pid)==entry->expect_status,entry->label);
+  }else{
+   int ep=sf_sys(SYS_EP_CREATE,0,0,0);
+   int pid=ep>0?spawn_echo(entry->name,(uint32_t)ep,RIGHT_RECV):ep;
+   int ok=ep>0&&pid>0&&!echo_call((uint32_t)ep,(uint32_t)pid);
+   if(ok){sf_sys(SYS_KILL,pid,0,0);echo_forget(pid);sf_sys(SYS_CAP_REVOKE,ep,0,0);}
+   sf_assert(ok,entry->label);
+  }
+  passed++;
+ }
+ pie_sequence=saved_pie;
+ sf_log("ABI CORPUS PASSED entries=");sf_number(passed);sf_log("\n");
+}
 int sf_selftest_command(char*line){
 if(!strcmp(line,"namespace-recovery-test")){namespace_recovery_test();return 1;}
 if(!strcmp(line,"persist-quiescence-test")){persist_quiescence_test();return 1;}

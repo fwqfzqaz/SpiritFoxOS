@@ -158,5 +158,6 @@ void sf_selftest_storage(void);
 void sf_selftest_storage_write(void);
 void sf_selftest_disk_packages(void);
 void sf_selftest_linux(int with_disk);
+void sf_selftest_abi_corpus(void);
 int sf_selftest_command(char*line);
 #endif

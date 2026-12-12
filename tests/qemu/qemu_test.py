@@ -8,6 +8,7 @@ reproducing older configurations.
 """
 import argparse
 import hashlib
+import json
 import os
 from pathlib import Path
 import queue
@@ -185,6 +186,13 @@ def run(memory=256, interactive=False, storage='normal', persistent=False, iommu
                     raise RuntimeError(line)
     try:
         expect('BOOT TESTS PASSED', 60)
+        if (ROOT / 'build' / 'abi_corpus.h').exists():
+            corpus = json.loads((ROOT / 'abi' / 'corpus' / 'index.json').read_text(encoding='utf-8'))
+            expect('ABI CORPUS PASSED entries=' + str(len(corpus['entries'])))
+            for entry in corpus['entries']:
+                marker = entry['expect'].get('marker')
+                if marker:
+                    expect(marker, 10)
         expect('DEPENDENCY GENERATION TESTS PASSED')
         if iommu and b'[IOMMU] VT-d active' not in output:
             raise RuntimeError('VT-d not active')

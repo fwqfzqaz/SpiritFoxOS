@@ -1163,6 +1163,11 @@
         "script": "tests/integration/test_abi_snapshot.py"
       },
       {
+        "name": "integration.test_abi_corpus",
+        "kind": "integration",
+        "script": "tests/integration/test_abi_corpus.py"
+      },
+      {
         "name": "integration.test_rust_archive",
         "kind": "integration",
         "script": "tests/integration/test_rust_archive.py"

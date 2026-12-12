@@ -172,3 +172,45 @@ E1与实际ABI核对通过，后续E2/完整宿主/新head托管与原始产物�
 `constant.SF_BOOTLOG_BYTES=8192`，目录共 742 项，旧 740 项逐值保持、无删改。
 该调用仅允许 PID 1，把内核有界环形日志的文本快照（每行 `[ticks][I|W|E|P] text`）
 复制到用户缓冲，不新增 wire 结构，也没有新的写路径或调度行为。
+
+## ABI 兼容语料
+
+ABI 快照只能证明共享头文件的数值没有漂移，不能证明旧的 `.sfk`/`.sfmod` 在新
+运行时上仍能装载、获得预期能力并产生相同行为。`abi/corpus/` 因此把签名包本身
+作为二进制语料入库：
+
+- `abi/corpus/index.json` 记录条目名称、bundle 文件名、SHA-256、类型、原始签名
+  锚点、清单字段、来源和预期行为；
+- `abi/corpus/packages/` 存放冻结的签名包，只追加、不重写；
+- 语料锚点是独立的测试公钥，对应私有种子不提交仓库；新条目使用新锚点。
+
+当前基线包含三个 ABI 1.0 包：静态应用 `abi-corpus-hello-v1.sfk`、relative-v1
+应用 `abi-corpus-pie-v1.sfk` 与模块 `abi-corpus-echo-v1.sfmod`。语料上限为 8 条，
+bundle 名称必须短于 32 字节。
+
+构建期 `tools/abi_corpus.py` 先对每个包做离线校验：哈希、包头类型、包格式 ABI、
+清单字段与索引一致、key_id 对应锚点、Ed25519 签名有效。`SPIRITFOX_BOOT_SELFTEST=1`
+的测试构建会用当前 `.keys` 中的模块/应用密钥对同一载荷重新签名，把结果加入
+bundle，并生成 `build/abi_corpus.h`。重新签名只替换签名区，载荷字节必须逐字节
+保持不变；产品构建只校验语料，不把语料或执行器编译进镜像。
+
+启动时 `sf_selftest_abi_corpus` 在 native 运行时自检之后、存储初始化与
+`boot_splash` 之前逐个执行语料：应用通过正常 `launch_app` 装载并核对退出码，
+模块通过 `spawn_echo` 装载并核对 echo 回复。放在存储/persist 启动之前，可保证
+持久化进入不确定状态时语料仍能执行。执行前后保存/恢复 PIE 基址轮换计数，避免
+语料改变后续 shell 测例的确定性。全部通过后输出稳定标记
+`ABI CORPUS PASSED entries=N`；任何条目失败都通过 `sf_assert` 终止启动，
+`qemu_test` 与持久化 VM 的 `boot()` 都核对上述标记。
+
+维护：
+
+```bash
+python3 tools/abi_corpus.py verify
+python3 tools/abi_corpus.py record --source build/foo.sfk --name foo-v1 \
+  --kind app --marker '...' --seed-file /path/to/new.seed --anchor abi-corpus-YYYYMMDD
+```
+
+`record` 只用于冻结新基线；既有条目不可重写。`tests/integration/test_abi_corpus.py`
+覆盖语料校验、载荷/锚点/元数据篡改拒绝、结构 ABI 拒绝以及构建期重签名的载荷
+保持性。语料验证的是已登记的装载与行为路径，不替代 ABI 快照、协议语义审查或
+完整 QEMU 回归。

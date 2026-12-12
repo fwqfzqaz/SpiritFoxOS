@@ -17,6 +17,7 @@ from mkreadfs import create as create_readfs
 from mkpersist import create as create_persist
 import trust_policy
 import build_musl
+import abi_corpus
 
 os.chdir(ROOT)
 (ROOT / 'build').mkdir(exist_ok=True)
@@ -422,8 +423,15 @@ def main(policy_path=None):
     init_sources = ['services/init.c', 'services/init_boot.c', 'services/init_launch.c', 'services/init_service.c', 'services/init_shell.c', 'services/init_net.c', 'services/init_projection.c']
     if os.environ.get('SPIRITFOX_BOOT_SELFTEST') == '1':
         init_sources.append('services/init_selftest.c')
+    # ABI 兼容语料：所有构建校验签名与哈希；测试构建重新签名并写入启动期执行清单。
+    if os.environ.get('SPIRITFOX_BOOT_SELFTEST') == '1':
+        corpus_packages = abi_corpus.prepare(seed, application_seed)
+    else:
+        abi_corpus.verify()
+        abi_corpus.HEADER_PATH.unlink(missing_ok=True)
+        corpus_packages = []
     init = shared + objects('init', [*init_sources, 'services/pointer_input.c', 'services/usb_input.c', 'services/console_policy.c', 'services/launch_policy.c', 'services/file_rpc.c', 'services/emergency_console.c', 'services/native_image.c', 'services/persist_candidate.c', 'services/storage.c', 'services/storage_reply_owner.c', 'services/persist_client.c', 'services/manager.c', 'services/lifecycle_rpc.c', 'services/supervisor.c', 'services/namespace_frontend.c', 'services/namespace_client.c', 'services/namespace_handles.c', 'services/namespace_transport.c', 'services/accounts.c', 'services/session.c', 'services/linux_image.c', 'build/linux_blobs.S', *CRYPTO], extra=USER_SECTIONS, defines=[boot_selftest])
-    packages = []
+    packages = list(corpus_packages)
     image = link_elf('sf-init', init, 'services/user.ld')
     manifest = {'module_id': 'org.spiritfox.init', 'version': '0.1.0', 'category': 'bootstrap', 'requested_caps': ['bootstrap'], 'resource_limits': {'memory': 2097152}}
     packages.append(('sf-init.sfmod', pack(manifest, image, 1, seed)))

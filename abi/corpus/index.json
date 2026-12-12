@@ -1,0 +1,75 @@
+{
+  "schema": "spiritfoxos-abi-corpus-v1",
+  "abi": {
+    "major": 1,
+    "package_format": 1,
+    "app_abi": 1
+  },
+  "anchors": [
+    {
+      "name": "abi-corpus-20261212",
+      "public_key": "13e6bbc006fbc2fd1cf1e28b564a7e5d12378b23bc145ca228f89a960d94bf0e",
+      "added": "2026-12-12",
+      "note": "ABI 1.0 基线冻结（2026-12-12）；私有种子不提交"
+    }
+  ],
+  "entries": [
+    {
+      "name": "abi-corpus-echo-v1",
+      "file": "packages/abi-corpus-echo-v1.sfmod",
+      "sha256": "50120f61b198dfc9a3e98b7bb99113c38eba14aa6939efd168a8181177b40889",
+      "kind": "module",
+      "anchor": "abi-corpus-20261212",
+      "manifest": {
+        "module_id": "org.spiritfox.echo",
+        "version": "0.1.0",
+        "native_profile": "static"
+      },
+      "origin": "build/echo.sfmod",
+      "recorded": "2026-12-12",
+      "expect": {
+        "echo": "ping"
+      }
+    },
+    {
+      "name": "abi-corpus-hello-v1",
+      "file": "packages/abi-corpus-hello-v1.sfk",
+      "sha256": "0e360d65390b63315a86041a885c92e04c73e8c057aeda529eb7772eb70d1254",
+      "kind": "app",
+      "anchor": "abi-corpus-20261212",
+      "manifest": {
+        "app_id": "org.spiritfox.hello",
+        "version": "0.1.0",
+        "runtime_id": "org.spiritfox.native",
+        "app_abi": 1,
+        "native_profile": "static"
+      },
+      "origin": "build/hello.sfk",
+      "recorded": "2026-12-12",
+      "expect": {
+        "exit": 0,
+        "marker": "Hello from hello.sfk!"
+      }
+    },
+    {
+      "name": "abi-corpus-pie-v1",
+      "file": "packages/abi-corpus-pie-v1.sfk",
+      "sha256": "0c0f378de1d3d4fcc79080ce739a032ca67b30d160c9334b0f558a237d18e15f",
+      "kind": "app",
+      "anchor": "abi-corpus-20261212",
+      "manifest": {
+        "app_id": "org.spiritfox.pieprobe",
+        "version": "0.1.0",
+        "runtime_id": "org.spiritfox.native",
+        "app_abi": 1,
+        "native_profile": "relative-v1"
+      },
+      "origin": "build/pieprobe.sfk",
+      "recorded": "2026-12-12",
+      "expect": {
+        "exit": 0,
+        "marker": "PIE PASS base="
+      }
+    }
+  ]
+}

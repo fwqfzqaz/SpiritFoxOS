@@ -62,6 +62,9 @@ long sf_main(const SfBootArgs*a,size_t size){
 #if SF_BOOT_SELFTEST
  sf_selftest_runtime();
 #endif
+#if SF_BOOT_SELFTEST
+ sf_selftest_abi_corpus();
+#endif
 
  int storage=sf_storage_start();if(!storage)for(;;){storage=sf_storage_mount();if(!storage)break;int next=sf_storage_restart_next();if(next){storage=next;break;}storage=0;}
  if(storage){sf_log("STORAGE UNAVAILABLE code=");sf_number(-storage);sf_log("\n");}

@@ -94,6 +94,9 @@ class VM:
 
     def boot(self, marker='PERSIST READY'):
         self.expect('BOOT TESTS PASSED')
+        if (ROOT/'build'/'abi_corpus.h').exists():
+            corpus=json.loads((ROOT/'abi'/'corpus'/'index.json').read_text(encoding='utf-8'))
+            self.expect('ABI CORPUS PASSED entries='+str(len(corpus['entries'])))
         if marker.encode() not in self.output:
             raise RuntimeError(self.name+': missing boot status '+marker)
 
