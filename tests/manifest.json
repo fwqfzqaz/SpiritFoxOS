@@ -1276,6 +1276,11 @@
         "name": "integration.test_linux_blob_assembly",
         "kind": "integration",
         "script": "tests/integration/test_linux_blob_assembly.py"
+      },
+      {
+        "name": "integration.test_fuzz_corpus",
+        "kind": "integration",
+        "script": "tests/integration/test_fuzz_corpus.py"
       }
     ],
     "qemu": [

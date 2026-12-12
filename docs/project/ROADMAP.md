@@ -45,7 +45,7 @@
 | 网络连接 `SF_NET_CONN_MAX` | 8 |
 | 网络载荷 `SF_NET_CONN_PAYLOAD_MAX` | 240 B |
 | 应用镜像上限 `SF_IMAGE_MAX` | 8 MiB |
-| ABI 快照条目 | 740 |
+| ABI 快照条目 | 742 |
 | POSIX 运行时导出 | 19 |
 | 包导入项上限 `native_imports` | 32 |
 | 包导出项上限 `native_exports` | 64 |

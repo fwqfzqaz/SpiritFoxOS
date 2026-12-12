@@ -381,6 +381,7 @@ static long syscall(Frame*f){Task*t=&tasks[current];uint64_t a=f->rdi,b=f->rsi,c
   if(!a)return pointer_event_read(0);
   pointer_event_read(1);return (long)((fb_height<<32)|fb_width);
  case SYS_AUX_IO:if(t->pid!=1)return SF_DENIED;if(c)return SF_INVALID;return pointer_aux_io(a,b);
+ case SYS_BOOTLOG:{if(t->pid!=1)return SF_DENIED;if(c||!b)return SF_INVALID;uint32_t n=bootlog_snapshot();if(n>b)n=(uint32_t)b;long r=copy_out(t,a,bootlog_buffer(),n);return r?r:(long)n;}
  case SYS_SHUTDOWN:if(t->pid!=1)return SF_DENIED;__asm__ volatile("outl %0,%1"::"a"((uint32_t)a),"Nd"((uint16_t)0xf4));outb(0x604,0);return 0;
  case SYS_MAP_TEST:return SF_DENIED;
  case SYS_PCI_READ:if(t->pid!=1)return SF_DENIED;return pci_read(a,b);
@@ -450,7 +451,7 @@ static long syscall(Frame*f){Task*t=&tasks[current];uint64_t a=f->rdi,b=f->rsi,c
  * 调用时内核锁已持有，返回可交给 restore_frame 的调度结果。 */
 static Frame *compat_deny(Task*t){
  if(t->pid==1)panic("initial task compat violation");
- serial("[CORE] compat violation pid=");hex(t->pid);serial("\n");
+ bootlog_level(1);serial("[CORE] compat violation pid=");hex(t->pid);serial("\n");
  __asm__ volatile("mov %0,%%cr3"::"r"(boot_cr3):"memory");
  kill_process(t->pid,SF_DENIED);
  Frame*r=schedule();kernel_lock_release();return r;
@@ -480,7 +481,7 @@ Frame *interrupt_dispatch(Frame*f){
  if(f->vector==VEC_SERIAL)console_irq();
  /* 空闲 CPU 在 ring0 收到中断时 current 为 -1，不能索引任务表；直接返回
   * 让 idle_loop 重新加锁调度即可。 */
- if((f->cs&3)==0){if(f->vector<32){serial("[CORE] kernel exception ");hex(f->vector);serial(" at ");hex(f->rip);panic("kernel exception");}kernel_lock_release();return f;}
+ if((f->cs&3)==0){if(f->vector<32)panic_frame("kernel exception",f);kernel_lock_release();return f;}
  Task*t=&tasks[current];arch_save(t);t->frame=f;device_poll();if(t->state==T_DEAD){Frame*r=schedule();kernel_lock_release();return r;}
  /* 兼容上行调用：把完整帧写入该线程的帧页供翻译器读取，保存帧另存内核
   * 副本；返回用户 handler 时不经过 schedule，与 0x71 路径同一契约。
@@ -502,7 +503,7 @@ Frame *interrupt_dispatch(Frame*f){
   }else f->rax=syscall(f);
  }
  else if(f->vector==VEC_SYSCALL)f->rax=syscall(f);
- else if(f->vector<32){serial("[CORE] isolated user fault pid=");hex(t->pid);serial(" vector=");hex(f->vector);serial("\n");if(t->pid==1)panic("initial task fault");
+ else if(f->vector<32){bootlog_level(1);serial("[CORE] isolated user fault pid=");hex(t->pid);serial(" vector=");hex(f->vector);serial("\n");if(t->pid==1)panic("initial task fault");
   __asm__ volatile("mov %0,%%cr3"::"r"(boot_cr3):"memory");kill_process(t->pid,-100-(int)f->vector);}
  Frame*r=schedule();kernel_lock_release();return r;
 }

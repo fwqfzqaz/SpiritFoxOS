@@ -15,6 +15,7 @@ static inline long sf_thread_create(void*entry,uint64_t argument){SfThreadReques
 static inline long sf_thread_limit(uint64_t pid,uint64_t limit,uint64_t op){return sf_sys(SYS_THREAD_LIMIT,pid,limit,op);}
 static inline long sf_task_cpu_budget(uint64_t pid,uint64_t ticks,uint64_t op){return sf_sys(SYS_TASK_CPU_BUDGET,pid,ticks,op);}
 static inline void sf_log(const char*s){sf_sys(SYS_LOG,(uint64_t)s,strlen(s),0);}
+static inline long sf_bootlog(char*out,uint64_t bytes){return sf_sys(SYS_BOOTLOG,(uint64_t)out,bytes,0);}
 static inline long sf_send(uint32_t h,SfMessage*m){return sf_sys(SYS_SEND,h,(uint64_t)m,0);}
 static inline int64_t sf_send_cancel(uint64_t h,uint64_t id){return sf_sys(SYS_SEND_CANCEL,h,id,0);}
 static inline long sf_recv(uint32_t h,SfMessage*m,uint64_t deadline){return sf_sys(SYS_RECV,h,(uint64_t)m,deadline);}

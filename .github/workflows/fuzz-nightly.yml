@@ -1,0 +1,43 @@
+name: Nightly coverage-guided fuzzing
+
+on:
+  schedule:
+    - cron: '0 18 * * *'
+  workflow_dispatch:
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [package, linux_image, sfrwfs]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Cache workspace toolchain
+        uses: actions/cache@v4
+        with:
+          path: .tools
+          key: zig-0.13.0-${{ runner.os }}
+      - name: Bootstrap workspace toolchain
+        run: python3 tools/bootstrap.py
+      - name: Install Rust targets
+        run: rustup target add x86_64-unknown-none x86_64-unknown-linux-gnu x86_64-pc-windows-gnu
+      - name: Build packages and images
+        # 种子语料取自真实构建产物（签名包、ET_DYN 探针、SFRWFS1 卷）。
+        run: python3 tools/build.py
+      - name: Fuzz ${{ matrix.target }} for 15 minutes
+        # 每次运行换种子，避免 nightly 反复重放同一条变异序列。
+        run: python3 tools/fuzz.py --target ${{ matrix.target }} --seconds 900 --seed $(date +%s)
+      - name: Upload corpus and crashes
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-${{ matrix.target }}
+          path: |
+            build/fuzz/corpus/${{ matrix.target }}/
+            build/fuzz/crashes/${{ matrix.target }}/

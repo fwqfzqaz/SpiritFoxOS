@@ -70,7 +70,10 @@ extern void load_gdt(Descriptor*);extern void *isr_table[];
  * 超时就永久关闭串口输出，只保留 framebuffer，避免在启动早期卡死。 */
 static int tx_ready(void){for(unsigned i=0;i<10000;i++){if(inb(0x3fd)&32)return 1;}return 0;}
 static int serial_ok=1;
+/* 串口/framebuffer 输出完成后把所有文本并入内核环形日志（bootlog_write 不
+ * 会回调 serial，避免 panic 路径递归）。 */
 void serial(const char*s){
+ const char*start=s;
  while(*s){
   if(serial_ok){
    if(tx_ready()){if(*s=='\n')outb(0x3f8,'\r');outb(0x3f8,*s);}else serial_ok=0;
@@ -78,10 +81,16 @@ void serial(const char*s){
   fb_putc(*s);
   s++;
  }
+ bootlog_write(start);
 }
 void hex(uint64_t v){char b[19]="0x0000000000000000";for(int i=0;i<16;i++)b[17-i]="0123456789abcdef"[(v>>(i*4))&15];serial(b);}
-/* 内核致命错误：输出后关中断并 hlt 自旋，等待调试器/复位。 */
-void panic(const char*s){serial("[PANIC] ");serial(s);serial("\n");__asm__ volatile("cli");for(;;)__asm__ volatile("hlt");}
+/* 内核致命错误：采集当前栈指针/基址/标志位后交由统一 panic 落点处理，随后
+ * 关中断并 hlt 自旋，等待调试器/复位。 */
+#define PANIC_CAPTURE() uint64_t rsp,rbp,rflags;__asm__ volatile("mov %%rsp,%0":"=r"(rsp));__asm__ volatile("mov %%rbp,%0":"=r"(rbp));__asm__ volatile("pushfq;pop %0":"=r"(rflags))
+#define PANIC_HALT() __asm__ volatile("cli");for(;;)__asm__ volatile("hlt")
+void panic(const char*s){PANIC_CAPTURE();bootlog_panic(s,0,rsp,rbp,rflags);PANIC_HALT();}
+/* 异常路径带权威帧：用它填写 panic 记录里的 RIP/RSP/RFLAGS 与通用寄存器。 */
+void panic_frame(const char*s,const Frame*f){PANIC_CAPTURE();bootlog_panic(s,f,rsp,rbp,rflags);PANIC_HALT();}
 /* 加载共享 IDT；arch_cpu_init 与 AP 启动路径都经此入口。 */
 void arch_load_idt(void){Descriptor id={sizeof(idt)-1,(uint64_t)idt};__asm__ volatile("lidt %0"::"m"(id));}
 /* 单 CPU 初始化：每 CPU GDT/TSS、GS_BASE 自定位、EFER.NXE/LME 与 CR0/CR4

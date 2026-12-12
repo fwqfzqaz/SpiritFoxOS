@@ -90,7 +90,7 @@ jobs:
 
 | job | 内容 |
 | --- | --- |
-| `host` | 构建 + 宿主/集成测试 + `limits.py --host-only` 与入库基线比对 + `doc_lint.py`。 |
+| `host` | 构建 + 宿主/集成测试 + `fuzz.py --smoke`（60 秒覆盖引导 fuzz 门）+ `limits.py --host-only` 与入库基线比对 + `doc_lint.py`。 |
 | `qemu` | matrix：`baseline` / `persistence` / `devices` / `system` 四组并行，各自构建并运行 `tools/test.py --group <组>`。 |
 | `evidence` | 下载全部 `build/results/*.json`，`tools/test.py --aggregate-only` 生成 `build/release-evidence.json` 与汇总。 |
 
@@ -108,6 +108,7 @@ jobs:
       - run: python3 tools/bootstrap.py
       - run: rustup target add x86_64-unknown-none x86_64-unknown-linux-gnu x86_64-pc-windows-gnu
       - run: python3 tools/test.py --host-only
+      - run: python3 tools/fuzz.py --smoke
       - run: python3 tools/limits.py --host-only --json build/limits-pr.json
       - run: python3 tools/limits_compare.py --current build/limits-pr.json
       - run: python3 tools/doc_lint.py --check-generated
@@ -132,6 +133,10 @@ jobs:
 
 源文件：[limits-nightly.yml](../../.github/workflows/limits-nightly.yml)。每天定时或手动触发，构建内核与镜像后跑全量 `tools/limits.py`（宿主 + QEMU 启动/存储/GUI/网络），再与 `tests/limits-baseline.json` 比较并上传证据。PR 只跑 `--host-only` 与阈值比对；声明上限（`sf_*`）要求精确相等，性能指标默认容忍共享 runner 抖动。
 
+## Fuzz nightly
+
+源文件：[fuzz-nightly.yml](../../.github/workflows/fuzz-nightly.yml)。每天定时或手动触发，矩阵并行三个目标（`package` / `linux_image` / `sfrwfs`），构建后各跑 15 分钟覆盖引导搜索，并上传 `build/fuzz/corpus/` 与 `build/fuzz/crashes/`。PR 侧只跑 `python3 tools/fuzz.py --smoke`（每目标 20 秒）与集成回归 `tests/integration/test_fuzz_corpus.py`（回放固化语料 + 每目标 2 秒）。
+
 ## 本地等价命令
 
 从仓库根目录执行；需要联网准备工具链，Cargo 编译本身为 `--offline`、零第三方 crate。
@@ -154,6 +159,7 @@ python3 tools/bootstrap.py
 rustup target add x86_64-unknown-none x86_64-unknown-linux-gnu x86_64-pc-windows-gnu
 python3 tools/test.py --host-only
 python3 tools/test.py --group baseline       # 单组 QEMU，可换 persistence/devices/system
+python3 tools/fuzz.py --smoke                # 60 秒覆盖引导 fuzz；长跑用 --seconds 600
 python3 tools/limits.py --host-only --json build/limits-pr.json
 python3 tools/limits_compare.py --current build/limits-pr.json
 python3 tools/doc_lint.py --check-generated

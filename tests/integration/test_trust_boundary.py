@@ -60,8 +60,8 @@ int main(void){
 
 class TrustBoundary(unittest.TestCase):
     def test_root_checks_runtime_trust_before_package_io(self):
-        source=(ROOT/'services/init.c').read_text(encoding='utf-8')
-        code=PREFIX+function(source,'static int package_get(')+'\n'+MAIN
+        source=(ROOT/'services/init_launch.c').read_text(encoding='utf-8')
+        code=PREFIX+function(source,'int package_get(')+'\n'+MAIN
         with tempfile.TemporaryDirectory(prefix='trust-boundary-',dir=ROOT/'build') as name:
             folder=Path(name).resolve();self.assertTrue(folder.is_relative_to(ROOT/'build'))
             path=folder/'actual.c';binary=folder/('actual'+build.EXE)

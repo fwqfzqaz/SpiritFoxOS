@@ -65,6 +65,10 @@ static inline void kernel_lock_release(void){__atomic_fetch_add(&kernel_lock.ser
 #endif
 static inline unsigned task_caps_used(const Task*t){const Task*m=task_main_c(t);unsigned count=0;for(unsigned i=0;i<SF_CAP_LIMIT_MAX;i++)if(m->caps[i].endpoint)count++;return count;}
 void serial(const char*);void hex(uint64_t);void panic(const char*);
+/* 有界启动日志：serial() 文本按行入库，PID1 经 SYS_BOOTLOG 取快照；panic
+ * 落点写入固定记录并把寄存器与最近日志输出到串口。 */
+void bootlog_level(uint8_t);void bootlog_write(const char*);uint32_t bootlog_snapshot(void);const char*bootlog_buffer(void);
+void bootlog_panic(const char*,const Frame*,uint64_t,uint64_t,uint64_t);void panic_frame(const char*,const Frame*);
 void console_irq(void);long console_read(void);
 void console_fb_init(uint64_t,uint64_t,uint32_t,uint32_t,uint32_t,uint32_t);
 void pointer_aux_irq(void);

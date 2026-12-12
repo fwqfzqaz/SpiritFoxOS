@@ -17,6 +17,10 @@ static int core_copy_out_denied;static unsigned core_copy_out_calls;
 static int core_map_deny;static unsigned core_unmap_calls;static uint64_t core_unmap_bytes;static unsigned core_page_free_calls;
 #define CHECK(x) do{checks++;if(!(x)){printf("FAIL line %d: %s (next=%u, slot1_pid=%u, state=%u, allocations=%u)\n",__LINE__,#x,next_pid,tasks[1].pid,tasks[1].state,allocation_calls);return 1;}}while(0)
 void serial(const char*s){(void)s;}void hex(uint64_t x){(void)x;}void panic(const char*s){fprintf(stderr,"Unexpected panic: %s\n",s);abort();}
+/* 启动日志在宿主用例里只作为桩：core.c 的 SYS_BOOTLOG 分支不需要真实环形缓冲。 */
+void bootlog_level(uint8_t l){(void)l;}uint32_t bootlog_snapshot(void){return 0;}const char*bootlog_buffer(void){return "";}
+void bootlog_panic(const char*r,const Frame*f,uint64_t s,uint64_t b,uint64_t g){(void)r;(void)f;(void)s;(void)b;(void)g;abort();}
+void panic_frame(const char*s,const Frame*f){(void)f;fprintf(stderr,"Unexpected panic: %s\n",s);abort();}
 void console_irq(void){}long console_read(void){return SF_WOULD_BLOCK;}void console_fb_init(uint64_t base,uint64_t bytes,uint32_t w,uint32_t h,uint32_t p,uint32_t b){(void)base;(void)bytes;(void)w;(void)h;(void)p;(void)b;}int space_fb_init(uint64_t base,uint64_t bytes){(void)base;(void)bytes;return 0;}long pointer_aux_io(uint64_t op,uint64_t value){(void)op;(void)value;return SF_DENIED;}long pointer_event_read(int discard){(void)discard;return SF_WOULD_BLOCK;}void pointer_aux_irq(void){}void arch_init(void){}void arch_task(Task*t){if(core_allow_schedule){core_last_arch=t;return;}abort();}void arch_set_fs(uint64_t b){(void)b;}void arch_save(Task*t){(void)t;abort();}void arch_enter(Frame*f){(void)f;abort();}
 void*page_alloc(uint32_t owner){
  allocation_calls++;if(allocated>=fail_after||allocated>=MOCK_PAGES)return 0;Task*t=0;

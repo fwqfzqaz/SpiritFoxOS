@@ -83,11 +83,11 @@ int main(void){
 
 class FileIngress(unittest.TestCase):
     def test_installed_caps_are_closed_even_for_unknown_peers(self):
-        source=(ROOT/'services/init.c').read_text(encoding='utf-8')
-        child=re.search(r'typedef struct \{[^\n]+\} Child;',source)
+        source='\n'.join((ROOT/p).read_text(encoding='utf-8') for p in ('services/init.c','services/init_service.c'))
+        child=re.search(r'typedef struct \{[^\n]+\} Child;',(ROOT/'services/init_internal.h').read_text(encoding='utf-8'))
         self.assertIsNotNone(child)
         code=PREFIX+child[0]+'\nstatic Child children[SF_MAX_TASKS];\n'
-        code+=function(source,'static Child*child(')+'\n'+function(source,'static int serve_once(')+'\n'+MAIN
+        code+=function(source,'Child*child(')+'\n'+function(source,'int serve_once(')+'\n'+MAIN
         with tempfile.TemporaryDirectory(prefix='file-ingress-',dir=ROOT/'build') as temporary:
             folder=Path(temporary).resolve();self.assertTrue(folder.is_relative_to(ROOT/'build'))
             path=folder/'actual_ingress.c';binary=folder/('actual_ingress'+build.EXE)

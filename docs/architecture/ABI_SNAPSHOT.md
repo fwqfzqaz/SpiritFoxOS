@@ -167,3 +167,8 @@ E1与实际ABI核对通过，后续E2/完整宿主/新head托管与原始产物�
 与 `constant.SYS_SPAWN_REDEEM=48`。[实现](IMPLEMENTATION.md)
 
 2026-12-08 输入路径追加 `SYS_POINTER_EVENT=50`、`SYS_AUX_IO=51`、`SF_DEVICE_MEMORY_BAR0=8` 和 `SF_DEVICE_BAR_PAGES_SHIFT=8`，目录共 740 项。旧 `SYS_INPUT_INJECT=49` 保留编号，调用返回 `SF_INVALID`。旧 `SYS_POINTER_READ=34` 保留编号，PID 1 调用返回 `SF_WOULD_BLOCK`。`OP_WM_POINTER` 继续使用原快照格式。通用 BAR0 授权用 BootArgs 设备权限字段的上 8 位报告映射页数。[图形与输入](GRAPHICS.md)
+
+2026-12-12 真机可观测性：只追加只读系统调用 `constant.SYS_BOOTLOG=52` 与
+`constant.SF_BOOTLOG_BYTES=8192`，目录共 742 项，旧 740 项逐值保持、无删改。
+该调用仅允许 PID 1，把内核有界环形日志的文本快照（每行 `[ticks][I|W|E|P] text`）
+复制到用户缓冲，不新增 wire 结构，也没有新的写路径或调度行为。

@@ -31,7 +31,27 @@ pub const SF_CPU_WINDOW_TICKS: u32 = 100;
 pub const SF_OK: c_int = 0;
 pub const SF_INVALID: c_int = -1;
 pub const SF_BAD_FORMAT: c_int = -3;
+pub const SF_ABI_MISMATCH: c_int = -5;
+pub const SF_NOT_FOUND: c_int = -16;
 pub const SF_NO_SPACE: c_int = -18;
+
+// ---------- 包与原生 ABI 常量（include/sf.h、include/package.h） ----------
+
+/// 当前原生应用 ABI 版本（清单 `app_abi`）。
+pub const SF_ABI: u32 = 1;
+/// 单个原生映像的虚拟地址窗口上限（8 MiB）。
+pub const SF_IMAGE_MAX: u64 = 0x80_0000;
+/// 单个包文件上限（32 MiB）。
+pub const SF_PACKAGE_MAX: u64 = 32 * 1024 * 1024;
+/// 相对重定位条目上限。
+pub const SF_RELOCATION_MAX: u32 = 256;
+pub const SF_NATIVE_STATIC: u16 = 0;
+pub const SF_NATIVE_RELATIVE: u16 = 1;
+pub const SF_NATIVE_ROLE_LIBRARY: u16 = 1;
+pub const SF_NATIVE_NAME_MAX: usize = 32;
+pub const SF_NATIVE_ABI_MAX: usize = 32;
+pub const SF_NATIVE_IMPORT_MAX: usize = 32;
+pub const SF_NATIVE_EXPORT_MAX: usize = 64;
 
 // ---------- 网络常量（include/net.h） ----------
 
@@ -77,3 +97,46 @@ pub struct SfSchedEntry {
 // 编译期布局校验：与 C 侧 `_Static_assert` 对齐。
 const _: () = assert!(core::mem::size_of::<SfArguments>() == 16 + SF_ARGUMENT_BYTES);
 const _: () = assert!(core::mem::size_of::<SfSchedEntry>() == 16);
+
+/// `SfSection`（include/package.h）：包段表条目。
+#[repr(C)]
+pub struct SfSection {
+    pub type_: u32,
+    pub flags: u32,
+    pub offset: u64,
+    pub bytes: u64,
+    pub memory: u64,
+    pub rva: u64,
+    pub alignment: u64,
+}
+
+/// `SfPackage`（include/package.h）：已打开包的只读视图。
+#[repr(C)]
+pub struct SfPackage {
+    pub data: *const u8,
+    pub manifest: *const u8,
+    pub key_id: *const u8,
+    pub bytes: u64,
+    pub manifest_bytes: u64,
+    pub entry: u64,
+    pub signature: u64,
+    pub count: u32,
+    pub kind: u16,
+    pub native_profile: u16,
+    pub relocation_offset: u64,
+    pub relocation_count: u32,
+    pub import_relocation_offset: u64,
+    pub import_relocation_count: u32,
+    pub import_table: *const u8,
+    pub export_table: *const u8,
+    pub import_count: u16,
+    pub export_count: u16,
+    pub native_role: u16,
+    pub sections: [SfSection; 64],
+}
+
+const _: () = assert!(core::mem::size_of::<SfSection>() == 48);
+const _: () = assert!(core::mem::size_of::<SfPackage>() == 3192);
+const _: () = assert!(core::mem::offset_of!(SfPackage, sections) == 120);
+const _: () = assert!(core::mem::offset_of!(SfPackage, import_table) == 96);
+const _: () = assert!(core::mem::offset_of!(SfPackage, export_count) == 114);

@@ -111,6 +111,10 @@ enum { SYS_EXIT, SYS_YIELD, SYS_LOG, SYS_TICKS, SYS_EP_CREATE,
 #define SYS_INPUT_INJECT 49
 #define SYS_POINTER_EVENT 50
 #define SYS_AUX_IO 51
+/* 只读有界启动日志：PID1 将内核环形日志文本快照复制到用户缓冲。
+ * 文本每行形如 "[<ticks>][I|W|E|P] <text>"，最旧在前。 */
+#define SYS_BOOTLOG 52
+#define SF_BOOTLOG_BYTES 8192
 #define SF_INPUT_KEYBOARD 0u
 #define SF_INPUT_POINTER 1u
 #define SF_FUTEX_WAIT 0u

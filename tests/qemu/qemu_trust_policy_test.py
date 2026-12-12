@@ -189,7 +189,8 @@ def run():
         # Restore the normal developer policy and regenerate exact deliverables,
         # even when a negative test fails; never ship the public test keys.
         child(['tools/build.py','--trust-policy',str(restore_policy)],'restore-default')
-        assert all(hashlib.sha256((ROOT/'build'/n).read_bytes()).digest()==h for n,h in baseline.items()), 'Default deliverables changed after trust fixture restore'
+        changed = [n for n,h in baseline.items() if hashlib.sha256((ROOT/'build'/n).read_bytes()).digest()!=h]
+        assert not changed, 'Default deliverables changed after trust fixture restore: '+', '.join(changed)
     print('TRUST QEMU PASS: 14 boots; separate default keys and explicit legacy signer migration, bootstrap purpose/revocation rejection, cross-key install/confirm, revoked/unknown/wrong-purpose rejection without writes, revoked confirmed floor fails closed, pending revoked trial rollback, legacy and modern, original artifacts restored',flush=True)
 
 

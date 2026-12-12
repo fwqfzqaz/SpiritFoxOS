@@ -24,10 +24,11 @@ Rust 实现位于 [`rust/sfcore/`](../../rust/sfcore/)（crate `sfcore`，`#![no
 | `src/sha256.rs` | `sf_sha256` | `services/sha256.c` | SHA-256（FIPS 180-4），供 SFK 包哈希、事务盘封条、密钥指纹 |
 | `src/argparse.rs` | `sf_invocation_pack`、`sf_arguments_pack`、`sf_arguments_split` | `services/argparse.c` | argv/env 打包与命令行就地拆分（引号/转义） |
 | `src/net.rs` | `sf_net_checksum`、`sf_net_udp_checksum`、`sf_net_tcp_checksum`、`sf_net_parse_ipv4`、`sf_net_format_ipv4`、`sf_net_build_arp_request`、`sf_net_parse_arp_reply`、`sf_net_build_icmp_echo`、`sf_net_parse_icmp_reply`、`sf_net_build_udp`、`sf_net_parse_udp`、`sf_net_build_tcp`、`sf_net_parse_tcp` | `services/net_proto.c` | ARP/IPv4/ICMP/UDP/TCP 有界帧构造与解析、伪头校验和 |
+| `src/package.rs` | `sf_manifest_validate`、`sf_manifest_text`、`sf_manifest_capability`、`sf_manifest_app_abi`、`sf_manifest_app_budget`、`sf_manifest_native_profile`、`sf_native_import`、`sf_native_export`、`sf_native_library`、`sf_native_relocations_validate` | `services/package.c` 的清单部分（同名符号由 Rust 提供，C 文件保留容器与验签） | 包清单 CBOR 游标、文本/能力查询、原生导入/导出与相对重定位元数据校验 |
 | `src/sched.rs` | `sf_sched_pick` | `kernel/sched_policy.c` | 0–3 基础优先级 + 等待老化 + 同级轮转的调度策略 |
 
-其余组件（arguments.c 的启动参数校验、trust/package 的 CBOR 与 Ed25519 验签、
-事务存储、装载器等）**保持 C 实现**，不迁入 Rust。
+其余组件（arguments.c 的启动参数校验、trust 的信任策略与 Ed25519 验签、
+包的容器布局与签名验证、事务存储、装载器等）**保持 C 实现**，不迁入 Rust。
 
 ## 3. 构建集成
 
@@ -59,8 +60,9 @@ Rust 实现位于 [`rust/sfcore/`](../../rust/sfcore/)（crate `sfcore`，`#![no
 ## 4. 跨语言契约（FFI）
 
 1. **结构体镜像**：`rust/sfcore/src/ffi.rs` 以 `#[repr(C)]` 镜像 `include/sf.h` 的
-   `SfArguments`、`SfSchedEntry` 与相关常量，并用编译期断言锁定大小；C 侧头文件
-   本身带 `_Static_assert`，两侧任一改动不匹配都在构建期失败。结构体布局另受
+   `SfArguments`、`SfSchedEntry` 与 `include/package.h` 的 `SfPackage`、`SfSection`，
+   并用编译期断言锁定大小与关键偏移；C 侧头文件本身带 `_Static_assert`，两侧任一
+   改动不匹配都在构建期失败。结构体布局另受
    [`ABI_SNAPSHOT.md`](ABI_SNAPSHOT.md) 的快照测试约束。
 2. **符号替换**：Rust 导出函数与被替换的 C 函数同名同签名（`#[no_mangle]
    pub extern "C"`），调用方头文件与调用点零改动。

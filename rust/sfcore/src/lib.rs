@@ -1,9 +1,10 @@
 //! SpiritFoxOS 核心纯逻辑组件（Rust 实现，C ABI 导出）。
 //!
-//! 本 crate 承载四个从 C 迁移而来的纯逻辑组件：
+//! 本 crate 承载以下从 C 迁移而来的纯逻辑组件：
 //! - [`sha256`]：SHA-256 摘要（FIPS 180-4）
 //! - [`argparse`]：应用启动参数打包与命令行拆分
 //! - [`net`]：ARP/IPv4/ICMP/UDP/TCP 有界帧构造与解析
+//! - [`package`]：包清单 CBOR 解析与原生导入/导出/重定位元数据校验
 //! - [`sched`]：0–3 级优先级调度策略（含等待老化）
 //!
 //! 设计约定：
@@ -19,6 +20,7 @@
 mod argparse;
 mod ffi;
 mod net;
+mod package;
 mod sched;
 mod sha256;
 
