@@ -18,13 +18,18 @@ from mkreadfs import create as create_readfs
 
 
 class VM:
-    def __init__(self, disk, name, extra=(), debug=None, stop_on_error=False, iommu=False, writable=True, memory=256, iommu_options=None, legacy=False, cpu=None, smp=1):
+    def __init__(self, disk, name, extra=(), debug=None, stop_on_error=False, iommu=False, writable=True, memory=256, iommu_options=None, legacy=False, cpu=None, smp=1, net=False):
         print('Persistence VM: '+name,flush=True)
         shutil.copyfile(qemu_test.VARS_SRC, ROOT/'build/OVMF_VARS.fd')
         args = qemu_test.command(memory=memory,disk=disk,writable=writable,iommu=iommu,
                                  cpu=cpu or qemu_test.DEFAULT_CPU,
                                  smp=qemu_test.DEFAULT_SMP if smp is None else smp,
                                  modern=iommu and not legacy)
+        if net:
+            index = args.index('-net')
+            assert args[index + 1] == 'none'
+            args[index:index + 2] = ['-netdev', 'user,id=net0']
+            args += ['-device', 'virtio-net-pci,netdev=net0,disable-modern=on,disable-legacy=off,addr=0x6']
         if iommu_options:
             args[args.index(next(x for x in args if x.startswith('intel-iommu,')))]=iommu_options
         if debug:

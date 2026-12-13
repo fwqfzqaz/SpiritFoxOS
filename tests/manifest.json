@@ -4,6 +4,29 @@
   "groups": {
     "host": [
       {
+        "name": "test_time",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_time.c",
+          "services/time_rtc.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
+        "name": "test_platform_syscall",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_platform_syscall.c",
+          "kernel/pid.c",
+          "services/arguments.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
         "name": "test_arguments",
         "kind": "host",
         "sources": [
@@ -1286,9 +1309,31 @@
         "name": "integration.test_fuzz_corpus",
         "kind": "integration",
         "script": "tests/integration/test_fuzz_corpus.py"
+      },
+      {
+        "name": "integration.test_footprint",
+        "kind": "integration",
+        "script": "tests/integration/test_footprint.py"
+      },
+      {
+        "name": "integration.test_failure_semantics",
+        "kind": "integration",
+        "script": "tests/integration/test_failure_semantics.py"
+      },
+      {
+        "name": "integration.test_flake_policy",
+        "kind": "integration",
+        "script": "tests/integration/test_flake_policy.py"
       }
     ],
     "qemu": [
+      {
+        "name": "qemu_platform_test",
+        "kind": "qemu",
+        "group": "baseline",
+        "script": "tests/qemu/qemu_platform_test.py",
+        "args": []
+      },
       {
         "name": "qemu_capability_test",
         "kind": "qemu",
@@ -1861,6 +1906,13 @@
         "kind": "qemu",
         "group": "system",
         "script": "tests/qemu/qemu_linux_compat_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_workload_test",
+        "kind": "qemu",
+        "group": "system",
+        "script": "tests/qemu/qemu_workload_test.py",
         "args": []
       }
     ]

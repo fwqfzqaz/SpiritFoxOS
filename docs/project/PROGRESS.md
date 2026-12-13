@@ -1,6 +1,51 @@
 # SpiritFoxOS 实施进度
 
-更新日期：2026-12-03（Asia/Shanghai）。
+更新日期：2026-12-13（Asia/Shanghai）。
+
+## S1 工作负载骨架与 flake 账本（R1/R8）
+
+- 新增两个 `.sfk` 工作负载应用。`sf-edit.sfk` 在受委派的可写目录内创建、覆盖或追加
+  文本（`sf-edit.sfk [--append] <名称> <文本>`），成功后输出 `EDIT: saved bytes=N`；
+  `sf-files.sfk` 无参数运行，枚举委派目录并输出 `FILES: <名称> type=<t> size=<n>` 与
+  总数。编辑器由 `runw` 授予读写目录并声明 `namespace.read|write`，文件管理器只声明
+  `namespace.read`、以 `runat` 只读委派运行。
+- 命名空间新增可写目录委派：shell `runw <可写目录> <应用> [参数]` 要求清单同时声明
+  `namespace.read` 与 `namespace.write`，把 `OPEN_READ|OPEN_WRITE|OPEN_DIRECTORY`
+  目录句柄交给新进程；普通 `run`/`runat` 仍只读。`sf_launch_admit` 的目录参数改为
+  openmode 位掩码（1 读、2 写、3 读写），写位单独要求 `namespace.write`。
+- 文件 RPC 追加 `OP_CREATE`（16）：父句柄必须带 `OPEN_WRITE`，扁平的相对文件名不得
+  包含 `/`、`.`/`..`、嵌入 NUL，模式限 0000–0777 的非零位；成功后返回按目录委派位
+  打开的新句柄。命名空间线协议追加 `OP_NS_CREATEAT=230`，控制层、客户端与服务端
+  代理同步，服务分发门禁与落盘/排空白名单一并纳入。
+- `tests/qemu/qemu_workload_test.py` 进入 qemu `system` 组并纳入聚合报告：登录 →
+  串口终端入口 → `runw /disk sf-edit.sfk` 保存与追加 → `runat /disk sf-files.sfk`
+  列表 → `run hello.sfk` → `tcp 10.0.2.2 56003 workload` 取得 `ACK:workload` →
+  退出，并比对卷内容变化。宿主新增 createat / OP_CREATE / 委派位掩码断言。
+- 已知缺口：应用还不能读取控制台输入，也没有 surface 协议，终端模拟器暂以串口
+  shell 作为会话入口，待 U2 图形与输入可用后替换为 `.sfk` 终端应用。
+- R8 收尾：`tools/flake.py` 增加 flake 历史账本 `build/flake-history.jsonl`，每次聚合
+  运行记录日期、用例数、隔离项、flake 率与到期状态；`--history 30` 输出窗口内的运行
+  次数、缺失日期、峰值/均值/最新 flake 率与隔离项，Linux CI 上传该账本，满足“连续
+  30 天的 flake 率与隔离项可查”。
+
+## 平台时间与电源（R5）
+
+- 新增 ring 3 `sf-time.sfmod`：持有 `platform.rtc` 授权后直接经 `SYS_PORT_IO` 读取 CMOS
+  索引/数据端口，自行等待 UIP、双读比对并解释 BCD、12/24 小时、世纪寄存器、闰年与时区，
+  周期性用 `SYS_CLOCK_ANCHOR` 锚定内核墙钟。内核只做端口准入：数据端口只读，索引端口仅
+  允许时间字段与 FADT 报告的世纪寄存器，且强制屏蔽 NMI。
+- `SYS_PLATFORM_INFO`（16 B）向 PID1 或持有 `platform.rtc` 的模块返回固件报告的世纪寄存器
+  与 ACPI 复位能力；授权随任务槽位回收。UEFI `GetTime` 在 `ExitBootServices` 前写入
+  `SfBootInfo.boot_epoch_seconds`；无效时保持无基线并让 realtime 明确返回
+  `SF_NOT_FOUND`，不回退到构建时间。`SYS_CLOCK_GET` 区分 monotonic、boottime、realtime，
+  realtime 优先 RTC 锚点，其次 UEFI 基线并标记降级。
+- 内核解析 FADT 的 PM1a 控制块、复位寄存器与 RTC 世纪寄存器；`SYS_REBOOT` 按 ACPI reset
+  →0xCF9→i8042 0xFE→三重故障回退，仅 PID1 可调用。Shell 增加 `date`、`uptime`、`reboot`。
+- 宿主 `test_time` 覆盖闰年、闰日、时区偏移、BCD/12 小时/世纪 RTC 与非法日期，并用模拟
+  CMOS 覆盖 UIP 等待、双读稳定与错误传播；`test_platform_syscall` 覆盖时钟域校验、平台
+  事实与 CMOS 端口准入、时区边界和 PID1 门禁。`qemu_platform_test` 用两个不同 RTC 基准
+  启动验证跨重启墙钟来自固件/RTC 而非构建时间，并验证 realtime 来源为 RTC、uptime 单调、
+  reboot 实际复位。失败语义表新增 `platform-time-power` 组，并更新容量基线。
 
 ## 容量预算化（U1）
 

@@ -161,6 +161,20 @@ static int relative_path(const SfNode*base,const char*relative,char path[96]){
  return path_ok(path)?0:SF_INVALID;
 }
 int sf_ns_openat(SfNamespace*n,uint32_t owner,uint32_t directory,const char*relative,unsigned mode){return sf_ns_openat_as(n,owner,directory,relative,mode,0,0);}
+int sf_ns_createat_as(SfNamespace*n,uint32_t owner,uint32_t directory,const char*relative,unsigned mode,uint32_t uid,uint32_t gid){
+ SfDescription*d=description(n,owner,directory);if(!d)return SF_STALE_HANDLE;
+ SfNode*base=&n->nodes[d->node];if(base->type!=NODE_DIR)return SF_INVALID;
+ /* Creation is a stronger authority than opening: only a writable delegation
+  * may add names, and this manager-only entry point is the sole caller. */
+ if(!(d->mode&OPEN_WRITE))return SF_DENIED;
+ if(!relative||!*relative||mode>0777)return SF_INVALID;
+ char path[96];int r=relative_path(base,relative,path);if(r)return r;
+ if(!access_ok(base,uid,gid,1))return SF_DENIED;
+ /* Bounded workload editor/file-manager surface: regular files only. */
+ r=sf_ns_create_owned(n,path,NODE_FILE,0,uid,gid,mode);if(r)return r;
+ unsigned open=(d->mode&OPEN_READ?OPEN_READ:0)|OPEN_WRITE;
+ return sf_ns_openat_as(n,owner,directory,relative,open,uid,gid);
+}
 int sf_ns_openat_as(SfNamespace*n,uint32_t owner,uint32_t directory,const char*relative,unsigned mode,uint32_t uid,uint32_t gid){
  SfDescription*d=description(n,owner,directory);if(!d)return SF_STALE_HANDLE;
  SfNode*base=&n->nodes[d->node];if(base->type!=NODE_DIR)return SF_INVALID;

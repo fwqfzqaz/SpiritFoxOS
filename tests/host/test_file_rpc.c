@@ -48,6 +48,18 @@ int main(void){
  const uint32_t bad_paths[]={0,257,UINT32_MAX};for(unsigned i=0;i<3;i++){request(OP_OPENAT,root,bad_paths[i]);snapshot=ns;CHECK(sf_file_dispatch(&ns,42,&root,&guarded.m)==SF_INVALID);CHECK(!memcmp(&ns,&snapshot,sizeof(ns))&&guards());}
  request(OP_OPENAT,root,11);memcpy(guarded.m.data,"item\0extra",11);CHECK(sf_file_dispatch(&ns,42,&root,&guarded.m)==SF_INVALID&&guards());
  request(OP_OPEN,0,11);memcpy(guarded.m.data,"/data/item",11);guarded.m.mode=OPEN_READ;CHECK(sf_file_dispatch(&ns,42,&root,&guarded.m)==SF_DENIED);
+ int wdir=sf_ns_open(&ns,42,"/","/data",OPEN_READ|OPEN_WRITE|OPEN_DIRECTORY);CHECK(wdir>0);
+ request(OP_CREATE,root,5);memcpy(guarded.m.data,"made\0",5);guarded.m.mode=0640;CHECK(sf_file_dispatch(&ns,42,&root,&guarded.m)==SF_DENIED&&guards());
+ request(OP_CREATE,wdir,5);memcpy(guarded.m.data,"made\0",5);guarded.m.mode=0640;CHECK(!sf_file_dispatch(&ns,42,&root,&guarded.m)&&guards());
+ int made=guarded.m.handle;SfFileStat created;
+ CHECK(made>0&&!sf_ns_stat(&ns,42,(uint32_t)made,&created)&&created.type==NODE_FILE&&created.mode==(OPEN_READ|OPEN_WRITE));
+ request(OP_CREATE,wdir,5);memcpy(guarded.m.data,"made\0",5);guarded.m.mode=0644;CHECK(sf_file_dispatch(&ns,42,&root,&guarded.m)==SF_BUSY&&guards());
+ request(OP_CREATE,wdir,6);memcpy(guarded.m.data,"a/b\0c",6);guarded.m.mode=0644;CHECK(sf_file_dispatch(&ns,42,&root,&guarded.m)==SF_INVALID&&guards());
+ request(OP_CREATE,wdir,3);memcpy(guarded.m.data,"..\0",3);guarded.m.mode=0644;CHECK(sf_file_dispatch(&ns,42,&root,&guarded.m)==SF_INVALID&&guards());
+ request(OP_CREATE,wdir,3);memcpy(guarded.m.data,"ok\0",3);guarded.m.mode=07777;CHECK(sf_file_dispatch(&ns,42,&root,&guarded.m)==SF_INVALID&&guards());
+ request(OP_CREATE,wdir,0);CHECK(sf_file_dispatch(&ns,42,&root,&guarded.m)==SF_INVALID&&guards());
+ request(OP_CREATE,0,5);memcpy(guarded.m.data,"lost\0",5);guarded.m.mode=0644;CHECK(sf_file_dispatch(&ns,42,&root,&guarded.m)==SF_STALE_HANDLE&&guards());
+ request(OP_CLOSE,made,0);CHECK(!sf_file_dispatch(&ns,42,&root,&guarded.m));request(OP_CLOSE,wdir,0);CHECK(!sf_file_dispatch(&ns,42,&root,&guarded.m)&&guards());
  request(OP_CLOSE,root,0);CHECK(!sf_file_dispatch(&ns,42,&root,&guarded.m)&&!root);
  request(OP_READ,child,1);CHECK(sf_file_dispatch(&ns,42,&root,&guarded.m)==1&&guarded.m.data[0]=='W');
  request(OP_ROOT,0,0);CHECK(sf_file_dispatch(&ns,42,&root,&guarded.m)==SF_DENIED);

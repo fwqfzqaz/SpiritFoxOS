@@ -6,7 +6,9 @@
 3. 聚合结果，必要时生成供发布门的 `build/test-results.json`。
 
 新增用例只需改 manifest，不需要改编排器。CI 可按 QEMU 分组并行：
-`--group baseline|persistence|devices|system`。
+`--group baseline|persistence|devices|system`。`--deterministic` 打开 QEMU
+固定种子/单 vCPU/固定时钟基准（R8）；未到期的 flake 隔离用例会被跳过并
+记录 `quarantined` 证据，到期后自动回到门禁。
 """
 import argparse
 import json
@@ -18,6 +20,7 @@ import sys
 import time
 import build
 import evidence
+import flake
 import release_report
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,6 +38,8 @@ parser.add_argument('--aggregate-only', action='store_true',
 parser.add_argument('--only', action='append', metavar='NAME',
                     help='只运行指定用例名；可重复指定（便于本地复现单个场景）')
 parser.add_argument('--list', action='store_true', help='列出用例后退出')
+parser.add_argument('--deterministic', action='store_true',
+                    help='QEMU 确定性模式：单 vCPU、固定 icount/时钟/种子')
 args = parser.parse_args()
 
 
@@ -132,6 +137,8 @@ def aggregate_only(manifest):
     missing = sorted(expected - set(results))
     failures = sorted(name for name, item in results.items() if item.get('passed') is not True)
     summary = evidence.write_summary(results)
+    flake.write_report(evidence.RESULTS, ROOT / 'build' / 'flake-report.json',
+                       cases=expected)
     release = {
         'schema': 'spiritfoxos-release-evidence-v1',
         'generated': summary['generated'],
@@ -160,6 +167,9 @@ def main():
     # Trust-policy scenarios rebuild and restore images through nested
     # subprocesses; keep boot selftests enabled for every build in the tree.
     os.environ['SPIRITFOX_BOOT_SELFTEST'] = '1'
+    if args.deterministic:
+        os.environ['SF_QEMU_DETERMINISTIC'] = '1'
+    quarantine = {entry['case']: entry for entry in flake.active_entries()}
     if not args.skip_build:
         # Keep Crypto()/sfcrypto.dll out of this long-lived parent process: on
         # Windows a loaded DLL blocks the trust-policy tests from rebuilding it.
@@ -174,6 +184,16 @@ def main():
     failures = []
     for case in cases:
         clean_stale(case['name'])
+        if case['name'] in quarantine:
+            entry = quarantine[case['name']]
+            print('=== ' + case['name'] + ' === quarantined until ' + entry['due']
+                  + ' (' + entry['owner'] + ')', flush=True)
+            evidence.write_result(case['name'], kind=case['kind'], group=case.get('group'),
+                                  passed=True, exit_code=0,
+                                  command=case.get('script') or case.get('sources'),
+                                  evidence={'quarantined': True, 'owner': entry['owner'],
+                                            'due': entry['due'], 'reason': entry['reason']})
+            continue
         print('=== ' + case['name'] + ' ===', flush=True)
         try:
             if case['kind'] == 'host':
@@ -212,6 +232,9 @@ def main():
         print(json.dumps({'partial': True, 'selected': len(cases),
                           'passed': summary['passed'], 'failed': summary['failed'],
                           'failures': summary['failures']}, indent=2))
+    report = flake.write_report(evidence.RESULTS, ROOT / 'build' / 'flake-report.json',
+                                cases={case['name'] for case in cases})
+    flake.record(report)
     return 0 if not failures else 1
 
 

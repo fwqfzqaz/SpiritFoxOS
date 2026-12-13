@@ -247,13 +247,19 @@ typedef struct {
     void *CreateEventEx;                       /* 0x170 */
 } EFI_BOOT_SERVICES;
 
-/* 运行时服务 - 仅需头部 */
+/* 运行时服务 - 仅需头部与 GetTime（位于 24 字节头部之后）。 */
+typedef struct {
+    uint16_t Year; uint8_t Month,Day,Hour,Minute,Second,Pad1;
+    uint32_t Nanosecond; int16_t TimeZone; uint8_t Daylight,Pad2;
+} EFI_TIME;
+typedef EFI_STATUS (__attribute__((ms_abi)) *EFI_GET_TIME)(EFI_TIME*,void*);
 typedef struct {
     uint64_t TableSignature;
     uint32_t TableRevision;
     uint32_t HeaderSize;
     uint32_t Crc32;
     uint32_t Reserved;
+    EFI_GET_TIME GetTime;
 } EFI_RUNTIME_SERVICES;
 
 typedef struct {

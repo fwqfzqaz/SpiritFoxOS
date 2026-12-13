@@ -13,7 +13,7 @@ typedef struct {
  uint32_t pid,state,wait_endpoint;int32_t exit_status;
  uint64_t cr3,recv_buffer,wait_deadline;Frame *frame;
  uint32_t device_io,device_bdf,device_fault;
- uint32_t device_modern,device_kind,device_slot,irq_waiting;
+ uint32_t device_modern,device_kind,device_slot,irq_waiting,platform_rtc;
  uint32_t priority,cap_limit,page_limit,page_count;uint64_t ready_since;
  uint32_t tid,main,main_slot,thread_slot;int32_t cpu;
  uint32_t thread_limit,thread_count,thread_slots,next_tid,cpu_budget;uint64_t cpu_used;
@@ -112,6 +112,11 @@ int space_mmio_init(uint64_t);
 int space_device_mmio(uint64_t);int space_map_mmio(Task*,uint64_t,uint64_t);
 int space_map_fb(Task*,uint64_t,uint64_t,uint64_t);
 void iommu_init(SfBootInfo*);unsigned iommu_mode(void);
+/* 平台时间与电源：UEFI 基线、三时钟域、原始 RTC 与回退重启。 */
+void clock_init(SfBootInfo*);int clock_get(uint32_t,SfClockTime*);
+int clock_anchor(uint64_t,int32_t);int clock_platform(SfPlatformInfo*);
+long platform_port(Task*,uint64_t,uint64_t,uint64_t);int clock_allowed(const Task*);
+int platform_reboot(void);
 int iommu_grant(uint32_t,uint64_t,uint64_t*);int iommu_revoke(uint32_t);int iommu_active(void);
 int iommu_fault(uint32_t*,uint32_t*,uint64_t*);
 static inline void outb(uint16_t p,uint8_t v){__asm__ volatile("outb %0,%1"::"a"(v),"Nd"(p));}

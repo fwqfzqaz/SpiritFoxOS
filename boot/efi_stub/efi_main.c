@@ -2,6 +2,7 @@
  * No firmware calls or allocations are made between GetMemoryMap and Exit.
  */
 #include "efi_boot.h"
+#include "sf_time.h"
 #include "package.h"
 #include "trust.h"
 #include "font8x8.h"
@@ -123,6 +124,19 @@ EFI_STATUS __attribute__((ms_abi)) efi_main(EFI_HANDLE image,EFI_SYSTEM_TABLE*st
  EFI_GUID acpi2=ACPI_20_TABLE_GUID,acpi1=ACPI_TABLE_GUID;
  if(st->NumberOfTableEntries>256)return EFI_LOAD_ERROR;
  for(UINTN i=0;i<st->NumberOfTableEntries;i++){EFI_CONFIGURATION_TABLE*t=&st->ConfigurationTable[i];if(!memcmp(&t->VendorGuid,&acpi2,sizeof(acpi2)))b->acpi_rsdp=(uint64_t)t->VendorTable;else if(!b->acpi_rsdp&&!memcmp(&t->VendorGuid,&acpi1,sizeof(acpi1)))b->acpi_rsdp=(uint64_t)t->VendorTable;}
+ /* 墙钟基线必须在 ExitBootServices 前取得；失败时保持无效，内核不得猜值。 */
+ b->efi_runtime_services=(uint64_t)st->RuntimeServices;
+ if(st->RuntimeServices&&st->RuntimeServices->GetTime){
+  EFI_TIME now={0};
+  if(!st->RuntimeServices->GetTime(&now,0)){
+   int32_t tz=(now.TimeZone>=-1440&&now.TimeZone<=1440)?now.TimeZone:0;
+   uint64_t epoch;
+   if(!sf_time_epoch(now.Year,now.Month,now.Day,now.Hour,now.Minute,now.Second,tz,&epoch)){
+    b->boot_epoch_seconds=epoch;b->boot_epoch_flags=SF_BOOT_EPOCH_VALID;
+    log_text("[EFISTUB] wall clock baseline ");log_num((unsigned)(epoch/86400));log_text(" days\n");
+   }
+  }
+ }
  if(gop){b->framebuffer_base=gop->Mode->FrameBufferBase;b->framebuffer_size=gop->Mode->FrameBufferSize;b->width=gop->Mode->Info->HorizontalResolution;b->height=gop->Mode->Info->VerticalResolution;b->pitch=gop->Mode->Info->PixelsPerScanLine*4;b->bpp=32;}
  void*entry;EFI_STATUS status=core_load(&entry);if(status){log_text("[EFISTUB] rejected Core 0 ELF\n");return status;}
  log_text("[EFISTUB] Core 0 loaded\n");

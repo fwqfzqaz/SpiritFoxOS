@@ -57,6 +57,28 @@ int device_irq_wait(Task*t,uint32_t n){(void)t;(void)n;return SF_DENIED;}void de
 uint8_t kernel_end[1];
 /* 容量接口由 core.c 调用；核心策略测试不建模固件内存图，给出与固定槽位一致的桩。 */
 void memory_init(const SfBootInfo*b){(void)b;}
+/* 平台时间/电源在核心策略测试中只验证系统调用门禁；真实硬件路径由
+ * test_time 与 qemu_platform_test 覆盖。 */
+void clock_init(SfBootInfo*b){(void)b;}
+int clock_get(uint32_t domain,SfClockTime*out){memset(out,0,sizeof(*out));out->size=sizeof(*out);out->domain=domain;return domain>SF_CLOCK_REALTIME?SF_INVALID:SF_NOT_FOUND;}
+int clock_anchor(uint64_t seconds,int32_t timezone){(void)seconds;return timezone< -1440||timezone>1440?SF_INVALID:SF_OK;}
+int clock_platform(SfPlatformInfo*out){memset(out,0,sizeof(*out));out->size=sizeof(*out);out->flags=SF_PLATFORM_F_RTC_CENTURY|SF_PLATFORM_F_ACPI_RESET;out->rtc_century=0x32;return SF_OK;}
+/* 与 kernel/clock.c 相同的 CMOS 端口准入；宿主不实际读写端口。 */
+long platform_port(Task*t,uint64_t port,uint64_t operation,uint64_t value){
+ unsigned width=(unsigned)(operation&255u);int write=(operation&256u)!=0;
+ if((operation&~0x1ffull)||width!=1)return SF_INVALID;
+ if(!clock_allowed(t))return SF_DENIED;
+ if(port==SF_PLATFORM_RTC_INDEX_PORT){
+  if(!write||value>255u)return SF_DENIED;
+  uint8_t index=(uint8_t)value;
+  if(index!=0x00&&index!=0x02&&index!=0x04&&index!=0x07&&index!=0x08&&index!=0x09&&index!=0x0a&&index!=0x0b&&index!=0x32)return SF_DENIED;
+  return SF_OK;
+ }
+ if(port==SF_PLATFORM_RTC_DATA_PORT){if(write)return SF_DENIED;return 0;}
+ return SF_DENIED;
+}
+int clock_allowed(const Task*t){return t&&(t->pid==1||(t->main?t->platform_rtc:tasks[t->main_slot].platform_rtc));}
+int platform_reboot(void){return SF_DEVICE_GONE;}
 int memory_plan(const SfBootInfo*b,SfMemoryPlan*p){(void)b;(void)p;return SF_INVALID;}
 uint32_t page_pool_total(void){return SF_PAGE_LIMIT_MAX;}
 uint32_t page_pool_free(void){return SF_PAGE_LIMIT_MAX;}

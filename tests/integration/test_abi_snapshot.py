@@ -45,7 +45,7 @@ class AbiSnapshot(unittest.TestCase):
     def test_capture_and_independent_wire_sizes(self):
         self.assertEqual(self.current,self.reference)
         values=self.current['values']
-        self.assertEqual(len(values),742)
+        self.assertEqual(len(values),743)
         self.assertEqual(values['constant.SYS_BOOTLOG'],52)
         self.assertEqual(values['constant.SF_BOOTLOG_BYTES'],8192)
         self.assertEqual(values['constant.SYS_SPAWN_GRANT'],47)

@@ -76,6 +76,10 @@ static int64_t dispatch(SfNsControl*s,SfMessage*m){
   if(m->h.opcode==OP_NS_RMDIR)return sf_ns_rmdir_as(s->ns,v[0],(uint32_t)m->handle,a,v[1],v[2]);
   r=sf_ns_openat_as(s->ns,v[0],(uint32_t)m->handle,a,m->mode,v[1],v[2]);
   if(r<0)return r;m->handle=(uint32_t)r;return 0;
+ case OP_NS_CREATEAT:
+  if(!handle(m)||m->offset||path(m,1,v,&a,&b)||!v[0]||v[3]||!m->mode)return SF_INVALID;
+  r=sf_ns_createat_as(s->ns,v[0],(uint32_t)m->handle,a,m->mode,v[1],v[2]);
+  if(r<0)return r;m->handle=(uint32_t)r;return 0;
  case OP_NS_MOUNT_BEGIN:
   if(m->length||m->offset||!m->handle||m->handle>UINT32_MAX||!m->mode||m->mode>SF_NS_NODE_MAX)return SF_INVALID;
   if(s->count)return SF_BUSY;

@@ -13,6 +13,9 @@ enum {
  /* Absolute-path rename of a writable formatted-volume object. Appended so
   * every earlier wire value stays stable. */
  OP_NS_RENAME=229,
+ /* Create a regular file beneath a writable directory handle; returns the new
+  * handle so a delegated writer needs no ambient namespace authority. */
+ OP_NS_CREATEAT=230,
  OP_NS_CB_CONSOLE=240,OP_NS_CB_READ,OP_NS_CB_WRITE,OP_NS_CB_TRUNCATE,
  OP_NS_CB_MOUNT_OPEN,OP_NS_CB_MOUNT_CLOSE,OP_NS_CB_PROJECTION,
  OP_NS_CB_STORAGE_LIVE

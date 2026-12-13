@@ -16,6 +16,13 @@ typedef struct {
  uint32_t x2apic_ids[SF_MAX_CPUS],x2apic_count;
 } SfMadtInfo;
 int sf_acpi_madt(SfPhysRead,void*,uint64_t,SfMadtInfo*);
+/* FADT 中的复位寄存器、PM1a 控制块与 RTC 世纪寄存器。 */
+typedef struct {
+ uint64_t reset_address,pm1a_cnt;
+ uint8_t reset_space,reset_width,reset_value,pm1_cnt_len,rtc_century;
+ uint8_t reset_supported,reserved[3];
+} SfFadtInfo;
+int sf_acpi_fadt(SfPhysRead,void*,uint64_t,SfFadtInfo*);
 typedef struct {
  uint64_t root[512],context[512];
  uint64_t level3[SF_DMA_IOVA_SLOTS][512],level2[SF_DMA_IOVA_SLOTS][512],level1[SF_DMA_IOVA_SLOTS][512];

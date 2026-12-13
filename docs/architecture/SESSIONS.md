@@ -33,7 +33,7 @@
 
 - 每个子进程记录创建时会话的 uid/gid（`Child.uid/gid`），后续文件 RPC 由内核返回的真实发送者 PID 映射回该身份，不接受消息自报身份。
 - 命名空间句柄 owner 使用高位标签 `SF_SESSION_OWNER_TAG (0x80000000)|session_id`，与 PID owner 空间分离；会话登出按该 owner 回收句柄，避免 PID 复用或跨会话句柄越权。
-- shell 的 `ls/cat/stat/write/truncate/rm/mkdir/rmdir/run/runat/runenv` 均以当前会话身份打开；`write` 对不存在的路径以会话身份和 0644 创建。
+- shell 的 `ls/cat/stat/write/truncate/rm/mkdir/rmdir/run/runat/runenv/runw` 均以当前会话身份打开；`write` 对不存在的路径以会话身份和 0644 创建；`runw` 把带 `OPEN_WRITE` 的目录句柄交给声明了 `namespace.write` 的应用。
 
 ## 文件权限
 

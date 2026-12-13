@@ -1,0 +1,116 @@
+"""R8：flake 隔离清单与 QEMU 确定性参数。"""
+import datetime
+import os
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'tools'))
+sys.path.insert(0, str(ROOT / 'tests' / 'qemu'))
+import flake
+import qemu_test
+
+
+class FlakePolicy(unittest.TestCase):
+    def test_catalog_is_valid_and_empty_by_default(self):
+        self.assertEqual(flake.validate(flake.load(), flake.manifest_cases()), [])
+
+    def test_overdue_entry_returns_to_gate(self):
+        entries = [
+            {'case': 'qemu_net_test', 'owner': 'a', 'due': '2026-12-31',
+             'reason': 'timing'},
+            {'case': 'qemu_gui_test', 'owner': 'b', 'due': '2026-12-01',
+             'reason': 'timing'},
+        ]
+        active, overdue = flake.split_entries(entries, datetime.date(2026, 12, 13))
+        self.assertEqual([e['case'] for e in active], ['qemu_net_test'])
+        self.assertEqual([e['case'] for e in overdue], ['qemu_gui_test'])
+
+    def test_validate_rejects_bad_entries(self):
+        cases = flake.manifest_cases()
+        catalog = {'schema': flake.SCHEMA, 'entries': [
+            {'case': 'not_in_manifest', 'owner': '', 'due': '2026/12/31', 'reason': ''},
+            {'case': 'qemu_net_test', 'owner': 'a', 'due': '2026-12-31', 'reason': 'r'},
+            {'case': 'qemu_net_test', 'owner': 'a', 'due': '2026-12-31', 'reason': 'r'},
+        ]}
+        problems = flake.validate(catalog, cases)
+        self.assertTrue(any('未在 tests/manifest.json 登记' in line for line in problems), problems)
+        self.assertTrue(any('缺少 owner' in line for line in problems), problems)
+        self.assertTrue(any('due 不是 YYYY-MM-DD' in line for line in problems), problems)
+        self.assertTrue(any('重复隔离用例' in line for line in problems), problems)
+
+
+class QemuDeterminism(unittest.TestCase):
+    def args(self, enabled, smp=2):
+        old = os.environ.get('SF_QEMU_DETERMINISTIC')
+        try:
+            if enabled:
+                os.environ['SF_QEMU_DETERMINISTIC'] = '1'
+            else:
+                os.environ.pop('SF_QEMU_DETERMINISTIC', None)
+            return qemu_test.command(smp=smp)
+        finally:
+            if old is None:
+                os.environ.pop('SF_QEMU_DETERMINISTIC', None)
+            else:
+                os.environ['SF_QEMU_DETERMINISTIC'] = old
+
+    def test_deterministic_profile(self):
+        args = self.args(True)
+        self.assertEqual(args[args.index('-smp') + 1], '1')
+        self.assertIn('tcg,thread=single', args)
+        self.assertIn('shift=0,align=off,sleep=off', args)
+        self.assertIn('base=2026-01-01T00:00:00,clock=vm', args)
+        self.assertEqual(args[args.index('-seed') + 1], '1')
+
+    def test_default_profile_unchanged(self):
+        args = self.args(False)
+        self.assertEqual(args[args.index('-smp') + 1], '2')
+        self.assertNotIn('-icount', args)
+        self.assertNotIn('-seed', args)
+
+
+class FlakeHistory(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        self.temp = tempfile.TemporaryDirectory(prefix='flake-history-', dir=ROOT / 'build')
+        self.path = Path(self.temp.name) / 'flake-history.jsonl'
+
+    def tearDown(self):
+        assert str(self.path).startswith(str(ROOT / 'build'))
+        self.temp.cleanup()
+
+    def report(self, day, quarantined=0, total=10):
+        return {'generated': day, 'total_cases': total, 'quarantined': quarantined,
+                'flake_rate': round(quarantined / total, 4),
+                'quarantined_cases': ['qemu_gui_test'] if quarantined else [],
+                'active': [], 'overdue': []}
+
+    def test_record_and_window_summary(self):
+        flake.record(self.report('2026-11-01', 5), self.path)
+        flake.record(self.report('2026-11-20'), self.path)
+        flake.record(self.report('2026-12-13', 2), self.path)
+        summary = flake.history(self.path, 30, datetime.date(2026, 12, 13))
+        self.assertEqual(summary['runs'], 2)          # 11-14 起算，11-01 被窗口排除
+        self.assertEqual(summary['days_covered'], 2)
+        self.assertEqual(summary['max_flake_rate'], 0.2)
+        self.assertEqual(summary['latest_flake_rate'], 0.2)
+        self.assertEqual(summary['quarantined_cases'], ['qemu_gui_test'])
+
+    def test_window_edges_and_missing_days(self):
+        summary = flake.history(self.path, 30, datetime.date(2026, 12, 13))
+        self.assertEqual(summary['runs'], 0)
+        self.assertEqual(summary['missing_days'], 30)
+        with self.assertRaises(ValueError):
+            flake.history(self.path, 0, datetime.date(2026, 12, 13))
+
+    def test_malformed_lines_are_ignored(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_text('not json\n{"schema":"other","date":"2026-12-13"}\n', encoding='utf-8')
+        flake.record(self.report('2026-12-13'), self.path)
+        self.assertEqual(flake.history(self.path, 7, datetime.date(2026, 12, 13))['runs'], 1)
+
+
+if __name__ == '__main__':
+    unittest.main()

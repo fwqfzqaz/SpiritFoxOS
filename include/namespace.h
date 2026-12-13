@@ -50,6 +50,11 @@ int sf_ns_open(SfNamespace*,uint32_t,const char*,const char*,unsigned);
 int sf_ns_open_as(SfNamespace*,uint32_t,const char*,const char*,unsigned,uint32_t,uint32_t);
 int sf_ns_openat(SfNamespace*,uint32_t,uint32_t,const char*,unsigned);
 int sf_ns_openat_as(SfNamespace*,uint32_t,uint32_t,const char*,unsigned,uint32_t,uint32_t);
+/* Create a regular file beneath a directory handle. The handle must carry
+ * OPEN_WRITE: a read-only delegation can never manufacture new names. The
+ * new file is returned opened for writing (and reading when the delegation
+ * also carries OPEN_READ). */
+int sf_ns_createat_as(SfNamespace*,uint32_t,uint32_t,const char*,unsigned,uint32_t,uint32_t);
 int sf_ns_unlink(SfNamespace*,uint32_t,uint32_t,const char*);
 int sf_ns_unlink_as(SfNamespace*,uint32_t,uint32_t,const char*,uint32_t,uint32_t);
 int sf_ns_rmdir(SfNamespace*,uint32_t,uint32_t,const char*);

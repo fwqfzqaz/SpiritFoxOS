@@ -1,6 +1,6 @@
 # 路线图：以提高系统上限为方向
 
-更新日期：2026-11-28
+更新日期：2026-12-12
 
 ## 0. 文档定位
 
@@ -45,7 +45,7 @@
 | 网络连接 `SF_NET_CONN_MAX` | 8 |
 | 网络载荷 `SF_NET_CONN_PAYLOAD_MAX` | 240 B |
 | 应用镜像上限 `SF_IMAGE_MAX` | 8 MiB |
-| ABI 快照条目 | 742 |
+| ABI 快照条目 | 743 |
 | POSIX 运行时导出 | 19 |
 | 包导入项上限 `native_imports` | 32 |
 | 包导出项上限 `native_exports` | 64 |
@@ -66,6 +66,43 @@
 | 可靠性 | QEMU 故障注入；SFRWFS 掉电采样 | 1000 次掉电、72h soak、真机升级回滚 | E2 → E4 |
 
 可重复实测入口：`python3 tools/limits.py`（`make limits`）输出声明上限、宿主 IPC/存储基准与 QEMU 启动耗时，明细见 [STATUS](STATUS.md) 第 2.1 节。产品构建默认关闭启动自检（`SF_BOOT_SELFTEST=0`），实测 5.5 s 满足 ≤ 10 s 目标；`make test` 使用测试构建保留全部启动自检。
+
+### 2.1 足迹基线（R3）
+
+足迹门禁直接测量构建产物，不依赖编译器工具链：`python3 tools/limits.py --footprint-only`
+读取 `build/kernel.elf` 的 PT_LOAD 段与 `build/sf-*.sfmod` 的段描述符，并解析 `sf-init`
+清单中的 `resource_limits.memory` 声明。`python3 tools/limits_compare.py --footprint-only`
+以 `tests/footprint-baseline.json` 为基线：内核 text/rodata/data/BSS、模块代码段与常驻页
+增长超过 5% 即失败；`sf-init` 映像不得超过清单声明；新增或消失的模块必须显式更新基线。
+`make footprint` 是同一门禁的本地入口，Linux CI 在宿主测试后执行。
+
+<!-- BEGIN GENERATED:footprint -->
+<!-- 由 `python3 tools/docs_facts.py --write` 生成；来源：tests/footprint-baseline.json。请勿手改；更新基线需显式提交 `python3 tools/footprint.py --write-baseline` 的产物。 -->
+| 足迹 | 基线值 |
+| --- | --- |
+| 内核 text | 211326 B |
+| 内核 rodata | 42236 B |
+| 内核 data | 5432 B |
+| 内核 BSS | 30714568 B |
+| 内核映射合计 | 30973562 B |
+| `sf-init` 映像 / 清单声明 | 343765 B / 2097152 B |
+
+| 模块 | 代码段 | 常驻页 |
+| --- | --- | --- |
+| `sf-ahci.sfmod` | 4942 B | 3 |
+| `sf-fs.sfmod` | 64619 B | 75 |
+| `sf-gui-probe.sfmod` | 947 B | 1 |
+| `sf-init.sfmod` | 157765 B | 84 |
+| `sf-libsf.sfmod` | 19555 B | 7 |
+| `sf-native.sfmod` | 39061 B | 12 |
+| `sf-nvme.sfmod` | 4644 B | 4 |
+| `sf-persist.sfmod` | 64245 B | 102 |
+| `sf-time.sfmod` | 5252 B | 2 |
+| `sf-usb.sfmod` | 9477 B | 3 |
+| `sf-virtio-blk.sfmod` | 5280 B | 3 |
+| `sf-virtio-net.sfmod` | 20659 B | 8 |
+| `sf-wm.sfmod` | 35923 B | 12 |
+<!-- END GENERATED:footprint -->
 
 ## 3. 阶段计划
 
@@ -187,7 +224,98 @@
 - 文档（STATUS/ROADMAP/对应架构文档）与代码同步；
 - Linux 与 Windows CI 均为最新提交通过。
 
-## 5. 历史基线（M0–M7）
+第 5 节的修订提案不改变上述门禁，只在其上增加工作负载、足迹与真机证据三类检查。
+
+## 5. 路线修订提案（2026-12-12）
+
+### 5.0 现状判断
+
+U0 的“度量基础设施”已经收口：上限数字由 `tools/docs_facts.py` 生成，`limits` 有 PR 与 nightly 两档门禁，测试清单在 `tests/manifest.json`，fuzz 有 smoke 与 nightly，`doc_lint` 校验生成块。继续在同类工具上加码，收益已经很小。
+
+当前风险集中在三处：
+
+1. 四条上限线（容量、存储、硬件、图形）各自推进，但没有一个阶段对 GOALS 的 S1「开发终端」闭环负责；仓库里还没有终端模拟器、编辑器或文件管理器，TCP 也仍是一次性收发。
+2. E3/E4 依赖人工上机，真机矩阵、掉电与 72h soak 无法在提交级别复核，U4 的“第三方独立验证”缺少可重复的证据来源。
+3. “极简 Core 0”目前只是口头不变量：单映像 RW 预算已有，但内核 text/BSS、模块代码段与常驻页没有预算门；容量有数字，足迹没有。
+
+以下提案不新增纵向演示，只补证明链与被遗漏的上限。
+
+### 5.1 R1（P0）把 S1 工作负载闭环立为独立门禁
+
+- 问题：U2/U3/U4 按资源维度切分，可能全部“通过”却仍没有一条可日常使用的路径；S1 是 GOALS 的主场景，但终端、编辑器尚未存在。
+- 动作：在 U1 后增加 **U1.5 工作负载骨架**，只定义最小应用集合与预算：终端模拟器、编辑器、文件管理器，以及调用交叉编译产物的构建包装。每个 PR 跑 QEMU `workload` 场景：登录 → 打开终端 → 编辑并保存到 `/disk` → 运行编译产物 → TCP 拉取一次远端数据 → 退出。
+- 验收：该场景进入 `tests/manifest.json` 的 qemu 组并纳入聚合报告；运行时导出集按这个场景反推，而不是先扩导出集再找用途。E2 起步，U3 转 E3。
+- 约束：终端、编辑器、文件管理器都是 `.sfk` 应用，不塞进 `sf-init`；安装器同样按 `.sfk` 实现，通过能力模型获得块设备访问，不在引导器里做分区逻辑。
+- 现状（2026-12-13）：U1.5 骨架已落地。新增 `sf-edit.sfk`（`runw` 授予读写目录，创建/覆盖/追加文本）与 `sf-files.sfk`（只声明 `namespace.read`，经 `runat` 只读委派枚举目录并输出类型/大小）两个工作负载应用；新增显式 `namespace.write` 清单能力与 `runw <可写目录> <应用> [参数]` 委派，写权限只来自带 `OPEN_WRITE` 的父目录句柄（文件 RPC `OP_CREATE` → 命名空间 `OP_NS_CREATEAT=230`），普通 `run`/`runat` 仍只读。`tests/qemu/qemu_workload_test.py` 进入 qemu `system` 组并纳入聚合报告：登录 → 串口终端入口 → `sf-edit` 保存与追加到 `/disk` → `sf-files` 列表 → 运行编译产物 `hello.sfk` → TCP 拉取一次远端数据 → 退出，同时断言卷内容变化。**已知缺口**：尚无应用侧控制台读入与 surface 协议，终端模拟器暂以串口 shell 作为会话入口，待 U2 图形/输入可用后替换。
+
+### 5.2 R2（P0）建立可重复的 E3 硬件实验室
+
+- 问题：U0 退出条件只要求“1 台真机能启动”，U3 要求“≥ 2 台真机矩阵”，但没有描述证据如何自动产生；手工串口截图无法支撑 U4 的第三方验证。
+- 动作：定义硬件实验室契约：至少 2 台参考机（Intel/AMD 各一）、串口转 USB 日志、可控电源（继电器或 vPro/AMT）、USB 或 PXE 部署镜像、自动采集启动日志与测试 JSON；nightly 跑真机冒烟（启动 → RTC → NVMe/AHCI 读写 → USB HID → 网络 → 关机重启），结果写入 `build/results/hardware/`，并记录机型、固件版本与 BIOS 设置。
+- 验收：任一提交都能回答“哪台机器、哪个固件、哪次运行通过或失败”；失败保留串口尾部与 panic 记录。这是 U4 的前置条件，不是 U4 的收尾工作。
+
+### 5.3 R3（P1）内核与模块足迹预算
+
+- 问题：`limits` 量化了容量与延迟，但没有量化“极简”：内核 text/data/BSS、`sf-init` 的清单内存预算（2 MiB）与实际映像体积、各 `.sfmod` 代码段与常驻页、启动包大小都没有门禁，功能提交可以静默把内核养大。
+- 动作：`tools/limits.py` 增加 `footprint` 一节，从构建产物直接测量；设三档预算：内核镜像不超过当前基线 + 5%、`sf-init` 映像不超过清单声明、模块代码段与常驻页各自成表；超出必须在 PR 中说明理由并显式更新基线。
+- 验收：足迹表与容量表一起进入 ROADMAP/STATUS 的生成块；CI 对超阈值增长失败。E1。
+- 现状（2026-12-13）：已落地。新增 `tools/footprint.py` 解析 `build/kernel.elf` PT_LOAD 段与 `build/sf-*.sfmod` 段描述符，`tools/limits.py --footprint-only` 输出足迹，`tools/limits_compare.py --footprint-only` 以 `tests/footprint-baseline.json` 执行 5% 增长门与 `sf-init` 声明预算门；`make footprint` 与 Linux CI 的 Footprint gate 使用同一入口，生成块已进入 ROADMAP/STATUS 第 2 节。
+
+### 5.4 R4（P1）统一块设备与中断模型，补齐 USB 存储
+
+- 问题：virtio-blk、AHCI、NVMe 各自实现半块读改写、FLUSH、错误映射与重试，语义靠人工对齐；NVMe 使用轮询，IOMMU 未做 MSI 重映射，也没有 MSI/MSI-X 抽象。GOALS 要求 USB 键盘/鼠标/存储热插拔，路线图只写了 HID。
+- 动作：
+  1. 定义 ring 3 内部的块请求接口（提交/完成/取消、扇区大小、FLUSH、错误码）与 IRQ/MSI 向量申请接口，驱动只保留寄存器与 DMA 差异；
+  2. 建立驱动一致性套件：同一组向量（512/4096 扇区、半块写、FLUSH 悬挂、EIO 注入、热移除、并发队列）对四个驱动各跑一遍；
+  3. 增加 USB BOT/SCSI 存储，纳入同一套件。
+- 验收：新增驱动只实现差异部分即可通过一致性套件；MSI-X 至少在一个网卡或 NVMe 路径上启用并有 INTx 回退；E2 → E3。
+
+### 5.5 R5（P1）时间与电源成为正式平台服务
+
+- 问题：代码中只有 `SYS_SHUTDOWN` 写 ACPI 端口，没有 RTC/墙钟读取，也没有 ACPI reset（重启）。GOALS 的 G1 与验收矩阵明确要求 RTC 与关机/重启，路线图没有归属。
+- 动作：启动期用 UEFI RuntimeServices `GetTime` 建立墙钟基线，运行期由模块读取 CMOS/RTC 并处理闰年与时区偏移；区分 monotonic、boottime、realtime 三个时钟域，并定义失败语义（RTC 不可用时返回明确错误而非猜值）；补 ACPI reset register 与键盘控制器回退。
+- 验收：跨重启时间正确，断电后不回退到构建时间，无 RTC 机型明确降级；错误码与回收路径进入失败语义表。E2 → E3。
+- 状态：已完成（2026-12-13）。UEFI `GetTime` 建立基线；ring 3 `sf-time` 授权后经 `SYS_PORT_IO` 直接读取 CMOS 并自行处理 UIP、双读、BCD/世纪/闰年与时区，再用 `SYS_CLOCK_ANCHOR` 锚定 realtime；内核只保留三时钟域、端口准入、`SYS_PLATFORM_INFO` 平台事实与重启；`SYS_REBOOT` 走 ACPI reset→0xCF9→i8042→三重故障回退；`test_time`、`test_platform_syscall` 与 `qemu_platform_test` 覆盖 CMOS 采集、端口准入、跨重启时间与重启路径。
+
+### 5.6 R6（P1）Secure Boot 信任链前置探针
+
+- 问题：现有签名只覆盖包，文档明确说明“不是 UEFI Secure Boot”；路线图把 Secure Boot 放在 U4。信任链会反向约束引导器实现、密钥存储与升级流程，放到最后做代价最高。
+- 动作：在 U1 做一次限时探针，回答三个问题：走 shim 还是自签 KEK 注册；dbx 更新与密钥轮换由谁负责；包签名与镜像签名如何分层。同期把发布物分成 development bundle 与 release bundle，release 包禁止包含开发公钥、默认账户与测试结果。
+- 验收：OVMF 开启 Secure Boot 后签名 `BOOTX64.EFI` 可启动、未签名被拒；一次密钥轮换演练通过；发布门能拒绝开发信任材料。探针结论写入 [TRUST](../architecture/TRUST.md)，U4 只做产品化。
+
+### 5.7 R7（P1）可写卷 v2 的格式决策门与模型测试
+
+- 问题：SFRWFS1 上限 256 MiB / 1024 inode，目标 100 GiB / 100k 文件，是 400 倍与 100 倍的跃迁。现有测试是确定性变异与固定掉电点，不能证明任意操作序列在任意崩溃点后仍满足 fsck 不变量。
+- 动作：编码前先过格式决策门：盘上版本与兼容策略、空间分配结构（extent 或 B-tree）、inode 与目录规模、v1→v2 迁移与回滚、fsck 等价性。实现时用参考模型做基于模型的测试：随机操作序列对内存参考模型执行，在每次写入后注入崩溃，重启后校验 fsck 不变量与已提交前缀。
+- 验收：100 GiB / 100k 文件场景在 QEMU 与真机各跑通；模型测试固定种子可复现，崩溃点覆盖率有统计。E2 → E3/E4。
+
+### 5.8 R8（P2）失败语义目录与 QEMU 确定性
+
+- 问题：架构不变量 4 要求每个接口有上限、超时、错误码与回收路径，但没有可审计的清单；QEMU 场景多且依赖 TCG 时序，flake 会侵蚀门禁可信度。
+- 动作：从 `include/sf.h`、包清单与 `tests/manifest.json` 生成失败语义表（接口 → 上限 → 错误码 → 回收 → 测试），新增接口缺项即失败；QEMU 增加确定性模式（固定种子、单 vCPU、固定时钟基准），flake 进入带负责人与到期日的隔离清单，超期未修自动回到门禁。
+- 验收：新增 `SYS_*`/`OP_*` 无法绕过该表；连续 30 天的 flake 率与隔离项可查。E1。
+- 现状（2026-12-13）：目录门禁与 30 天账本均已落地。`tools/failure_semantics.py` 枚举
+  `include/sf.h` 与 `include/namespace_protocol.h` 的全部 192 个 `SYS_*`/`OP_*`，
+  要求 `tests/failure-semantics.json` 为每个接口登记上限、错误码、回收路径与
+  测试，并核对 `tools/package/sfpack.py` 的包清单导入/导出上限；缺项、重复、
+  未知符号、未定义错误码/常量/测试或包上限漂移均失败。生成表进入
+  [实现边界与 ABI](../architecture/IMPLEMENTATION.md)，`make failure-semantics`
+  与 Linux CI 使用同一入口，`doc_lint --check-generated` 同时校验表的新鲜度。
+  QEMU 增加 `--deterministic`（单 vCPU、`-icount`、固定时钟基准与种子）；
+  `tests/flake-quarantine.json` 记录负责人与到期日，未到期用例跳过并留证，
+  到期自动回到门禁，`tools/flake.py --check/--report` 输出隔离项与当前 flake 率。
+  每次聚合运行把 `date/total_cases/quarantined/flake_rate/quarantined_cases/active/overdue`
+  追加到 `build/flake-history.jsonl`，`tools/flake.py --history 30` 给出窗口内的
+  运行次数、缺失日期、峰值/均值/最新 flake 率与隔离项状态；Linux CI 上传该账本，
+  连续 30 天的 flake 率与隔离项因此可查。
+
+### 5.9 执行顺序与明确不做
+
+新增后的顺序：R2（硬件实验室）与 R1（工作负载骨架）并行启动；R3、R5、R8 作为持续门禁随 U0 收尾（R3、R5 已完成）；R4、R6、R7 在 U2/U3 开始前完成决策或探针。
+
+明确不做：不为凑演示再加纵向切片；不在 v1.0 前做 GPU、Wi-Fi、音频、ARM/RISC-V；不把终端、编辑器、安装器写进 `sf-init` 或内核；不在没有参考真机证据时宣称 E3。
+
+## 6. 历史基线（M0–M7）
 
 M0–M7 是早期纵向切片，用于组织实现，不代表产品完成度。详细证据见 [PROGRESS](PROGRESS.md)。
 

@@ -25,10 +25,20 @@ jobs:
         run: python3 tools/test.py --host-only
       - name: Coverage-guided fuzz smoke (60 s)
         run: python3 tools/fuzz.py --smoke
+      - name: Rebuild product image for limits/footprint gates
+        run: python3 tools/build.py
       - name: Limits gate (host-only)
         run: |
           python3 tools/limits.py --host-only --json build/limits-pr.json
           python3 tools/limits_compare.py --current build/limits-pr.json
+      - name: Footprint gate (R3)
+        run: |
+          python3 tools/limits.py --footprint-only --json build/footprint.json
+          python3 tools/limits_compare.py --current build/footprint.json --footprint-only
+      - name: Failure semantics gate (R8)
+        run: python3 tools/failure_semantics.py --check
+      - name: Flake quarantine gate (R8)
+        run: python3 tools/flake.py --check
       - name: Documentation drift gate
         run: python3 tools/doc_lint.py --check-generated
       - name: Drop per-job summary before upload
@@ -43,6 +53,9 @@ jobs:
             build/results/
             build/test-results.partial.json
             build/limits-pr.json
+            build/footprint.json
+            build/flake-report.json
+            build/flake-history.jsonl
             build/fuzz/crashes/
             build/esp/EFI/BOOT/BOOTX64.EFI
 
@@ -108,4 +121,6 @@ jobs:
           name: spiritfoxos-release-evidence
           path: |
             build/release-evidence.json
+            build/flake-report.json
+            build/flake-history.jsonl
             build/results/summary.json

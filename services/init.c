@@ -55,6 +55,7 @@ long sf_main(const SfBootArgs*a,size_t size){
  sf_selftest_lifecycle();
 #endif
  sf_storage_init(&manager,sf_ns_default(),spawn_storage_package);sf_assert(!namespace_setup(),"namespace service and volatile tree initialized");identity_setup();
+ {int time=time_start();if(!time)sf_log("time: READY\n");else if(time!=SF_NOT_FOUND){sf_log("TIME UNAVAILABLE code=");sf_number(-time);sf_log("\n");}}
 #if SF_BOOT_SELFTEST
  sf_selftest_objects();
 #endif

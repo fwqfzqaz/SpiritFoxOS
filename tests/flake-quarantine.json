@@ -1,0 +1,5 @@
+{
+  "schema": "spiritfoxos-flake-quarantine-v1",
+  "note": "QEMU flake 隔离清单（路线图 R8）。case 必须是 tests/manifest.json 已登记用例；owner 与 due（YYYY-MM-DD）必填。到期后条目不再跳过，自动回到门禁。",
+  "entries": []
+}

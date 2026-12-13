@@ -1,0 +1,109 @@
+{
+ "schema": "spiritfoxos-footprint-v1",
+ "growth_limit": 0.05,
+ "kernel": {
+  "text_bytes": 211326,
+  "rodata_bytes": 42236,
+  "data_bytes": 5432,
+  "bss_bytes": 30714568,
+  "mapped_bytes": 30973562
+ },
+ "modules": {
+  "sf-ahci.sfmod": {
+   "file_bytes": 16488,
+   "code_bytes": 4942,
+   "resident_bytes": 9853,
+   "resident_pages": 3,
+   "declared_bytes": 131072
+  },
+  "sf-fs.sfmod": {
+   "file_bytes": 77976,
+   "code_bytes": 64619,
+   "resident_bytes": 303111,
+   "resident_pages": 75,
+   "declared_bytes": 2097152
+  },
+  "sf-gui-probe.sfmod": {
+   "file_bytes": 8472,
+   "code_bytes": 947,
+   "resident_bytes": 1123,
+   "resident_pages": 1,
+   "declared_bytes": 131072
+  },
+  "sf-init.sfmod": {
+   "file_bytes": 180608,
+   "code_bytes": 157765,
+   "resident_bytes": 343765,
+   "resident_pages": 84,
+   "declared_bytes": 2097152
+  },
+  "sf-libsf.sfmod": {
+   "file_bytes": 28944,
+   "code_bytes": 19555,
+   "resident_bytes": 25479,
+   "resident_pages": 7,
+   "declared_bytes": 131072
+  },
+  "sf-native.sfmod": {
+   "file_bytes": 49432,
+   "code_bytes": 39061,
+   "resident_bytes": 46053,
+   "resident_pages": 12,
+   "declared_bytes": 262144
+  },
+  "sf-nvme.sfmod": {
+   "file_bytes": 16496,
+   "code_bytes": 4644,
+   "resident_bytes": 13594,
+   "resident_pages": 4,
+   "declared_bytes": 131072
+  },
+  "sf-persist.sfmod": {
+   "file_bytes": 74040,
+   "code_bytes": 64245,
+   "resident_bytes": 417501,
+   "resident_pages": 102,
+   "declared_bytes": 524288
+  },
+  "sf-time.sfmod": {
+   "file_bytes": 16488,
+   "code_bytes": 5252,
+   "resident_bytes": 5464,
+   "resident_pages": 2,
+   "declared_bytes": 131072
+  },
+  "sf-usb.sfmod": {
+   "file_bytes": 20584,
+   "code_bytes": 9477,
+   "resident_bytes": 10950,
+   "resident_pages": 3,
+   "declared_bytes": 131072
+  },
+  "sf-virtio-blk.sfmod": {
+   "file_bytes": 16504,
+   "code_bytes": 5280,
+   "resident_bytes": 11084,
+   "resident_pages": 3,
+   "declared_bytes": 131072
+  },
+  "sf-virtio-net.sfmod": {
+   "file_bytes": 32920,
+   "code_bytes": 20659,
+   "resident_bytes": 28906,
+   "resident_pages": 8,
+   "declared_bytes": 131072
+  },
+  "sf-wm.sfmod": {
+   "file_bytes": 45160,
+   "code_bytes": 35923,
+   "resident_bytes": 45797,
+   "resident_pages": 12,
+   "declared_bytes": 262144
+  }
+ },
+ "init": {
+  "file": "sf-init.sfmod",
+  "image_bytes": 343765,
+  "declared_bytes": 2097152
+ }
+}

@@ -107,6 +107,8 @@ runat /disk/etc readprobe.sfk       # 相对读取 readme.txt
 
 授予的目录只有 `OPEN_READ | OPEN_DIRECTORY`。应用通过 `OP_ROOT` 取得自己的命名空间句柄，再使用 `OP_OPENAT` 打开相对文件或子目录。绝对 `OP_OPEN` 仍只允许 `/dev/console` 的写模式；没有隐含的全局文件根或当前工作目录。`fileprobe.sfk`、`readprobe.sfk` 是两个实际隔离应用，分别读取 `notes`、`readme.txt`，并验证路径逃逸、伪造句柄及写权限放大被拒绝。
 
+`runw <绝对目录> <应用> [参数]` 是显式可写委派：应用除 `namespace.read` 外还必须在签名清单中声明 `namespace.write`，授予的目录为 `OPEN_READ | OPEN_WRITE | OPEN_DIRECTORY`。写位只随这条显式委派出现，普通 `run`、`runat`、`runenvat` 不授予，也不会因为清单声明了 `namespace.write` 自动获得目录。委派根的每一层目录仍按 uid/gid 与九位 rwx 做执行/写检查；创建后返回的新句柄按目录的读位与写位打开，不能放大到委派目录之外的路径。
+
 sf-init 在创建进程前验证目录、保留打开描述和挂载引用；包验证、能力策略、运行时或进程创建失败会释放预留对象。创建成功后由服务把这个尚未公开的句柄绑定到新 PID，并登记进程；应用不能自行选择 PID 或绑定句柄。服务以内核返回的真实 IPC 发送者查找所有者，不接受消息中自报的身份。
 
 当前通过根服务 RPC 引导目录句柄，`BootArgs.root_cap` 仍为 0；该句柄不是可调用内核端点的能力整数。BootArgs 和内核消息布局保持不变，完整独立 namespace/SDK 与能力传递 ABI 仍属后续工作。
@@ -119,6 +121,7 @@ sf-init 在创建进程前验证目录、保留打开描述和挂载引用；包
 | --- | --- | --- |
 | `OP_ROOT (20)` | 无额外字段 | status=0，handle 为显式授予的目录；未授予或已关闭返回 SF_DENIED |
 | `OP_OPENAT (19)` | handle=本进程目录；data=相对 UTF-8 路径；length 包含唯一末尾 NUL；mode=打开模式 | status=0，handle=新的进程内句柄 |
+| `OP_CREATE (16)` | handle=带 `OPEN_WRITE` 的目录；data=扁平文件名（含唯一末尾 NUL，不含 `/`）；mode=权限位 0001–0777 | status=0，handle 为以委派读/写位打开的新句柄；已存在返回 SF_BUSY |
 | `OP_ENUMERATE (18)` | handle=可读目录；length=输出容量，最多 256 | status 与 length 为实际字节数，data 为直接子节点名称，每项以换行结束 |
 | `OP_ENUMERATE_AT (27)` | handle=可读目录；offset=零基子项序号；length=输出容量 | status 与 length 为单个名称字节数（含末尾 NUL），0 表示目录结束；容量不足返回 SF_NO_SPACE |
 | `OP_STAT (23)` | handle=本进程有效句柄；length=0 | status=0，length=32，data为下述固定元数据；handle不变，错误length=0 |
@@ -127,9 +130,11 @@ sf-init 在创建进程前验证目录、保留打开描述和挂载引用；包
 | `OP_TRUNCATE (21)` | handle=可写普通文件；offset=新的 64 位长度 | status=0；只读目录派生的文件拒绝此操作，详见 `NAMESPACE.md` |
 | `OP_READ/WRITE/CLOSE/SEEK/POLL` | 沿用现有文件句柄协议 | 权限、独立偏移、dup、挂载失效与退出清理沿用同一实现 |
 
-`OPEN_READ=1`、`OPEN_WRITE=2` 是权限；`OPEN_NONBLOCK=4` 保留现有行为；`OPEN_DIRECTORY=8` 要求目标实际是目录，不会增加访问权限。`sf_ns_openat` 的目标读写位必须是父目录权限的子集。信任域内的服务可用可写目录进一步衰减权限，应用的 shell 委派目前始终只读。
+`OPEN_READ=1`、`OPEN_WRITE=2` 是权限；`OPEN_NONBLOCK=4` 保留现有行为；`OPEN_DIRECTORY=8` 要求目标实际是目录，不会增加访问权限。`sf_ns_openat` 的目标读写位必须是父目录权限的子集。信任域内的服务可用可写目录进一步衰减权限：`run`/`runat` 委派只读，`runw` 委派读写。
 
 同一目录反复打开文件得到独立偏移；dup 仍共享一个打开描述。打开子目录后再相对打开，继续执行权限衰减。读取、写入与列目录在使用句柄时也检查权限，不靠隐藏路径替代授权。
+
+`OP_CREATE` 只在委派目录内创建普通文件：父句柄必须带 `OPEN_WRITE`，文件名为单层扁平名，已存在返回 `SF_BUSY`；不提供 `mkdir`、`O_CREAT` 或 `O_TRUNC` 语义。控制层把该请求翻译为命名空间 `OP_NS_CREATEAT=230`，服务端在挂载到可写卷的目录上先落盘创建 inode、再以 `OPEN_WRITE`（并按委派读位追加载位）打开新句柄；落盘失败时不写入命名空间节点，树里不会留下半成品。
 
 ### 所有者与模式权限
 
@@ -149,6 +154,8 @@ sf-init 在创建进程前验证目录、保留打开描述和挂载引用；包
 ### 验证
 
 `tests/host/test_openat.c` 直接链接真实命名空间实现，108 条检查覆盖目录类型、相对路径、所有者与 generation、权限衰减、Unicode/长度边界、独立和共享偏移、父关闭、进程回收、排空拒绝、描述与退休句柄容量，以及失败时挂载引用不泄漏。
+
+`tests/host/test_namespace_mutations.c` 与 `test_namespace_control.c` 覆盖 `OP_NS_CREATEAT` 的两层路径：只读父句柄/逃逸路径/缺失父目录拒绝、成功创建后的类型与读写位、重复创建 `SF_BUSY`，以及客户端 `sf_nsc_createat` 的句柄提交；`test_file_rpc.c` 覆盖 `OP_CREATE` 的平坦名、模式与只读根拒绝；`test_launch_policy.c` 验证读/写位分别要求 `namespace.read` 与 `namespace.write`。`tests/qemu/qemu_workload_test.py` 在真实可写卷上跑完整的创建、追加与枚举。
 
 包测试增加签名请求能力用例，验证十种数组/类型/精确匹配情况以及错误公钥拒绝。`tests/qemu/qemu_openat_test.py` 在 legacy 和 VT-d/modern 各启动一个真实 VM：普通运行拒绝目录访问，显式运行成功，连续 40 次故意遗留文件句柄仍可卸载，页故障/超时回收后驱动可重启并重新读取。已有可写盘安全 VM 另验证 `/persist/notes` 的只读委派、盘字节不变及驱动死亡后的读失败。
 

@@ -94,6 +94,18 @@ int main(void){
  CHECK(!sf_ns_unlink_as(&ns,1,(uint32_t)dirh,"file",0,0));
  CHECK(fake.removes==2&&fake.directory==0&&!exists("/disk/file"));
  CHECK(!sf_ns_close(&ns,1,(uint32_t)dirh));
+ /* createat：新增名字需要 OPEN_WRITE 目录授权，只读句柄被拒绝。 */
+ int rw=open_dir("/disk",0,1),roh=open_dir("/disk",0,0);CHECK(rw>0&&roh>0);
+ unsigned calls=fake.calls,creates=fake.creates;
+ CHECK(sf_ns_createat_as(&ns,1,(uint32_t)roh,"denied",0644,0,0)==SF_DENIED);
+ CHECK(fake.calls==calls);
+ CHECK(sf_ns_createat_as(&ns,1,(uint32_t)rw,"../escape",0644,0,0)==SF_INVALID);
+ CHECK(sf_ns_createat_as(&ns,1,(uint32_t)rw,"made/dir",0644,0,0)==SF_NOT_FOUND);
+ int made=sf_ns_createat_as(&ns,1,(uint32_t)rw,"made",0640,0,0);
+ CHECK(made>0&&fake.creates==creates+1&&fake.mode==0640&&!strcmp(fake.from,"/disk/made"));
+ CHECK(!sf_ns_stat(&ns,1,(uint32_t)made,&st)&&st.type==NODE_DISK&&st.mode==(OPEN_READ|OPEN_WRITE));
+ CHECK(!sf_ns_close(&ns,1,(uint32_t)made));
+ CHECK(!sf_ns_close(&ns,1,(uint32_t)rw)&&!sf_ns_close(&ns,1,(uint32_t)roh));
  /* Rename requires the runtime hook and a writable formatted node. */
  sf_ns_dir_backend(&ns,0);
  CHECK(sf_ns_rename(&ns,1,"/disk/new","/disk/other")==SF_READ_ONLY);
@@ -137,6 +149,10 @@ int main(void){
  CHECK(sf_ns_create_owned(&ns,"/disk/private/no",NODE_DIR,0,6,6,0755)==SF_DENIED);
  CHECK(!sf_ns_create_owned(&ns,"/disk/private/yes",NODE_DIR,0,5,5,0755));
  int ph=open_dir("/disk/private",5,1);CHECK(ph>0);
+ CHECK(sf_ns_createat_as(&ns,1,(uint32_t)ph,"no",0644,6,6)==SF_DENIED);
+ int note=sf_ns_createat_as(&ns,1,(uint32_t)ph,"note",0644,5,5);
+ CHECK(note>0&&!sf_ns_close(&ns,1,(uint32_t)note));
+ CHECK(!sf_ns_unlink_as(&ns,1,(uint32_t)ph,"note",5,5));
  CHECK(sf_ns_rmdir_as(&ns,1,(uint32_t)ph,"yes",6,6)==SF_DENIED);
  CHECK(!sf_ns_rmdir_as(&ns,1,(uint32_t)ph,"yes",5,5));
  CHECK(!sf_ns_close(&ns,1,(uint32_t)ph));

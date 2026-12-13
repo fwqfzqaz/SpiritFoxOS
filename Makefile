@@ -21,8 +21,8 @@ DEVICE ?=
 BUILD_ARGS := $(if $(strip $(TRUST_POLICY)),--trust-policy "$(TRUST_POLICY)")
 
 .PHONY: help all bootstrap setup build image test test-host test-reuse test-group \
-        run run-persist run-iommu qemu-test qemu-list limits limits-pr \
-        docs-facts doc-lint \
+        run run-persist run-iommu qemu-test qemu-list limits limits-pr footprint \
+        failure-semantics flake-check test-deterministic docs-facts doc-lint \
         usb-status usb-deploy usb-collect \
         release dist inspect show-trust \
         check-build check-toolchain clean distclean clean-tools
@@ -69,8 +69,22 @@ limits-pr: check-toolchain ## PR 门：宿主 limits + 与入库基线比较
 	$(PYTHON) tools/limits.py --host-only --json $(BUILD_DIR)/limits-pr.json
 	$(PYTHON) tools/limits_compare.py --current $(BUILD_DIR)/limits-pr.json
 
+footprint: build ## 足迹门：产品构建后测量内核/模块足迹并与入库基线比较（R3）
+	$(PYTHON) tools/limits.py --footprint-only --json $(BUILD_DIR)/footprint.json
+	$(PYTHON) tools/limits_compare.py --current $(BUILD_DIR)/footprint.json --footprint-only
+
+failure-semantics: ## 失败语义门（R8）：校验 SYS_*/OP_* 目录与生成表
+	$(PYTHON) tools/failure_semantics.py --check
+
+flake-check: ## QEMU flake 隔离清单门（R8）：负责人、到期日与用例有效性
+	$(PYTHON) tools/flake.py --check
+
+test-deterministic: check-toolchain ## QEMU 确定性模式：单 vCPU、固定时钟/种子（R8）
+	$(PYTHON) tools/test.py --deterministic $(TEST_ARGS)
+
 docs-facts: ## 从源码/ABI 刷新文档事实块
 	$(PYTHON) tools/docs_facts.py --write
+	$(PYTHON) tools/failure_semantics.py --write
 
 doc-lint: ## 检查生成事实块与陈旧数字声明
 	$(PYTHON) tools/doc_lint.py --check-generated

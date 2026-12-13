@@ -1,0 +1,707 @@
+{
+  "schema": "spiritfoxos-failure-semantics-v1",
+  "package": {
+    "imports_max": 32,
+    "exports_max": 64
+  },
+  "groups": [
+    {
+      "id": "core-lifecycle",
+      "service": "Core 0 启动/日志/退出",
+      "symbols": [
+        "SYS_EXIT",
+        "SYS_YIELD",
+        "SYS_LOG",
+        "SYS_TICKS",
+        "SYS_CONSOLE_READ",
+        "SYS_SHUTDOWN",
+        "SYS_BOOTLOG"
+      ],
+      "limit": "启动日志缓冲 SF_BOOTLOG_BYTES=8192 B；串口输入队列 256 B；日志环形缓冲有界，最旧在前",
+      "errors": [
+        "SF_INVALID",
+        "SF_DENIED",
+        "SF_NO_SPACE"
+      ],
+      "reclaim": "调用不保留内核对象；SYS_BOOTLOG 只复制快照；SYS_SHUTDOWN 不返回；控制台读取失败不消费输入",
+      "tests": [
+        "qemu_test.memory_128",
+        "qemu_user_test",
+        "test_ipc_stats"
+      ]
+    },
+    {
+      "id": "platform-time-power",
+      "service": "Core 0 平台时间与电源",
+      "symbols": [
+        "SYS_CLOCK_GET",
+        "SYS_PLATFORM_INFO",
+        "SYS_CLOCK_ANCHOR",
+        "SYS_PLATFORM_GRANT",
+        "SYS_REBOOT"
+      ],
+      "limit": "时钟三域只读；平台事实 16 B 且仅 PID1 或持有 platform.rtc 授权的模块可读；CMOS 端口仅向该授权开放 8 位索引写/数据读且索引限于时间字段与世纪寄存器；锚点墙钟限制在 2000-01-01..9999-12-31，时区偏移限制在 ±1440 分钟；重启仅 PID1",
+      "errors": [
+        "SF_INVALID",
+        "SF_DENIED",
+        "SF_NOT_FOUND",
+        "SF_TIMEOUT",
+        "SF_BUSY",
+        "SF_BAD_FORMAT",
+        "SF_DEVICE_GONE"
+      ],
+      "reclaim": "查询不分配对象；否定/超时/校验失败不修改锚点；平台授权随目标任务槽位回收；重启路径按 ACPI reset→0xCF9→i8042→三重故障回退，不静默返回成功",
+      "tests": [
+        "test_time",
+        "test_platform_syscall",
+        "qemu_platform_test"
+      ]
+    },
+    {
+      "id": "legacy-reserved",
+      "service": "Core 0 保留编号",
+      "symbols": [
+        "SYS_POINTER_READ",
+        "SYS_INPUT_INJECT",
+        "SYS_POINTER_EVENT",
+        "SYS_AUX_IO",
+        "SYS_MAP_TEST"
+      ],
+      "limit": "保留编号，不提供新语义；SYS_MAP_TEST 恒定拒绝；输入由 ring 3 驱动经 IPC 投递",
+      "errors": [
+        "SF_INVALID",
+        "SF_DENIED"
+      ],
+      "reclaim": "不分配页、能力或设备；拒绝路径不改变调用者状态",
+      "tests": [
+        "test_cap_limit",
+        "qemu_security_test"
+      ]
+    },
+    {
+      "id": "task-lifecycle",
+      "service": "Core 0 任务生命周期",
+      "symbols": [
+        "SYS_SPAWN",
+        "SYS_KILL",
+        "SYS_TASK_STATUS",
+        "SYS_SPAWN_LIMITED",
+        "SYS_SPAWN_GRANT",
+        "SYS_SPAWN_REDEEM",
+        "SYS_CAPACITY_INFO"
+      ],
+      "limit": "SF_MAX_TASKS=256；预算由启动页框数按 frames/128 推导并夹在 8..256；SYS_CAPACITY_INFO 只读",
+      "errors": [
+        "SF_DENIED",
+        "SF_INVALID",
+        "SF_NO_SPACE",
+        "SF_BUSY",
+        "SF_NOT_FOUND"
+      ],
+      "reclaim": "退出/被杀回收页框、能力、内核栈与线程；一次性票据在兑现或过期后失效；失败不创建半成品地址空间",
+      "tests": [
+        "test_task_pid",
+        "test_capacity",
+        "test_spawn_grant",
+        "qemu_capacity_test"
+      ]
+    },
+    {
+      "id": "task-policy",
+      "service": "Core 0 任务预算",
+      "symbols": [
+        "SYS_TASK_PRIORITY",
+        "SYS_TASK_CAP_LIMIT",
+        "SYS_TASK_PAGE_LIMIT",
+        "SYS_TASK_CPU_BUDGET"
+      ],
+      "limit": "SF_CAP_LIMIT_MAX=32；SF_PAGE_LIMIT_MAX=4096；优先级 SF_PRIORITY_MIN..SF_PRIORITY_MAX；CPU 窗口 SF_CPU_WINDOW_TICKS=100",
+      "errors": [
+        "SF_INVALID",
+        "SF_DENIED",
+        "SF_NO_SPACE"
+      ],
+      "reclaim": "调低上限不回收已持有资源；超限请求拒绝且不改变配置；查询不改变状态",
+      "tests": [
+        "test_cap_limit",
+        "test_memory_quota",
+        "test_page_limit",
+        "qemu_page_quota_test"
+      ]
+    },
+    {
+      "id": "threads",
+      "service": "Core 0 线程与 futex",
+      "symbols": [
+        "SYS_THREAD_CREATE",
+        "SYS_THREAD_LIMIT",
+        "SYS_SET_FSBASE",
+        "SYS_FUTEX"
+      ],
+      "limit": "SF_MAX_THREADS=1024；每任务线程上限 SF_THREAD_LIMIT_MAX=32；栈 SF_THREAD_STACK_BYTES=65536",
+      "errors": [
+        "SF_NO_SPACE",
+        "SF_INVALID",
+        "SF_DENIED",
+        "SF_TIMEOUT"
+      ],
+      "reclaim": "线程退出回收用户/内核栈与 TLS；clear_tid 清零并唤醒；futex 等待不持有内核对象",
+      "tests": [
+        "test_threads",
+        "qemu_fpu_test",
+        "qemu_priority_test"
+      ]
+    },
+    {
+      "id": "ipc",
+      "service": "Core 0 端点与消息",
+      "symbols": [
+        "SYS_EP_CREATE",
+        "SYS_SEND",
+        "SYS_RECV",
+        "SYS_SEND_CANCEL",
+        "SYS_IPC_STATS"
+      ],
+      "limit": "SF_ENDPOINT_SLOTS=64；SF_MSG_BYTES=4096；每端点 8 条有界队列；每任务 SF_CAP_LIMIT_MAX=32 句柄",
+      "errors": [
+        "SF_WOULD_BLOCK",
+        "SF_TIMEOUT",
+        "SF_BUSY",
+        "SF_DENIED",
+        "SF_STALE_HANDLE",
+        "SF_REVOKED",
+        "SF_EVENT_OVERFLOW",
+        "SF_INVALID"
+      ],
+      "reclaim": "关闭最后引用回收端点；撤销清空排队能力；取消只撤回本发送；统计只读不分配",
+      "tests": [
+        "test_ipc",
+        "test_ipc_budget",
+        "test_ipc_cancel",
+        "test_ipc_stats",
+        "qemu_ipc_cancel_test",
+        "qemu_ipc_stats_test"
+      ]
+    },
+    {
+      "id": "capabilities",
+      "service": "Core 0 能力句柄",
+      "symbols": [
+        "SYS_CAP_DERIVE",
+        "SYS_CAP_CLOSE",
+        "SYS_CAP_REVOKE",
+        "SYS_CAP_REVOKE_BRANCH"
+      ],
+      "limit": "SF_CAP_LIMIT_MAX=32；权利 SEND/RECV/DELEGATE 只减不增；句柄 generation 校验",
+      "errors": [
+        "SF_DENIED",
+        "SF_STALE_HANDLE",
+        "SF_REVOKED",
+        "SF_NO_SPACE",
+        "SF_INVALID"
+      ],
+      "reclaim": "关闭/撤销回收本分支与后代；已授出子能力不级联；父与兄弟引用保持有效",
+      "tests": [
+        "test_cap_limit",
+        "test_ipc_revocation",
+        "test_ipc_branch",
+        "qemu_ipc_revocation_test",
+        "qemu_ipc_branch_test"
+      ]
+    },
+    {
+      "id": "memory",
+      "service": "Core 0 匿名映射与共享内存",
+      "symbols": [
+        "SYS_MMAP",
+        "SYS_MUNMAP",
+        "SYS_SHM_CREATE",
+        "SYS_SHM_MAP",
+        "SYS_SHM_GRANT",
+        "SYS_SHM_CLOSE"
+      ],
+      "limit": "SF_HEAP_BYTES=64 MiB；SF_SHM_SLOTS=8；SF_SHM_SLOT_BYTES=8 MiB；页配额 SF_PAGE_LIMIT_MAX=4096",
+      "errors": [
+        "SF_NO_SPACE",
+        "SF_INVALID",
+        "SF_DENIED",
+        "SF_BUSY",
+        "SF_NOT_FOUND"
+      ],
+      "reclaim": "munmap/close 回收页框与槽位；映射失败不留半成品；共享页归创建者 PID 记账",
+      "tests": [
+        "test_shm",
+        "test_memory",
+        "test_memory_quota",
+        "qemu_page_quota_test"
+      ]
+    },
+    {
+      "id": "devices",
+      "service": "Core 0 设备、DMA 与中断",
+      "symbols": [
+        "SYS_PCI_READ",
+        "SYS_PORT_IO",
+        "SYS_DEVICE_RELEASE",
+        "SYS_DMA_STATUS",
+        "SYS_IRQ_ACQUIRE",
+        "SYS_IRQ_RELEASE",
+        "SYS_IRQ_WAIT"
+      ],
+      "limit": "单设备单拥有者；MMIO 基址 SF_DEVICE_MMIO；DMA 窗口 SF_DMA_BYTES=65536；IRQ 等待按滴答超时",
+      "errors": [
+        "SF_DENIED",
+        "SF_INVALID",
+        "SF_DEVICE_GONE",
+        "SF_BUSY",
+        "SF_TIMEOUT"
+      ],
+      "reclaim": "release 撤销 MMIO/DMA/IRQ；热移除返回 SF_DEVICE_GONE；超时不持有中断；失败不留下授权",
+      "tests": [
+        "test_iommu",
+        "test_storage",
+        "qemu_hardware_test",
+        "qemu_iommu_test"
+      ]
+    },
+    {
+      "id": "graphics",
+      "service": "Core 0 framebuffer 授权",
+      "symbols": [
+        "SYS_FB_GRANT",
+        "SYS_FB_MAP"
+      ],
+      "limit": "SF_FB_BYTES=64 MiB；单一 framebuffer；仅 PID 1 可授权",
+      "errors": [
+        "SF_DENIED",
+        "SF_INVALID",
+        "SF_NO_SPACE",
+        "SF_BUSY"
+      ],
+      "reclaim": "授权可撤销；映射随进程退出回收；内核不复制显示内存",
+      "tests": [
+        "qemu_gui_test",
+        "qemu_gui_screenshot_test",
+        "test_tiling"
+      ]
+    },
+    {
+      "id": "compat",
+      "service": "Core 0 Linux 兼容入口",
+      "symbols": [
+        "SYS_COMPAT_SET",
+        "SYS_COMPAT_RET"
+      ],
+      "limit": "单兼容描述符；SF_COMPAT_FRAME_BASE 固定帧页窗口；每线程一页",
+      "errors": [
+        "SF_INVALID",
+        "SF_DENIED",
+        "SF_BAD_FORMAT",
+        "SF_NO_SPACE"
+      ],
+      "reclaim": "兼容入口随进程退出回收；恢复保存帧后不再持有描述符；注册失败不写入口",
+      "tests": [
+        "test_compat",
+        "test_linux_elf",
+        "qemu_linux_compat_test"
+      ]
+    },
+    {
+      "id": "echo",
+      "service": "echo 服务",
+      "symbols": [
+        "OP_ECHO",
+        "OP_ECHO_DIAGNOSTIC"
+      ],
+      "limit": "SF_MSG_BYTES=4096；每实例私有回复端点",
+      "errors": [
+        "SF_INVALID",
+        "SF_BUSY",
+        "SF_DEVICE_GONE",
+        "SF_DENIED"
+      ],
+      "reclaim": "实例停止回收端点与在途消息；失败不消费请求；诊断回复有界",
+      "tests": [
+        "qemu_echo_channel_test",
+        "qemu_echo_health_test",
+        "test_services"
+      ]
+    },
+    {
+      "id": "file",
+      "service": "文件 RPC",
+      "symbols": [
+        "OP_OPEN",
+        "OP_READ",
+        "OP_WRITE",
+        "OP_CLOSE",
+        "OP_SEEK",
+        "OP_POLL",
+        "OP_CREATE",
+        "OP_DESCRIBE",
+        "OP_ENUMERATE",
+        "OP_OPENAT",
+        "OP_ROOT",
+        "OP_TRUNCATE",
+        "OP_UNLINK",
+        "OP_STAT",
+        "OP_RMDIR",
+        "OP_DUP",
+        "OP_PREAD",
+        "OP_ENUMERATE_AT"
+      ],
+      "limit": "SF_MSG_BYTES=4096；SFRWFS1 256 MiB / 1024 inode；路径与名称有界；单文件读取按消息上限分块",
+      "errors": [
+        "SF_INVALID",
+        "SF_DENIED",
+        "SF_NOT_FOUND",
+        "SF_READ_ONLY",
+        "SF_NO_SPACE",
+        "SF_NOT_SEEKABLE",
+        "SF_STALE_HANDLE",
+        "SF_BUSY"
+      ],
+      "reclaim": "close 使引用计数归零回收句柄；失败不改游标；unlink/rmdir 回收节点；截断失败保留原内容",
+      "tests": [
+        "test_file_rpc",
+        "test_openat",
+        "test_unlink",
+        "test_rmdir",
+        "test_file_dup",
+        "test_file_pread",
+        "qemu_file_rpc_test",
+        "qemu_openat_test"
+      ]
+    },
+    {
+      "id": "native",
+      "service": "native 装载与运行时",
+      "symbols": [
+        "OP_HELLO",
+        "OP_NATIVE_PREPARE",
+        "OP_NATIVE_STAGE",
+        "OP_NATIVE_HEALTH",
+        "OP_NATIVE_DIAGNOSTIC"
+      ],
+      "limit": "SF_IMAGE_MAX=8 MiB；32 导入 / 64 导出；SF_RELOCATION_MAX=256；SF_ARGUMENT_MAX=8；SF_ENVIRONMENT_MAX=8",
+      "errors": [
+        "SF_BAD_FORMAT",
+        "SF_BAD_SIGNATURE",
+        "SF_ABI_MISMATCH",
+        "SF_DEPENDENCY",
+        "SF_INVALID",
+        "SF_DENIED",
+        "SF_NO_SPACE"
+      ],
+      "reclaim": "准备失败不发布映像；租约随退出释放；运行时死亡返回可诊断状态；重启撤销旧回复端点",
+      "tests": [
+        "test_sdk",
+        "test_launcher",
+        "integration.test_native",
+        "qemu_native_test",
+        "qemu_native_supervision_test"
+      ]
+    },
+    {
+      "id": "block",
+      "service": "块设备 RPC",
+      "symbols": [
+        "OP_BLOCK_INFO",
+        "OP_BLOCK_READ",
+        "OP_BLOCK_WRITE",
+        "OP_BLOCK_STOP",
+        "OP_BLOCK_FLUSH",
+        "OP_BLOCK_WRITE_RANGE",
+        "OP_BLOCK_DMA_PROBE"
+      ],
+      "limit": "512–4096 B 逻辑扇区；单请求 ≤ SF_MSG_BYTES=4096；DMA 窗口 SF_DMA_BYTES=65536",
+      "errors": [
+        "SF_INVALID",
+        "SF_DENIED",
+        "SF_DEVICE_GONE",
+        "SF_TIMEOUT",
+        "SF_BUSY",
+        "SF_NOT_SEEKABLE",
+        "SF_COMMIT_UNCERTAIN",
+        "SF_READ_ONLY"
+      ],
+      "reclaim": "停止排空并撤销私有回复端点；FLUSH 悬挂按超时返回；错误映射不无限重试；半块写不暴露部分提交",
+      "tests": [
+        "test_storage",
+        "test_storage_reply_owner",
+        "qemu_block_channel_test",
+        "qemu_block_reply_test",
+        "qemu_sfrwfs_test"
+      ]
+    },
+    {
+      "id": "net",
+      "service": "网络 RPC",
+      "symbols": [
+        "OP_NET_INFO",
+        "OP_NET_PING",
+        "OP_NET_UDP",
+        "OP_NET_TCP",
+        "OP_NET_DHCP",
+        "OP_NET_OPEN",
+        "OP_NET_SEND",
+        "OP_NET_RECV",
+        "OP_NET_CLOSE",
+        "OP_NET_LIST",
+        "OP_NET_BENCH",
+        "OP_NET_RXBENCH"
+      ],
+      "limit": "SF_NET_CONN_MAX=8；SF_NET_CONN_PAYLOAD_MAX=240 B；TCP 流受 SF_MSG_BYTES=4096 分块",
+      "errors": [
+        "SF_NO_SPACE",
+        "SF_BUSY",
+        "SF_TIMEOUT",
+        "SF_DEVICE_GONE",
+        "SF_WOULD_BLOCK",
+        "SF_INVALID",
+        "SF_NOT_FOUND"
+      ],
+      "reclaim": "close/停止回收连接对象；失败释放半开连接；DHCP 租约有界；基准不改变连接表",
+      "tests": [
+        "test_net",
+        "bench_net",
+        "qemu_net_test",
+        "qemu_net_bench"
+      ]
+    },
+    {
+      "id": "modules",
+      "service": "模块生命周期",
+      "symbols": [
+        "OP_MODULE_STATUS",
+        "OP_MODULE_LIST",
+        "OP_MODULE_START",
+        "OP_MODULE_PREPARE",
+        "OP_MODULE_CANCEL",
+        "OP_MODULE_STOP",
+        "OP_MODULE_UNLOAD",
+        "OP_MODULE_ACQUIRE",
+        "OP_MODULE_RELEASE"
+      ],
+      "limit": "单映像 ≤ SF_IMAGE_MAX=8 MiB；32 导入 / 64 导出；固定模块表；依赖代次单调",
+      "errors": [
+        "SF_BAD_FORMAT",
+        "SF_BAD_SIGNATURE",
+        "SF_DEPENDENCY",
+        "SF_BUSY",
+        "SF_DRAINING",
+        "SF_NOT_FOUND",
+        "SF_RESTART_REQUIRED",
+        "SF_DENIED"
+      ],
+      "reclaim": "停止排空后回收地址空间；卸载撤销能力；取消不留下半装载；旧代次拒绝复用",
+      "tests": [
+        "test_supervisor",
+        "test_manager",
+        "test_services",
+        "qemu_supervision_test",
+        "qemu_native_supervision_test"
+      ]
+    },
+    {
+      "id": "persist",
+      "service": "持久化与更新",
+      "symbols": [
+        "OP_PERSIST_ATTACH_SEND",
+        "OP_PERSIST_ATTACH_REPLY",
+        "OP_PERSIST_MOUNT",
+        "OP_PERSIST_READ",
+        "OP_PERSIST_WRITE",
+        "OP_PERSIST_TRUNCATE",
+        "OP_PERSIST_STAGE",
+        "OP_PERSIST_INSTALL",
+        "OP_PERSIST_BEGIN",
+        "OP_PERSIST_FINISH",
+        "OP_PERSIST_REVOKE",
+        "OP_PERSIST_STATUS",
+        "OP_PERSIST_PACKAGE",
+        "OP_PERSIST_PREVIEW",
+        "OP_PERSIST_REVOKED",
+        "OP_PERSIST_DRIVER_DOWN",
+        "OP_PERSIST_NOTES_SIZE",
+        "OP_PERSIST_QUIESCENT",
+        "OP_PERSIST_STOP",
+        "OP_PERSIST_CANDIDATE_PROBE",
+        "OP_PERSIST_CANDIDATE_DISCARD",
+        "OP_PERSIST_SNAPSHOT",
+        "OP_PERSIST_CANDIDATE_VERIFY",
+        "OP_PERSIST_CANDIDATE_CAPS",
+        "OP_PERSIST_CANDIDATE_DRIVER_INFO"
+      ],
+      "limit": "5 × 16 KiB 事务卷；SFRWFS1 256 MiB；分块 ≤ SF_MSG_BYTES=4096；双银行提交；版本单调",
+      "errors": [
+        "SF_INVALID",
+        "SF_DENIED",
+        "SF_BUSY",
+        "SF_DRAINING",
+        "SF_RESTART_REQUIRED",
+        "SF_COMMIT_UNCERTAIN",
+        "SF_VERSION_REJECTED",
+        "SF_REVOKED",
+        "SF_NOT_FOUND",
+        "SF_READ_ONLY"
+      ],
+      "reclaim": "失败保留已提交前缀；候选/预检不激活；停止排空后释放卷；撤销不删除已确认数据",
+      "tests": [
+        "test_txn",
+        "test_update",
+        "test_persist_fence",
+        "test_persist_quiescence",
+        "test_persist_terminal",
+        "qemu_persist_test",
+        "qemu_persist_fence_test",
+        "qemu_persist_chunk_test"
+      ]
+    },
+    {
+      "id": "fs",
+      "service": "文件系统服务",
+      "symbols": [
+        "OP_FS_ATTACH_SEND",
+        "OP_FS_ATTACH_REPLY",
+        "OP_FS_MOUNT",
+        "OP_FS_ENTRY",
+        "OP_FS_FIND",
+        "OP_FS_READ",
+        "OP_FS_STOP",
+        "OP_FS_BLOCK_READ",
+        "OP_FS_BLOCK_WRITE",
+        "OP_FS_BLOCK_FLUSH",
+        "OP_FS_FORMAT"
+      ],
+      "limit": "SF_NS_NODE_MAX=128；只读镜像 ≤ 32 MiB / 48 条目；可写卷 256 MiB / 1024 inode；块 ≤ SF_MSG_BYTES",
+      "errors": [
+        "SF_INVALID",
+        "SF_DENIED",
+        "SF_NOT_FOUND",
+        "SF_NO_SPACE",
+        "SF_READ_ONLY",
+        "SF_BUSY",
+        "SF_DEVICE_GONE"
+      ],
+      "reclaim": "卸载回收节点与后端；写入失败保留旧事务；格式化失败保持只读；投影失败不暴露半棵树",
+      "tests": [
+        "test_fs_rw",
+        "test_sfrw",
+        "test_namespace_rw",
+        "qemu_sfrwfs_test",
+        "integration.test_namespace_boundary"
+      ]
+    },
+    {
+      "id": "wm",
+      "service": "窗口合成器",
+      "symbols": [
+        "OP_WM_INPUT",
+        "OP_WM_STOP",
+        "OP_WM_STATUS",
+        "OP_WM_REGISTER",
+        "OP_WM_POINTER",
+        "OP_WM_BENCH"
+      ],
+      "limit": "framebuffer ≤ SF_FB_BYTES=64 MiB；窗口目录有界；指针事件有界",
+      "errors": [
+        "SF_INVALID",
+        "SF_DENIED",
+        "SF_NO_SPACE",
+        "SF_BUSY",
+        "SF_NOT_FOUND"
+      ],
+      "reclaim": "窗口注销回收目录项；停止释放 framebuffer 映射；失败不留下半注册窗口",
+      "tests": [
+        "qemu_gui_test",
+        "qemu_gui_test.benchmark",
+        "test_tiling"
+      ]
+    },
+    {
+      "id": "namespace",
+      "service": "命名空间协议",
+      "symbols": [
+        "OP_NS_INIT",
+        "OP_NS_BACKENDS",
+        "OP_NS_CREATE",
+        "OP_NS_ASSIGN",
+        "OP_NS_PROJECT",
+        "OP_NS_PROTECT",
+        "OP_NS_MOUNT_CHECK",
+        "OP_NS_MOUNT_BEGIN",
+        "OP_NS_MOUNT_ENTRY",
+        "OP_NS_MOUNT_COMMIT",
+        "OP_NS_MOUNT_ABORT",
+        "OP_NS_OPEN",
+        "OP_NS_OPENAT",
+        "OP_NS_UNLINK",
+        "OP_NS_RMDIR",
+        "OP_NS_STAT",
+        "OP_NS_DUP",
+        "OP_NS_CLOSE",
+        "OP_NS_READ",
+        "OP_NS_PREAD",
+        "OP_NS_WRITE",
+        "OP_NS_TRUNCATE",
+        "OP_NS_SEEK",
+        "OP_NS_POLL",
+        "OP_NS_ENUMERATE",
+        "OP_NS_HANDOFF",
+        "OP_NS_REAP",
+        "OP_NS_UNMOUNT",
+        "OP_NS_ENUMERATE_AT",
+        "OP_NS_RENAME",
+        "OP_NS_CREATEAT"
+      ],
+      "limit": "SF_NS_NODE_MAX=128；路径有界；Root 认证客户端；后端权限位 SF_NS_B_ALL=127",
+      "errors": [
+        "SF_INVALID",
+        "SF_DENIED",
+        "SF_NOT_FOUND",
+        "SF_NO_SPACE",
+        "SF_READ_ONLY",
+        "SF_BUSY",
+        "SF_DRAINING",
+        "SF_DEVICE_GONE"
+      ],
+      "reclaim": "卸载/回收节点与句柄；挂载失败回滚；请求失败不改变已提交树；停止撤销客户端能力",
+      "tests": [
+        "test_namespace_handles",
+        "test_namespace_restart",
+        "test_namespace_mutations",
+        "test_namespace_transport",
+        "qemu_namespace_recovery_test"
+      ]
+    },
+    {
+      "id": "namespace-callbacks",
+      "service": "命名空间后端回调",
+      "symbols": [
+        "OP_NS_CB_CONSOLE",
+        "OP_NS_CB_READ",
+        "OP_NS_CB_WRITE",
+        "OP_NS_CB_TRUNCATE",
+        "OP_NS_CB_MOUNT_OPEN",
+        "OP_NS_CB_MOUNT_CLOSE",
+        "OP_NS_CB_PROJECTION",
+        "OP_NS_CB_STORAGE_LIVE"
+      ],
+      "limit": "回调消息 ≤ SF_MSG_BYTES=4096；权限位 SF_NS_B_ALL=127",
+      "errors": [
+        "SF_DENIED",
+        "SF_INVALID",
+        "SF_BUSY",
+        "SF_DEVICE_GONE",
+        "SF_READ_ONLY"
+      ],
+      "reclaim": "回调失败不持有节点；挂载关闭回收投影；停止撤销回调能力",
+      "tests": [
+        "test_namespace_frontend",
+        "test_namespace_runtime",
+        "integration.test_namespace_ownership"
+      ]
+    }
+  ]
+}

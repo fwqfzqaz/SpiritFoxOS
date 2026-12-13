@@ -115,6 +115,28 @@ enum { SYS_EXIT, SYS_YIELD, SYS_LOG, SYS_TICKS, SYS_EP_CREATE,
  * 文本每行形如 "[<ticks>][I|W|E|P] <text>"，最旧在前。 */
 #define SYS_BOOTLOG 52
 #define SF_BOOTLOG_BYTES 8192
+/* 平台时间与电源机制：时钟三域只读查询、平台事实（RTC 世纪寄存器/ACPI
+ * 复位）、RTC 锚点、PID1 对平台服务授权，以及 ACPI/键盘控制器回退重启。
+ * CMOS 寄存器由 ring 3 平台服务经 SYS_PORT_IO 自行读取与解释。 */
+#define SYS_CLOCK_GET 53
+#define SYS_PLATFORM_INFO 54
+#define SYS_CLOCK_ANCHOR 55
+#define SYS_PLATFORM_GRANT 56
+#define SYS_REBOOT 57
+#define SF_CLOCK_MONOTONIC 0u
+#define SF_CLOCK_BOOTTIME 1u
+#define SF_CLOCK_REALTIME 2u
+#define SF_CLOCK_F_RTC_ANCHOR 1u
+#define SF_CLOCK_F_UEFI_BASELINE 2u
+#define SF_CLOCK_F_DEGRADED 4u
+#define SF_PLATFORM_RTC 1u
+/* 平台消息端口的访问边界：拿到 platform.rtc 的任务只可 8 位写索引端口、
+ * 8 位读数据端口，且索引限于时间寄存器与固件报告的世纪寄存器。 */
+#define SF_PLATFORM_RTC_INDEX_PORT 0x70u
+#define SF_PLATFORM_RTC_DATA_PORT 0x71u
+#define SF_PLATFORM_F_RTC_CENTURY 1u
+#define SF_PLATFORM_F_ACPI_RESET 2u
+#define SF_BOOT_EPOCH_VALID 1u
 #define SF_INPUT_KEYBOARD 0u
 #define SF_INPUT_POINTER 1u
 #define SF_FUTEX_WAIT 0u
@@ -234,7 +256,24 @@ typedef struct {
  uint32_t size,version,init_segment_count,reserved;
  uint64_t init_entry,bundle,bundle_bytes;
  SfBootSegment init_segments[8];
+ /* UEFI RuntimeServices GetTime 在退出引导服务前建立的墙钟基线。
+  * 无效时保持 0 且 flags 不含 SF_BOOT_EPOCH_VALID，内核不得猜测时间。 */
+ uint64_t boot_epoch_seconds;
+ uint32_t boot_epoch_flags,boot_epoch_reserved;
 } SfBootInfo;
+/* 三时钟域查询结果；realtime 的权威来源由 flags 标明。 */
+typedef struct {
+ uint32_t size,domain,flags,reserved;
+ uint64_t seconds;
+ uint32_t nanoseconds;int32_t timezone;
+} SfClockTime;
+_Static_assert(sizeof(SfClockTime)==32,"clock time ABI");
+/* 平台事实：由固件表（FADT）解析出的只读信息。RTC 世纪寄存器索引为 0 表示
+ * 主板未报告，CMOS 字段格式与时间解释由 ring 3 服务自行处理。 */
+typedef struct {
+ uint32_t size,flags,rtc_century,reserved;
+} SfPlatformInfo;
+_Static_assert(sizeof(SfPlatformInfo)==16,"platform info ABI");
 typedef struct { uint64_t rva,bytes,data; uint32_t flags,reserved; } SfLoadSegment;
 typedef struct { uint32_t count,bytes,env_count,reserved; uint8_t data[SF_ARGUMENT_BYTES]; } SfArguments;
 typedef struct {

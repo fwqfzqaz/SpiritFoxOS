@@ -67,7 +67,7 @@ static int task_new_validated(const SfLoadPlan*p,Task*parent,int bootstrap,uint3
  int slot=-1;for(unsigned i=0;i<SF_MAX_THREADS;i++)if(tasks[i].state==T_EMPTY||tasks[i].state==T_DEAD){slot=i;break;}if(slot<0)return SF_NO_SPACE;
  long pid=sf_pid_take(&next_pid);if(pid<0)return (int)pid;
  Task*t=&tasks[slot];/* Preserve capability generations across slot reuse. */
- for(unsigned i=0;i<32;i++)t->caps[i].endpoint=0;t->pid=(uint32_t)pid;t->state=T_EMPTY;t->device_io=0;t->device_bdf=0;t->device_fault=0;t->device_modern=0;t->device_kind=0;t->device_slot=UINT32_MAX;t->irq_waiting=0;
+ for(unsigned i=0;i<32;i++)t->caps[i].endpoint=0;t->pid=(uint32_t)pid;t->state=T_EMPTY;t->device_io=0;t->device_bdf=0;t->device_fault=0;t->device_modern=0;t->device_kind=0;t->device_slot=UINT32_MAX;t->irq_waiting=0;t->platform_rtc=0;
  t->priority=SF_PRIORITY_DEFAULT;t->cap_limit=SF_CAP_LIMIT_MAX;t->page_limit=pages;t->page_count=0;t->ready_since=ticks;
  t->tid=1;t->main=1;t->main_slot=(uint32_t)slot;t->thread_slot=0;t->cpu=-1;
  t->thread_limit=SF_THREAD_LIMIT_MAX;t->thread_count=1;t->thread_slots=1;t->next_tid=1;t->cpu_budget=0;t->cpu_used=0;
@@ -382,10 +382,37 @@ static long syscall(Frame*f){Task*t=&tasks[current];uint64_t a=f->rdi,b=f->rsi,c
   pointer_event_read(1);return (long)((fb_height<<32)|fb_width);
  case SYS_AUX_IO:if(t->pid!=1)return SF_DENIED;if(c)return SF_INVALID;return pointer_aux_io(a,b);
  case SYS_BOOTLOG:{if(t->pid!=1)return SF_DENIED;if(c||!b)return SF_INVALID;uint32_t n=bootlog_snapshot();if(n>b)n=(uint32_t)b;long r=copy_out(t,a,bootlog_buffer(),n);return r?r:(long)n;}
+ case SYS_CLOCK_GET:{
+  if(c||!b)return SF_INVALID;SfClockTime clock;
+  int r=clock_get((uint32_t)a,&clock);if(r)return r;
+  return copy_out(t,b,&clock,sizeof(clock));
+ }
+ case SYS_PLATFORM_INFO:{
+  if(!clock_allowed(t))return SF_DENIED;
+  if(b!=sizeof(SfPlatformInfo)||c)return SF_INVALID;
+  SfPlatformInfo info;int r=clock_platform(&info);if(r)return r;
+  return copy_out(t,a,&info,sizeof(info));
+ }
+ case SYS_CLOCK_ANCHOR:{
+  if(!clock_allowed(t))return SF_DENIED;if(c)return SF_INVALID;
+  return clock_anchor(a,(int32_t)b);
+ }
+ case SYS_PLATFORM_GRANT:{
+  if(t->pid!=1)return SF_DENIED;
+  if(!a||a>INT32_MAX||b!=SF_PLATFORM_RTC||c)return SF_INVALID;
+  Task*x=pid_main((uint32_t)a,1);if(!x)return SF_NOT_FOUND;
+  x->platform_rtc=1;return SF_OK;
+ }
+ case SYS_REBOOT:if(t->pid!=1)return SF_DENIED;if(a||b||c)return SF_INVALID;return platform_reboot();
  case SYS_SHUTDOWN:if(t->pid!=1)return SF_DENIED;__asm__ volatile("outl %0,%1"::"a"((uint32_t)a),"Nd"((uint16_t)0xf4));outb(0x604,0);return 0;
  case SYS_MAP_TEST:return SF_DENIED;
  case SYS_PCI_READ:if(t->pid!=1)return SF_DENIED;return pci_read(a,b);
- case SYS_PORT_IO:return device_io(task_main(t),a,b,c);
+ /* 平台 CMOS 端口走独立准入；其余端口仍由设备授权窗口约束。 */
+ case SYS_PORT_IO:{
+  Task*m=task_main(t);
+  if(a==SF_PLATFORM_RTC_INDEX_PORT||a==SF_PLATFORM_RTC_DATA_PORT)return platform_port(m,a,b,c);
+  return device_io(m,a,b,c);
+ }
  case SYS_DEVICE_RELEASE:{
   if(!a)return device_release(task_main(t));if(t->pid!=1)return SF_DENIED;Task*x=pid_main(a,0);return x?device_release(x):SF_NOT_FOUND;
  }
@@ -550,6 +577,7 @@ void kernel_main(SfBootInfo*b){
  if((uint64_t)b<0x40000000ull&&b->magic==0x5f1f0f05)console_fb_init(b->framebuffer_base,b->framebuffer_size,b->width,b->height,b->pitch,b->bpp);
  serial("SpiritFoxOS Core 0 / ABI 1\n");
  validate_boot_info(b);
+ clock_init(b);
  /* 从固件内存图建立页框池，然后才允许 task_new/page_alloc。 */
  memory_init(b);
  serial("[CAP] page_frames=");hex(page_pool_total());serial(" free=");hex(page_pool_free());

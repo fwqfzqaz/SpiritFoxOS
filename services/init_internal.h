@@ -98,6 +98,9 @@ int native_stop_service(void);
 void native_supervise(void);
 void native_status(void);
 int launch_app_root_args(const char*name,const char*root,const SfArguments*arguments);
+/* Root delegation mode: 0 = no namespace root, OPEN_READ = read-only root,
+ * OPEN_READ|OPEN_WRITE = writable workload root (requires namespace.write). */
+int launch_app_root_mode(const char*name,const char*root,const SfArguments*arguments,int mode);
 int launch_app_root(const char*name,const char*root);
 int launch_app(const char*name);
 void app_reap(uint32_t pid);
@@ -118,6 +121,7 @@ void echo_forget(uint32_t pid);
 int echo_start_service(void);
 int echo_stop_service(void);
 void echo_supervise(void);
+int time_start(void);
 void echo_status(void);
 int echo_request(uint32_t ep,uint32_t pid,unsigned timeout_ms);
 int echo_call(uint32_t ep,uint32_t pid);

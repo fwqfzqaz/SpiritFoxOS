@@ -9,6 +9,9 @@
    shell 提示符的墙钟时间；随后在 shell 执行 `bench` 记录 guest 内 IPC 往返，
    并执行 `capacity` 抓取启动期页框池/进程预算快照。
    另起两次启动分别测量 virtio-net UDP 发送吞吐与 sf-wm 软件合成帧率。
+4. 足迹（E1，路线图 R3）：直接解析 build/kernel.elf 与 build/sf-*.sfmod，
+   记录内核 text/rodata/data/BSS、模块代码段与常驻页；`--footprint-only`
+   只做这一项，供 `tools/limits_compare.py` 执行 5% 增长门。
 
 结果写入 build/limits-baseline.json；用 --host-only 跳过 QEMU。
 --network 增测 UDP 回显，--graphics 增测工作区重绘。
@@ -30,9 +33,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 import build
+import footprint as footprint_mod
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--host-only', action='store_true', help='只跑宿主基准，不启动 QEMU')
+parser.add_argument('--footprint-only', action='store_true',
+                    help='只测量内核与模块足迹，不跑性能基准')
 parser.add_argument('--network', action='store_true', help='另外跑 QEMU UDP 回显基准')
 parser.add_argument('--graphics', action='store_true', help='另外跑 QEMU 工作区重绘基准')
 parser.add_argument('--memory', type=int, default=256, help='QEMU 内存 MiB（默认 256）')
@@ -41,6 +47,8 @@ parser.add_argument('--json', default='build/limits-baseline.json', help='结果
 args = parser.parse_args()
 if args.host_only and (args.network or args.graphics):
     parser.error('--network and --graphics need QEMU and cannot be used with --host-only')
+if args.footprint_only and (args.host_only or args.network or args.graphics):
+    parser.error('--footprint-only cannot be combined with bench options')
 
 
 def measured(name, sources, link=(), run_args=()):
@@ -215,15 +223,21 @@ def measure_qemu_devices():
 
 
 metrics = {}
-metrics.update(measured('limits_probe', ['tests/host/limits_probe.c']))
-metrics.update(measured('bench_ipc', ['tests/host/bench_ipc.c'], run_args=[str(args.iterations)]))
-metrics.update(measured('bench_sfrw', ['tests/host/bench_sfrw.c', 'services/sfrw.c'],
-                        link=[str(build.rust_lib('host'))]))
-metrics.update(measured('bench_net', ['tests/host/bench_net.c'],
-                        link=[str(build.rust_lib('host'))]))
-if not args.host_only:
-    metrics.update(measure_qemu(args.memory))
-    metrics.update(measure_qemu_devices())
+if args.footprint_only:
+    footprint = footprint_mod.measure()
+    if footprint is None:
+        raise SystemExit('limits: 缺少 build/kernel.elf 或 build/sf-*.sfmod，先运行 tools/build.py')
+else:
+    metrics.update(measured('limits_probe', ['tests/host/limits_probe.c']))
+    metrics.update(measured('bench_ipc', ['tests/host/bench_ipc.c'], run_args=[str(args.iterations)]))
+    metrics.update(measured('bench_sfrw', ['tests/host/bench_sfrw.c', 'services/sfrw.c'],
+                            link=[str(build.rust_lib('host'))]))
+    metrics.update(measured('bench_net', ['tests/host/bench_net.c'],
+                            link=[str(build.rust_lib('host'))]))
+    if not args.host_only:
+        metrics.update(measure_qemu(args.memory))
+        metrics.update(measure_qemu_devices())
+    footprint = footprint_mod.measure()
 if args.network:
     import qemu_net_test
     metrics.update(qemu_net_test.main(benchmark=True))
@@ -240,6 +254,8 @@ report = {
     },
     'metrics': metrics,
 }
+if footprint is not None:
+    report['footprint'] = footprint
 path = ROOT / args.json
 path.write_text(json.dumps(report, indent=1, sort_keys=True, allow_nan=False) + '\n')
 
@@ -300,8 +316,24 @@ rows = [
     ('启动到 shell 提示符', metrics.get('qemu_boot_ms_shell_prompt'), 'ms'),
     ('启动到 SELFTEST OK', metrics.get('qemu_boot_ms_selftest'), 'ms'),
 ]
-print('\n上限基线（' + report['generated'] + '）：')
-for label, value, unit in rows:
-    if value is not None:
-        print('  ' + label.ljust(20) + (('%.1f' % value) if isinstance(value, float) else str(value)).rjust(12) + ' ' + unit)
+if metrics:
+    print('\n上限基线（' + report['generated'] + '）：')
+    for label, value, unit in rows:
+        if value is not None:
+            print('  ' + label.ljust(20) + (('%.1f' % value) if isinstance(value, float) else str(value)).rjust(12) + ' ' + unit)
+if footprint is not None:
+    kernel = footprint['kernel']
+    print('\n足迹（E1，来自构建产物）：')
+    for label, key in [('内核 text', 'text_bytes'), ('内核 rodata', 'rodata_bytes'),
+                       ('内核 data', 'data_bytes'), ('内核 BSS', 'bss_bytes'),
+                       ('内核映射合计', 'mapped_bytes')]:
+        print('  ' + label.ljust(20) + str(kernel[key]).rjust(12) + ' B')
+    init = footprint.get('init')
+    if init:
+        print('  ' + 'sf-init 映像'.ljust(20) + str(init['image_bytes']).rjust(12) + ' B / 声明 '
+              + str(init['declared_bytes']) + ' B')
+    print('  ' + '模块'.ljust(20) + str(len(footprint['modules'])).rjust(12) + ' 个')
+    for name, item in sorted(footprint['modules'].items()):
+        print('    ' + name.ljust(24) + '代码段 ' + str(item['code_bytes']).rjust(9) + ' B  常驻 '
+              + str(item['resident_pages']).rjust(4) + ' 页')
 print('\n已写入 ' + str(path.relative_to(ROOT)))

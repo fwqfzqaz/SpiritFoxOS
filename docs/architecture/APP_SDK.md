@@ -4,7 +4,7 @@
 
 ## Native 参数、显式环境与 BootArgs
 
-`run app.sfk [参数...]` 和 `runat 只读目录 app.sfk [参数...]` 可向 native 应用传递参数，不增加应用权限或改变签名包内容。模块启动不接受额外参数。installed 入口使用同样流程，参数仅属于本次调用，不写入安装选择器或更新状态。
+`run app.sfk [参数...]`、`runat 只读目录 app.sfk [参数...]` 和 `runw 可写目录 app.sfk [参数...]` 可向 native 应用传递参数，不改变签名包内容；`runw` 额外要求清单声明 `namespace.write`。模块启动不接受额外参数。installed 入口使用同样流程，参数仅属于本次调用，不写入安装选择器或更新状态。
 
 ```text
 run argprobe.sfk alpha "two words" '' a\ b
@@ -18,11 +18,11 @@ runenvat /disk/etc MODE=read -- argprobe.sfk granted
 
 ### 兼容性与边界
 
-当前最多八个参数（含 argv[0]）及八条环境变量；两个偏移表和全部 NUL 结尾字符串合计最多 512 字节。交互命令行仍有 191 字节的独立限制，超出时不继续接收字符。为了兼容旧程序，run/runat 未提供额外参数时保留 argc=envc=0 和 96 字节 BootArgs；显式参数调用及 runenv/runenvat 均包含 argv[0]。installed 的 argv[0] 保留调用时的 `installed` 或 `/installed.sfk` 名称。
+当前最多八个参数（含 argv[0]）及八条环境变量；两个偏移表和全部 NUL 结尾字符串合计最多 512 字节。交互命令行仍有 191 字节的独立限制，超出时不继续接收字符。为了兼容旧程序，run/runat/runw 未提供额外参数时保留 argc=envc=0 和 96 字节 BootArgs；显式参数调用及 runenv/runenvat 均包含 argv[0]。installed 的 argv[0] 保留调用时的 `installed` 或 `/installed.sfk` 名称。
 
 词法支持空格/制表符分隔、单双引号和反斜线转义；单引号内反斜线是普通字符，双引号或未引用时反斜线转义下一个字符。相邻引用片段连接，不做变量、通配符、命令替换或管道展开。未闭合引号、末尾反斜线、参数超限等在获取目录能力及开始更新试运行之前拒绝，不创建子进程或写 TRYING。
 
-字符串是有界的 NUL 结尾字节序列；交互控制台目前只接收 ASCII。传入路径字符串或环境值不会变成文件能力，目录委派的只读授权和清单 namespace.read 检查保持有效。
+字符串是有界的 NUL 结尾字节序列；交互控制台目前只接收 ASCII。传入路径字符串或环境值不会变成文件能力，目录委派的只读/读写授权与清单 `namespace.read`、`namespace.write` 检查保持有效。
 
 ### 显式环境
 
@@ -65,7 +65,7 @@ native 应用经 `sf-libsf.sfmod` 绑定 `malloc`/`free`/`calloc`/`realloc`，�
 
 ### 使用
 
-应用通过sf_boot_arguments_validate验证私有BootArgs后，以manager和service端点初始化SfFileClient，超时范围1..60000毫秒。当前服务仍由PID1的sf-init提供，BootArgs.root_cap仍为0，目录从OP_ROOT取得。声明namespace.read还需要受信任shell显式runat/runenvat选择目录；普通run没有文件根。
+应用通过sf_boot_arguments_validate验证私有BootArgs后，以manager和service端点初始化SfFileClient，超时范围1..60000毫秒。当前服务仍由PID1的sf-init提供，BootArgs.root_cap仍为0，目录从OP_ROOT取得。声明namespace.read还需要受信任shell显式runat/runenvat选择目录；普通run没有文件根。需要写目录的应用改用runw，并在清单额外声明namespace.write。
 
 ```c
 #include "sf_file.h"
@@ -85,11 +85,14 @@ return count < 0 ? count : 0;
 
 链接现有user-common对象与file_client.c即可；构建工具只把SDK对象加入新的fileclient.sfk探针，不增加其他包或持久化16KiB槽的体积。可实际运行：run fileclient.sfk验证无根；runat /tmp fileclient.sfk、runat /disk/etc fileclient.sfk readme.txt和runat /persist fileclient.sfk验证显式只读根。
 
+`runw <绝对目录> <应用> [参数]` 是显式可写委派：除 `namespace.read` 外，签名清单还必须声明 `namespace.write`，目录以 `READ|WRITE|DIRECTORY` 打开。此时可用 `sf_file_create(&files, root, "name", 0644)` 在委派根下创建普通文件；它只接受单层平坦文件名与 0001–0777 模式，已存在返回 `SF_BUSY`，不提供 mkdir 或 `O_TRUNC` 语义。普通 `run`/`runat` 不授予写目录，`O_CREAT`/`O_TRUNC` 仍返回 `EACCES`。可写卷上的普通文件在 stat 中以 `SF_TYPE_DISK` 呈现（文件管理器看到的 `type=5`）。
+
 ### 函数与返回
 
 | 接口 | 成功返回 |
 | --- | --- |
 | sf_file_root / sf_file_console / sf_file_openat / sf_file_dup | 非零规范32位命名空间句柄，扩展为int64_t |
+| sf_file_create | 在带 `OPEN_WRITE` 的委派目录下创建普通文件，返回非零新句柄；已存在返回 SF_BUSY |
 | sf_file_read / sf_file_pread / sf_file_write / sf_file_enumerate | 实际字节数，一次最多256；调用者按需循环 |
 | sf_file_enumerate_at | 0 表示目录结束；正值为单个名称字节数（含末尾 NUL）；容量不足返回 SF_NO_SPACE |
 | sf_file_stat | 0，写入32字节SfFileStat |

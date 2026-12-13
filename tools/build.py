@@ -420,7 +420,7 @@ def main(policy_path=None):
     # sf-init：argparse.c/net_proto.c/sha256.c 已迁入 rust/sfcore，由 link_elf 追加链接。
     boot_selftest = '-DSF_BOOT_SELFTEST=' + ('1' if os.environ.get('SPIRITFOX_BOOT_SELFTEST') == '1' else '0')
     # 启动自检独立编译单元：只有测试构建才加入源列表，产品镜像不含其代码。
-    init_sources = ['services/init.c', 'services/init_boot.c', 'services/init_launch.c', 'services/init_service.c', 'services/init_shell.c', 'services/init_net.c', 'services/init_projection.c']
+    init_sources = ['services/init.c', 'services/init_boot.c', 'services/init_launch.c', 'services/init_service.c', 'services/init_shell.c', 'services/init_net.c', 'services/init_time.c', 'services/init_projection.c']
     if os.environ.get('SPIRITFOX_BOOT_SELFTEST') == '1':
         init_sources.append('services/init_selftest.c')
     # ABI 兼容语料：所有构建校验签名与哈希；测试构建重新签名并写入启动期执行清单。
@@ -486,6 +486,14 @@ def main(policy_path=None):
     packages.append(('branchprobe.sfk',pack(branch_manifest,branch_image,2,application_seed)))
     client_manifest = {'app_id':'org.spiritfox.fileclient','version':'0.1.0','runtime_id':'org.spiritfox.native','app_abi':1,'requested_caps':['stdio','namespace.read'],'resource_limits':{'memory':131072}}
     packages.append(('fileclient.sfk',pack(client_manifest,client_image,2,application_seed)))
+    # S1 工作负载骨架：编辑器与文件管理器通过 runw 的可写目录委派访问用户数据。
+    workload_caps = ['stdio','namespace.read','namespace.write']
+    edit_image = link_elf('workload-edit',shared+objects('file-client',['services/file_client.c'])+objects('workload-edit',['services/workload_editor.c']),'services/user.ld')
+    edit_manifest = {'app_id':'org.spiritfox.edit','version':'0.1.0','runtime_id':'org.spiritfox.native','app_abi':1,'requested_caps':workload_caps,'resource_limits':{'memory':131072}}
+    packages.append(('sf-edit.sfk',pack(edit_manifest,edit_image,2,application_seed)))
+    files_image = link_elf('workload-files',shared+objects('file-client',['services/file_client.c'])+objects('workload-files',['services/workload_files.c']),'services/user.ld')
+    files_manifest = {'app_id':'org.spiritfox.files','version':'0.1.0','runtime_id':'org.spiritfox.native','app_abi':1,'requested_caps':['stdio','namespace.read'],'resource_limits':{'memory':131072}}
+    packages.append(('sf-files.sfk',pack(files_manifest,files_image,2,application_seed)))
     pie_shared = objects('pie-common', ['services/start.S','services/memory.c','services/libsf.c','services/arguments.c'], defines=['-fpie'])
     pie_objs = pie_shared + objects('pieprobe',['services/pieprobe.c'],defines=['-fpie'])
     run(['-target','x86_64-freestanding-none','-nostdlib','-fpie','-pie','-Wl,-Bsymbolic','-Wl,-e,_sf_start','-Wl,-T,services/user-pie.ld','-Wl,--build-id=none',*pie_objs,'-o','build/pieprobe.elf'])
@@ -525,6 +533,9 @@ def main(policy_path=None):
     # virtio-net：net_proto.c 帧逻辑已迁入 rust/sfcore。
     image = link_elf('sf-virtio-net', shared + objects('virtio-net', ['services/virtio_net.c']), 'services/user.ld')
     packages.append(('sf-virtio-net.sfmod', pack({'module_id': 'org.spiritfox.virtio.net', 'version': '0.1.0', 'category': 'driver', 'requested_caps': ['device.virtio-net.trusted'], 'resource_limits': {'memory': 131072}}, image, 1, seed)))
+    # sf-time：读取 CMOS/RTC、处理 BCD/12 小时/闰年/时区并锚定内核墙钟。
+    image = link_elf('sf-time', shared + objects('time', ['services/time_main.c', 'services/time_rtc.c']), 'services/user.ld')
+    packages.append(('sf-time.sfmod', pack({'module_id': 'org.spiritfox.time', 'version': '0.1.0', 'category': 'service', 'requested_caps': ['platform.rtc.trusted'], 'resource_limits': {'memory': 131072}}, image, 1, seed)))
     # sf-persist：事务卷 + 更新状态机 + 块客户端，独立地址空间（约 296 KiB 常驻）。
     image = link_elf('sf-persist', shared + objects('persist', ['services/persist.c', 'services/persist_terminal.c', 'services/persist_idle.c', 'services/persist_snapshot.c', 'services/persist_verify.c', 'services/persist_stage.c', 'services/persist_driver_info.c', 'services/persist_metadata.c', 'services/persistence.c', 'services/txn.c', 'services/update.c', 'services/version.c', *CRYPTO], extra=USER_SECTIONS), 'services/user.ld')
     packages.append(('sf-persist.sfmod', pack({'module_id': 'org.spiritfox.persist', 'version': '0.1.0', 'category': 'service', 'requested_caps': [], 'resource_limits': {'memory': 524288}}, image, 1, seed)))
@@ -557,7 +568,7 @@ def main(policy_path=None):
     Path('build/interrupts.S').write_text('\n'.join(asm)+'\n')
     print('Building Core 0', flush=True)
     # 内核：sched_policy.c 策略函数已迁入 rust/sfcore（sf_sched_pick）。
-    kernel = objects('kernel', ['kernel/entry.S', 'kernel/arch.c', 'kernel/bootlog.c', 'kernel/smp.c', 'kernel/core.c', 'kernel/pid.c', 'kernel/memory.c', 'kernel/compat.c', 'kernel/shm.c', 'kernel/ipc.c', 'kernel/device.c', 'kernel/pointer_input.c', 'kernel/acpi.c', 'kernel/vtd_tables.c', 'kernel/iommu.c', 'services/memory.c', 'services/arguments.c', 'build/interrupts.S'])
+    kernel = objects('kernel', ['kernel/entry.S', 'kernel/arch.c', 'kernel/bootlog.c', 'kernel/smp.c', 'kernel/core.c', 'kernel/pid.c', 'kernel/memory.c', 'kernel/compat.c', 'kernel/shm.c', 'kernel/ipc.c', 'kernel/device.c', 'kernel/pointer_input.c', 'kernel/acpi.c', 'kernel/clock.c', 'kernel/vtd_tables.c', 'kernel/iommu.c', 'services/memory.c', 'services/arguments.c', 'build/interrupts.S'])
     link_elf('kernel', kernel, 'kernel/linker.ld')
     build_efi()
 

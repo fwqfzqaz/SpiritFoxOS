@@ -42,6 +42,10 @@ int64_t sf_file_console(SfFileClient*c){SfMessage m={0};path_message(&m,"/dev/co
 int64_t sf_file_openat(SfFileClient*c,uint64_t h,const char*path,uint32_t mode){
  SfMessage m={0};if(path_message(&m,path))return SF_INVALID;m.handle=h;m.mode=mode;int64_t r=exchange(c,&m,OP_OPENAT,1);return opened(c,&m,r);
 }
+int64_t sf_file_create(SfFileClient*c,uint64_t h,const char*path,uint32_t mode){
+ SfMessage m={0};if(!mode||mode>0777||path_message(&m,path))return SF_INVALID;
+ m.handle=h;m.mode=mode;int64_t r=exchange(c,&m,OP_CREATE,1);return opened(c,&m,r);
+}
 int64_t sf_file_dup(SfFileClient*c,uint64_t h){
  SfMessage m={0};m.handle=h;int64_t r=exchange(c,&m,OP_DUP,1);
  if(r>=0&&(m.handle==h||m.length||m.mode||m.offset))return bad_reply(c);

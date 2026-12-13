@@ -138,20 +138,24 @@ void native_status(void){
  sf_log(native_watch.state==SF_SUP_RUNNING&&now>=native_watch.running_since&&now-native_watch.running_since>=native_watch.stable_ticks?" stable=1":" stable=0");
  sf_log(" leases=");sf_number(manager.modules[runtime_slot].resources[RES_LEASE]);sf_log(manager.modules[runtime_slot].state==MOD_DRAINING?" draining=1\n":" draining=0\n");
 }
-int launch_app_root_args(const char*name,const char*root,const SfArguments*arguments){
+int launch_app_root_mode(const char*name,const char*root,const SfArguments*arguments,int mode){
  if(!strcmp(name,"installed"))name="/installed.sfk";
+ if(root&&!mode)return SF_INVALID;if(!root)mode=0;
  int slot=-1;for(unsigned i=0;i<SF_MAX_TASKS;i++)if(!children[i].pid){slot=i;break;}if(slot<0)return SF_NO_SPACE;
  uint32_t uid,gid,owner;int ir=session_identity(&uid,&gid,&owner);if(ir)return ir;
- /* Reserve and pin the directory before creating a child. The trusted
-  * handoff retains its lease; a failed handoff kills the unregistered child. */
- int directory=root?sf_ns_open_as(ns,owner,"/",root,OPEN_READ|OPEN_DIRECTORY,uid,gid):0;if(directory<0)return directory;
+ /* 根句柄先按调用方选择获得权限位：普通 run 只读，runw 才携带写授权。 */
+ if(mode&&(mode&~(OPEN_READ|OPEN_WRITE)))return SF_INVALID;
+ int directory=root?sf_ns_open_as(ns,owner,"/",root,(unsigned)mode|OPEN_DIRECTORY,uid,gid):0;if(directory<0)return directory;
  int ep=0,r=sfmod_acquire(&manager,runtime_slot,RES_LEASE);if(r)goto fail_root;
  ep=sf_sys(SYS_EP_CREATE,0,0,0);if(ep<0){r=ep;goto fail_lease;}
- int pid=spawn_package_policy(name,ep,RIGHT_RECV,0,0,directory!=0,arguments,0,2);if(pid<0){r=pid;goto fail_lease;}
+ int pid=spawn_package_policy(name,ep,RIGHT_RECV,0,0,mode,arguments,0,2);if(pid<0){r=pid;goto fail_lease;}
  if(directory){r=sf_ns_handoff(ns,owner,directory,(uint32_t)pid);if(r){sf_sys(SYS_KILL,pid,r,0);goto fail_lease;}}
  children[slot]=(Child){pid,ep,directory,1,uid,gid,{0,0}};return pid;
 fail_lease:if(ep>0)sf_sys(SYS_CAP_REVOKE,ep,0,0);sfmod_release(&manager,runtime_slot,RES_LEASE);
 fail_root:if(directory)sf_ns_close(ns,owner,directory);return r;
+}
+int launch_app_root_args(const char*name,const char*root,const SfArguments*arguments){
+ return launch_app_root_mode(name,root,arguments,root?OPEN_READ:0);
 }
 int launch_app_root(const char*name,const char*root){return launch_app_root_args(name,root,0);}
 int launch_app(const char*name){return launch_app_root(name,0);}

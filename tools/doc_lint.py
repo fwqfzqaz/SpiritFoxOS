@@ -14,6 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 import docs_facts
+import failure_semantics
 
 FILES = ['README.md', 'docs/architecture/OVERVIEW.md', 'docs/project/STATUS.md',
          'docs/project/GOALS.md', 'docs/project/ROADMAP.md']
@@ -75,6 +76,7 @@ def main():
     problems = []
     if args.check_generated:
         problems += docs_facts.check_docs(facts)
+        problems += failure_semantics.check_all()
     for rel in FILES:
         problems += lint_file(ROOT / rel, facts)
     if problems:

@@ -5,6 +5,9 @@ int sf_launch_admit(const SfPackage *p,uint16_t expected_kind,int directory,cons
  if(p->kind!=expected_kind)return SF_DENIED;
  if(args&&(args->count||args->env_count)&&p->kind!=2)return SF_DENIED;
  if(directory){int r=sf_manifest_capability(p,"namespace.read");if(r<0)return r;if(p->kind!=2||r!=1)return SF_DENIED;}
+ /* Round 1 workload apps may receive a writable directory delegation. The
+  * manifest must ask for it explicitly; a read-only run never gains it. */
+ if(directory&2){int r=sf_manifest_capability(p,"namespace.write");if(r<0)return r;if(p->kind!=2||r!=1)return SF_DENIED;}
  if(p->kind==2){char id[96];if(sf_manifest_text(p,"runtime_id",id,sizeof(id))||strcmp(id,"org.spiritfox.native"))return SF_DEPENDENCY;}
  return 0;
 }

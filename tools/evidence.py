@@ -110,6 +110,8 @@ def summarize(results):
                     'duration_s': r.get('duration_s')}
              for name, r in sorted(results.items())}
     failures = sorted(name for name, item in cases.items() if not item['passed'])
+    quarantined = sorted(name for name, r in results.items()
+                         if (r.get('evidence') or {}).get('quarantined'))
     return {
         'schema': 'spiritfoxos-test-summary-v1',
         'generated': time.strftime('%Y-%m-%dT%H:%M:%S%z'),
@@ -117,6 +119,8 @@ def summarize(results):
         'passed': len(cases) - len(failures),
         'failed': len(failures),
         'failures': failures,
+        'quarantined': len(quarantined),
+        'quarantined_cases': quarantined,
         'cases': cases,
     }
 

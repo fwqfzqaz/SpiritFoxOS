@@ -67,3 +67,33 @@ int sf_acpi_dmar(SfPhysRead read,void*c,uint64_t rsdp,SfDmarInfo*out){
  }
  if(units!=1)return SF_BAD_FORMAT;out->base=SF_VTD_MMIO;return 0;
 }
+/* FADT 只提取平台电源机制需要的字段：PM1a 控制块、复位寄存器与 RTC
+ * 世纪寄存器。表缺失返回 SF_NOT_FOUND，表结构非法返回 SF_BAD_FORMAT。 */
+int sf_acpi_fadt(SfPhysRead read,void*c,uint64_t rsdp,SfFadtInfo*out){
+ memset(out,0,sizeof(*out));if(!rsdp)return SF_NOT_FOUND;uint8_t r[36];
+ if(read(c,rsdp,r,20)||memcmp(r,"RSD PTR ",8)||!checksum(read,c,rsdp,20))return SF_BAD_FORMAT;
+ uint64_t root=u32(r+16);unsigned stride=4;uint32_t bytes;
+ if(r[15]>=2){if(read(c,rsdp,r,36)||u32(r+20)<36||u32(r+20)>4096||!checksum(read,c,rsdp,u32(r+20)))return SF_BAD_FORMAT;if(u64(r+24)){root=u64(r+24);stride=8;}}
+ if(table(read,c,root,stride==8?"XSDT":"RSDT",&bytes)||(bytes-36)%stride)return SF_BAD_FORMAT;
+ uint64_t facp=0;
+ for(unsigned off=36;off<bytes;off+=stride){uint8_t e[8]={0},sig[4];if(read(c,root+off,e,stride))return SF_BAD_FORMAT;uint64_t address=stride==8?u64(e):u32(e);if(read(c,address,sig,4))return SF_BAD_FORMAT;if(!memcmp(sig,"FACP",4)){if(facp)return SF_BAD_FORMAT;facp=address;}}
+ if(!facp)return SF_NOT_FOUND;
+ if(table(read,c,facp,"FACP",&bytes)||bytes<116)return SF_BAD_FORMAT;
+ uint8_t h[132];unsigned n=bytes<sizeof(h)?bytes:sizeof(h);
+ if(read(c,facp,h,n))return SF_BAD_FORMAT;
+ out->pm1a_cnt=u32(h+64);out->pm1_cnt_len=h[89];out->rtc_century=h[108];
+ if(out->rtc_century==0xff)out->rtc_century=0;
+ if(!out->pm1a_cnt&&bytes>=184){uint8_t gas[12];if(!read(c,facp+172,gas,12)&&gas[0]==1){uint64_t address=u64(gas+4);if(address)out->pm1a_cnt=address;}}
+ uint32_t flags=u32(h+112);
+ if((flags&(1u<<10))&&bytes>=129){
+  uint8_t gas[12],value=0;
+  if(!read(c,facp+116,gas,12)&&!read(c,facp+128,&value,1)){
+   uint8_t space=gas[0],width=gas[1];uint64_t address=u64(gas+4);
+   if((space==0||space==1)&&width>=8&&width<=32&&address){
+    out->reset_supported=1;out->reset_space=space;out->reset_width=width;
+    out->reset_address=address;out->reset_value=value;
+   }
+  }
+ }
+ return SF_OK;
+}

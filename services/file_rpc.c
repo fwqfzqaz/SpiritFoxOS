@@ -8,6 +8,7 @@ int64_t sf_file_dispatch_as(SfNamespace*ns,uint32_t owner,uint32_t*root,SfMessag
  if(m->handle>UINT32_MAX)switch(op){
   case OP_READ:case OP_WRITE:case OP_CLOSE:case OP_SEEK:case OP_POLL:
   case OP_ENUMERATE:case OP_ENUMERATE_AT:case OP_OPENAT:case OP_TRUNCATE:case OP_UNLINK:case OP_RMDIR:case OP_STAT:case OP_DUP:case OP_PREAD:
+  case OP_CREATE:
    m->length=0;m->status=SF_STALE_HANDLE;return SF_STALE_HANDLE;
  }
  if((op==OP_READ||op==OP_WRITE||op==OP_ENUMERATE||op==OP_ENUMERATE_AT||op==OP_PREAD)&&m->length>sizeof(m->data)){
@@ -32,6 +33,14 @@ int64_t sf_file_dispatch_as(SfNamespace*ns,uint32_t owner,uint32_t*root,SfMessag
   if(op==OP_RMDIR){status=sf_ns_rmdir_as(ns,owner,m->handle,(char*)m->data,uid,gid);break;}
   if(op==OP_UNLINK){status=sf_ns_unlink_as(ns,owner,m->handle,(char*)m->data,uid,gid);break;}
   status=sf_ns_openat_as(ns,owner,m->handle,(char*)m->data,m->mode,uid,gid);if(status>=0){m->handle=status;status=0;}break;
+ case OP_CREATE:
+  /* Flat names only: creation authority is the parent's writable delegation,
+   * so nested paths must be reached through an explicitly delegated parent. */
+  if(!m->length||m->length>96||!m->mode||m->mode>0777||m->offset)break;
+  if(m->data[m->length-1]||strlen((char*)m->data)+1!=m->length)break;
+  {int flat=1;for(unsigned j=0;j+1<m->length;j++)if(m->data[j]=='/'){flat=0;break;}if(!flat)break;}
+  status=sf_ns_createat_as(ns,owner,m->handle,(char*)m->data,m->mode,uid,gid);
+  if(status>=0){m->handle=status;status=0;}break;
  case OP_OPEN:
   if(!m->length||m->length>sizeof(m->data)||m->data[m->length-1]||strlen((char*)m->data)+1!=m->length)break;
   if(strcmp((char*)m->data,"/dev/console")||m->mode!=OPEN_WRITE){status=SF_DENIED;break;}

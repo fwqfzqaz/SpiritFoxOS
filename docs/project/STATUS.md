@@ -1,6 +1,6 @@
 # 当前状态与上限差距
 
-更新日期：2026-11-28
+更新日期：2026-12-13
 
 ## 0. 一句话状态
 
@@ -14,11 +14,12 @@ SpiritFoxOS 已是可启动、可运行模块与签名应用的 x86_64 UEFI 微�
 | --- | --- |
 | Core 0 | UEFI 启动、ring 3 隔离、抢占、SMP（最多 8 核，QEMU 2 核验证）、线程、能力 IPC、32 句柄/任务、64 端点、4096 B 消息、设备/VT-d 授权、W^X/NX、SMEP/SMAP |
 | 引导与管理 | `BOOTX64.EFI` 校验并装载内嵌内核与启动包；`sf-init` 负责引导、模块生命周期、依赖代次、账户会话与外壳 |
-| 文件与存储 | `sf-fs` 独立模块；SFRFS1/SFRFS2 只读镜像；SFRWFS1 已接入 `/disk`，支持 `mkfs`、目录创建/删除/改名、文件读写、链接/权限/配额与 fsck；virtio-blk、AHCI、NVMe（512–4096 B 逻辑扇区） |
+| 文件与存储 | `sf-fs` 独立模块；SFRFS1/SFRFS2 只读镜像；SFRWFS1 已接入 `/disk`，支持 `mkfs`、目录创建/删除/改名、文件读写/创建、链接/权限/配额与 fsck；`runw` 显式授予可写目录（`namespace.write`）；virtio-blk、AHCI、NVMe（512–4096 B 逻辑扇区） |
 | 持久化 | `sf-persist` 双银行事务、A/B 更新、健康确认、失败回退、版本下限、密钥撤销 |
-| 应用 | 签名 `.sfk`、native 静态/relative-v1、argv/显式环境、单一认证运行时库 `sf-libsf.sfmod`、19 项 POSIX 子集、文件 RPC SDK |
+| 应用 | 签名 `.sfk`、native 静态/relative-v1、argv/显式环境、单一认证运行时库 `sf-libsf.sfmod`、19 项 POSIX 子集、文件 RPC SDK（含 `sf_file_create`）；工作负载骨架 `sf-edit.sfk`、`sf-files.sfk`；终端入口暂用串口 shell |
 | 网络 | ring 3 legacy virtio-net、DHCP、ARP/IPv4/ICMP、一次性 UDP/TCP、8 个连接对象、`/net` 投影 |
 | 图形与输入 | `sf-wm` 合成器直写 framebuffer、滚动平铺、PS/2 与 ring 3 `sf-usb`（xHCI HID）、串口/VNC 回退 |
+| 时间与电源 | UEFI `GetTime` 墙钟基线；`sf-time` 经受限端口授权直接读 CMOS（UIP/双读、BCD/12 小时/世纪/闰年/时区）；monotonic/boottime/realtime 三域；ACPI reset→0xCF9→i8042→三重故障回退重启 |
 | Linux 兼容（可选） | ring 3 翻译器；动态 musl hello + libc + libm 可运行；不进入内核 ABI，不属于 v1.0 验收矩阵 |
 | 构建与验证 | 宿主 + QEMU 回归、ABI 快照、Linux/Windows CI；QEMU 默认对齐当代 x86_64（q35/UEFI、`-cpu max`、`-smp 2`） |
 
@@ -40,7 +41,7 @@ SpiritFoxOS 已是可启动、可运行模块与签名应用的 x86_64 UEFI 微�
 | 网络连接 `SF_NET_CONN_MAX` | 8 |
 | 网络载荷 `SF_NET_CONN_PAYLOAD_MAX` | 240 B |
 | 应用镜像上限 `SF_IMAGE_MAX` | 8 MiB |
-| ABI 快照条目 | 742 |
+| ABI 快照条目 | 743 |
 | POSIX 运行时导出 | 19 |
 | 包导入项上限 `native_imports` | 32 |
 | 包导出项上限 `native_exports` | 64 |
@@ -114,6 +115,41 @@ guest 内延迟在 shell 执行 `bench` 测得（`tools/limits.py` 自动执行�
 创建进程达到容量边界时返回 `SF_NO_SPACE`。探针退出后核对 Root 能力计数和原生运行时重启。
 每种配置的实测预算与余量写入 `build/native-capacity-results.json`。
 
+### 2.2 足迹基线（R3）
+
+内核与模块足迹由 `python3 tools/limits.py --footprint-only` 直接从 `build/kernel.elf` 和
+`build/sf-*.sfmod` 测量，`python3 tools/limits_compare.py --footprint-only` 执行门禁：
+内核各段、模块代码段与常驻页相对 `tests/footprint-baseline.json` 增长超过 5% 即失败，
+`sf-init` 映像不得超过清单声明的 2 MiB。新增或消失的模块必须显式更新基线。
+
+<!-- BEGIN GENERATED:footprint -->
+<!-- 由 `python3 tools/docs_facts.py --write` 生成；来源：tests/footprint-baseline.json。请勿手改；更新基线需显式提交 `python3 tools/footprint.py --write-baseline` 的产物。 -->
+| 足迹 | 基线值 |
+| --- | --- |
+| 内核 text | 211326 B |
+| 内核 rodata | 42236 B |
+| 内核 data | 5432 B |
+| 内核 BSS | 30714568 B |
+| 内核映射合计 | 30973562 B |
+| `sf-init` 映像 / 清单声明 | 343765 B / 2097152 B |
+
+| 模块 | 代码段 | 常驻页 |
+| --- | --- | --- |
+| `sf-ahci.sfmod` | 4942 B | 3 |
+| `sf-fs.sfmod` | 64619 B | 75 |
+| `sf-gui-probe.sfmod` | 947 B | 1 |
+| `sf-init.sfmod` | 157765 B | 84 |
+| `sf-libsf.sfmod` | 19555 B | 7 |
+| `sf-native.sfmod` | 39061 B | 12 |
+| `sf-nvme.sfmod` | 4644 B | 4 |
+| `sf-persist.sfmod` | 64245 B | 102 |
+| `sf-time.sfmod` | 5252 B | 2 |
+| `sf-usb.sfmod` | 9477 B | 3 |
+| `sf-virtio-blk.sfmod` | 5280 B | 3 |
+| `sf-virtio-net.sfmod` | 20659 B | 8 |
+| `sf-wm.sfmod` | 35923 B | 12 |
+<!-- END GENERATED:footprint -->
+
 ## 3. 距离下一档上限的主要缺口
 
 按 [路线图](../project/ROADMAP.md) 的 U0–U2，当前最优先的缺口是：
@@ -126,6 +162,9 @@ guest 内延迟在 shell 执行 `bench` 测得（`tools/limits.py` 自动执行�
 
 ## 4. 最近交付
 
+- **2026-12-13**：路线图 R1 工作负载骨架落地（U1.5）。新增 `sf-edit.sfk` 与 `sf-files.sfk` 两个 `.sfk` 应用；新增显式 `namespace.write` 清单能力、`runw <可写目录> <应用> [参数]` 委派与文件 RPC `OP_CREATE`（16）→ 命名空间 `OP_NS_CREATEAT`（230），创建权限只来自带 `OPEN_WRITE` 的父目录句柄，普通应用对 `O_CREAT`/`O_TRUNC` 仍返回 `EACCES`。`tests/qemu/qemu_workload_test.py` 进入 qemu `system` 组并纳入聚合报告：登录 → 串口终端入口 → 编辑并保存/追加到 `/disk` → 文件管理器列表 → 运行 `hello.sfk` → TCP 拉取 `ACK:...` → 退出，并断言卷内容变化（E2）。终端模拟器暂以串口 shell 作为入口，应用侧控制台读入与 surface 协议仍是缺口。
+- **2026-12-13**：路线图 R8 失败语义目录与 QEMU 确定性收尾。`tools/failure_semantics.py` 从 `include/sf.h`、`include/namespace_protocol.h`、`tools/package/sfpack.py` 与 `tests/manifest.json` 枚举全部 192 个 `SYS_*`/`OP_*`，`tests/failure-semantics.json` 按 23 个服务组登记接口 → 上限 → 错误码 → 回收路径 → 测试，并核对包清单导入/导出上限；新增接口缺项、重复、未知符号、未定义错误码/常量/测试或包上限漂移即失败，生成表写入 [实现边界与 ABI](../architecture/IMPLEMENTATION.md)。QEMU 新增 `--deterministic`（单 vCPU、`-icount`、固定 RTC 基准与种子）；`tests/flake-quarantine.json` 与 `tools/flake.py` 记录负责人/到期日并生成 `build/flake-report.json`；聚合运行把每日 flake 率与隔离项追加到 `build/flake-history.jsonl`，`--history 30` 输出窗口摘要，Linux CI 上传该账本，连续 30 天的 flake 率与隔离项可查（E1）。
+- **2026-12-13**：路线图 R3 足迹预算落地。新增 `tools/footprint.py`，直接解析 `build/kernel.elf` 的 PT_LOAD 段与 `build/sf-*.sfmod` 的段描述符，并解码 `sf-init` 清单读取 `resource_limits.memory` 声明；`tools/limits.py --footprint-only` 输出内核 text/rodata/data/BSS、模块代码段与常驻页，`tools/limits_compare.py --footprint-only` 以 `tests/footprint-baseline.json` 执行门禁：内核各段与模块指标增长超过 5%、`sf-init` 映像超过 2 MiB 声明、模块集合变化均失败。`make footprint` 与 Linux CI 的 Footprint gate 使用同一入口（须在产品构建 `make build` 后运行），足迹事实块已进入 ROADMAP/STATUS 第 2 节生成区。当前产品基线：内核 text 208110 B / BSS 30714568 B，`sf-init` 映像 340965 B / 声明 2097152 B，12 个模块（E1）。
 - **2026-11-29**：U1 容量预算化：`SF_MAX_TASKS=256`、`SF_MAX_THREADS=1024`、`SF_ENDPOINT_SLOTS=64`，新增 `SYS_CAPACITY_INFO=46` 与 `SfCapacityInfo`；内核页池由固定 4096 页改为启动期按 EFI 内存图发现（可回收 BootServicesCode/Data 与 Conventional，裁剪到 `[1 MiB,1 GiB)` 并避开内核镜像），进程预算按 `frames/128` 夹在 8..256；新增 `capacity` 查询与 `capacity-stress` 压测命令（用 futex 阻塞映像铺满进程槽，避免自旋导致的 O(N²)）。QEMU 256 MiB 实测 49442 帧 ≈193 MiB、250 进程后 `SF_NO_SPACE`、回收无泄漏（E2）。
 - **2026-11-29**：U0 网络与图形基线补齐：新增 `OP_NET_BENCH=70`（无应答 UDP 批量发送）、`OP_NET_RXBENCH=71`（hostfwd 接收计数）与 `OP_WM_BENCH=115`（2 s 有界整屏重绘），shell 增加 `netbench`、`netrxbench` 与 `gfxbench`；新增宿主 `bench_net`、`qemu_net_bench.py`（宿主 UDP sink 统计到达）与 `qemu_gfx_bench.py`，`make limits` 自动汇总。实测 guest UDP 发送 5671 datagram/s（1.1 MiB/s，0 丢失）、接收 315 KiB/s（0 丢失）、软件合成 165.5 fps（E2）。
 - **2026-11-28**：SFRWFS1 目录操作端到端（Phase 2）：`/disk` 支持 `mkdir/rmdir/mv` 与目录内建文件，namespace 钩子先落盘再改树；追加 `OP_NS_RENAME=229`，ABI 683 项；新增宿主 `test_namespace_rw`（40 项断言）并扩展 `qemu_sfrwfs_test.py` 跨四次启动验证。

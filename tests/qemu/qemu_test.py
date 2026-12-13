@@ -80,13 +80,22 @@ def storage_device(model, logical_block_size=0, modern=False):
     return ['-device', 'virtio-blk-pci,drive=sf-storage,' + flags + ',vectors=0,addr=0x5']
 
 
+def deterministic_mode():
+    """R8：固定种子、单 vCPU、固定时钟基准，降低 TCG 时序不确定性。"""
+    return os.environ.get('SF_QEMU_DETERMINISTIC') == '1'
+
+
 def command(memory=256, disk=None, writable=False, ioerror=False, iommu=False,
             model='virtio', logical_block_size=0, *, smp=DEFAULT_SMP, cpu=DEFAULT_CPU,
             modern=False, display='none', vga=None, qmp=None, debug_exit=True,
             devices=()):
     """Build a QEMU command line for the shared UEFI boot image."""
+    deterministic = deterministic_mode()
+    if deterministic:
+        smp = 1
+    accel = 'tcg,thread=single' if deterministic else 'tcg'
     args = [
-        str(QEMU), '-machine', 'q35', '-accel', 'tcg', '-cpu', cpu,
+        str(QEMU), '-machine', 'q35', '-accel', accel, '-cpu', cpu,
         '-m', str(memory), '-smp', str(smp),
         '-drive', 'if=pflash,format=raw,readonly=on,file=' + str(FIRMWARE),
         '-drive', 'if=pflash,format=raw,file=' + str(ROOT / 'build/OVMF_VARS.fd'),
@@ -94,6 +103,10 @@ def command(memory=256, disk=None, writable=False, ioerror=False, iommu=False,
         '-net', 'none', '-display', display, '-serial', 'stdio',
         '-monitor', 'none', '-no-reboot',
     ]
+    if deterministic:
+        args += ['-icount', 'shift=0,align=off,sleep=off',
+                 '-rtc', 'base=2026-01-01T00:00:00,clock=vm',
+                 '-seed', '1']
     if vga:
         args += ['-vga', vga]
     if qmp:

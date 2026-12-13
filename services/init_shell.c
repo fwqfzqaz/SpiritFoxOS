@@ -1,5 +1,6 @@
 /* sf-init：命令行分发、交互外壳与图形/能力诊断命令。 */
 #include "init_internal.h"
+#include "sf_time.h"
 uint8_t tiny_image[4096] __attribute__((aligned(4096)));
 /* 图形合成器：单实例、无特权模块，framebuffer 由 PID1 显式授权。
  * probe 用于演示应用注册：持有 WM service 端点发送权即可登记目录。 */
@@ -42,22 +43,23 @@ void capacity_idle_image(void){
  memset(tiny_image,0,sizeof(tiny_image));
  memcpy(tiny_image,code,sizeof(code));
 }
-static void run_command(const char*name,const char*root,const SfArguments*arguments){
+static void run_command(const char*name,const char*root,const SfArguments*arguments,int writable){
  int installed=!strcmp(name,"installed")||!strcmp(name,"/installed.sfk"),status=0;uint32_t uid,gid,owner;
  int ir=session_identity(&uid,&gid,&owner);if(ir)status=ir;
- else if(root){int h=shell_open(root,OPEN_READ|OPEN_DIRECTORY);if(h<0)status=h;else sf_ns_close(ns,owner,h);}
+ else if(root){int h=shell_open(root,OPEN_READ|OPEN_DIRECTORY|(writable?OPEN_WRITE:0));if(h<0)status=h;else sf_ns_close(ns,owner,h);}
  if(!status&&installed&&uid)status=SF_DENIED;
  if(!status&&installed)status=installed_preflight(root);
+ /* runw 的可写委派可能包含持久化提交，单独给予更长的收敛预算。 */
  if(!status){int trial=installed?sf_persist_begin():0;status=trial;
-  if(trial>=0){int pid=launch_app_root_args(name,root,arguments);status=pid>0?wait_app(pid):pid;if(trial){int r=sf_persist_finish(!status);if(r)status=r;}}
+  if(trial>=0){int pid=writable?launch_app_root_mode(name,root,arguments,OPEN_READ|OPEN_WRITE):launch_app_root_args(name,root,arguments);status=pid>0?wait_app_for(pid,writable?3000:300):pid;if(trial){int r=sf_persist_finish(!status);if(r)status=r;}}
  }
  if(!status)sf_log("sfexec: exit 0\n");else{sf_log("sfexec: failed code=");sf_number(status<0?-status:status);sf_log("\n");}
 }
-static void run_line(char*line,int directory){
+static void run_line(char*line,int directory,int writable){
  char*words[SF_ARGUMENT_MAX+1];int count=sf_arguments_split(line,words,SF_ARGUMENT_MAX+directory),status=0;unsigned start=directory?1:0;SfArguments arguments;
  if(count<0)status=count;else if((unsigned)count<=start||!words[start][0])status=SF_INVALID;
  if(!status){unsigned argc=count-start;if(argc>1)status=sf_arguments_pack(&arguments,(const char*const*)(words+start),argc);
-  if(!status){run_command(words[start],directory?words[0]:0,argc>1?&arguments:0);return;}}
+  if(!status){run_command(words[start],directory?words[0]:0,argc>1?&arguments:0,writable);return;}}
  sf_log("sfexec: failed code=");sf_number(-status);sf_log("\n");
 }
 static int parse_size(const char*text,uint64_t*out){
@@ -100,7 +102,7 @@ static void run_environment_line(char*line,int directory){
  if(count<0)status=count;else{unsigned end=start;while(end<(unsigned)count&&strcmp(words[end],"--"))end++;
   if(end>=(unsigned)count||end+1>=(unsigned)count||!words[end+1][0])status=SF_INVALID;
   else{status=sf_invocation_pack(&arguments,(const char*const*)(words+end+1),count-end-1,(const char*const*)(words+start),end-start);
-   if(!status){run_command(words[end+1],directory?words[0]:0,&arguments);return;}}}
+   if(!status){run_command(words[end+1],directory?words[0]:0,&arguments,0);return;}}}
  sf_log("sfexec: failed code=");sf_number(-status);sf_log("\n");
 }
 static void namespace_mutate_line(char*line,int directory){
@@ -200,7 +202,7 @@ void prompt(void){
 }
 static void help_text(void){
  sf_log("help | login <user> [password] | logout | whoami | users | sessions | ls [path] | cat <path> | write <path> <text> | truncate <path> <bytes> | stat <path> | rm <path> | mkdir <path> | rmdir <path> | mv <from> <to>\n");
- sf_log("run <app or installed> [args] | runat <read-only-dir> <app> [args]\nrunenv [NAME=VALUE ...] -- <app> [args] | runenvat <dir> [NAME=VALUE ...] -- <app> [args]\n");
+ sf_log("run <app or installed> [args] | runat <read-only-dir> <app> [args] | runw <writable-dir> <app> [args]\nrunenv [NAME=VALUE ...] -- <app> [args] | runenvat <dir> [NAME=VALUE ...] -- <app> [args]\n");
  sf_log("Administrator only: priority <pid> [0..3] | cap-limit <pid> [0..32] | page-limit <pid> [0..4096] | threads <pid> [1..8] | cpu-budget <pid> [0..100] | trust | revoke-key /disk/pkg\n");
  sf_log("install /disk/bin/app.sfk | persist | namespace-status | namespace-crash | namespace-recover | stop echo | start echo | echo-status | mkfs /disk | mount /disk | unmount /disk | stop disk | start disk | gui | gfxbench | capacity | capacity-stress [count] | bench | shutdown\n");
  sf_log("ifconfig | dhcp | ping <ip> | udp <ip> <port> <text> | tcp <ip> <port> <text> | netbench <ip> <port> [count] [bytes] | netrxbench <local_port> <host_port> [count] [ticks] | open <ip> <port> | send <handle> <text> | recv <handle> | close <handle> | conns | stop native | start native | native-status\n");
@@ -346,6 +348,26 @@ static void gfx_bench_line(void){
  gui_cleanup();
  sf_log(exited?"gfxbench: done\n":"gfxbench: timeout\n");
 }
+static void two_digits(unsigned value){char text[2]={(char)('0'+value/10%10),(char)('0'+value%10)};console_write(text,2);}
+static void timezone_suffix(int32_t timezone){
+ sf_log(" UTC");if(timezone<0)sf_log("-");else if(timezone>0)sf_log("+");
+ unsigned offset=(unsigned)(timezone<0?-timezone:timezone);
+ if(offset){two_digits(offset/60);sf_log(":");two_digits(offset%60);}
+}
+static void date_line(void){
+ SfClockTime clock;long r=sf_sys(SYS_CLOCK_GET,SF_CLOCK_REALTIME,(uint64_t)&clock,0);
+ if(r){sf_log("date: realtime unavailable code=");sf_number(-r);sf_log("\n");return;}
+ char text[20];sf_time_format(clock.seconds,clock.timezone,text);text[19]=0;
+ sf_log(text);timezone_suffix(clock.timezone);
+ sf_log(clock.flags&SF_CLOCK_F_RTC_ANCHOR?" (rtc)\n":" (boot baseline, degraded)\n");
+}
+static void uptime_line(void){
+ SfClockTime clock;long r=sf_sys(SYS_CLOCK_GET,SF_CLOCK_MONOTONIC,(uint64_t)&clock,0);
+ if(r){sf_log("uptime: unavailable code=");sf_number(-r);sf_log("\n");return;}
+ uint64_t seconds=clock.seconds,days=seconds/86400,hours=seconds/3600%24,minutes=seconds/60%60;
+ sf_log("up ");if(days){sf_number((long)days);sf_log("d ");}
+ two_digits((unsigned)hours);sf_log(":");two_digits((unsigned)minutes);sf_log(":");two_digits((unsigned)(seconds%60));sf_log("\n");
+}
 void command(char*line){
  if(!*line)return;
  if(!strcmp(line,"help")){help_text();return;}
@@ -392,8 +414,9 @@ void command(char*line){
  else if(!memcmp(line,"recv ",5))net_conn_line(line+5,OP_NET_RECV);
  else if(!memcmp(line,"close ",6))net_conn_line(line+6,OP_NET_CLOSE);
  else if(!strcmp(line,"conns"))net_conns_line();
- else if(!memcmp(line,"run ",4))run_line(line+4,0);
- else if(!memcmp(line,"runat ",6))run_line(line+6,1);
+ else if(!memcmp(line,"run ",4))run_line(line+4,0,0);
+ else if(!memcmp(line,"runat ",6))run_line(line+6,1,0);
+ else if(!memcmp(line,"runw ",5))run_line(line+5,1,1);
  else if(!memcmp(line,"runenv ",7))run_environment_line(line+7,0);
  else if(!memcmp(line,"runenvat ",9))run_environment_line(line+9,1);
  else if(!memcmp(line,"truncate ",9)){char*path=line+9,*text=path;while(*text&&*text!=' ')text++;uint64_t bytes=0;int r=SF_INVALID;uint32_t uid,gid,owner;
@@ -423,5 +446,8 @@ void command(char*line){
  else if(!strcmp(line,"gfxbench")){gfx_bench_line();}
  else if(!strcmp(line,"bench")){ipc_bench();}
  else if(!strcmp(line,"shutdown")){sf_log("SHUTDOWN OK\n");sf_sys(SYS_SHUTDOWN,0,0,0);}
+ else if(!strcmp(line,"date"))date_line();
+ else if(!strcmp(line,"uptime"))uptime_line();
+ else if(!strcmp(line,"reboot")){sf_log("REBOOT OK\n");int r=sf_sys(SYS_REBOOT,0,0,0);sf_log("reboot: refused code=");sf_number(-r);sf_log("\n");}
  else if(*line)sf_log("unknown command; type help\n");
 }

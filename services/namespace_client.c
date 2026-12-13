@@ -16,7 +16,7 @@ static int64_t call(SfNsClient*c,SfMessage*m){
     m->h.size!=40||m->h.protocol_major!=1||m->h.protocol_minor||m->h.payload_bytes!=sizeof(*m)-40||
     m->h.cap_count||m->h.deadline_ns||m->length>sizeof(m->data)||m->mode!=mode)return bad(c);
  if(op!=OP_NS_MOUNT_BEGIN&&m->offset!=oldoffset)return bad(c);
- if(op!=OP_NS_OPEN&&op!=OP_NS_OPENAT&&op!=OP_NS_DUP&&m->handle!=oldhandle)return bad(c);
+ if(op!=OP_NS_OPEN&&op!=OP_NS_OPENAT&&op!=OP_NS_DUP&&op!=OP_NS_CREATEAT&&m->handle!=oldhandle)return bad(c);
  if(m->status<0){if(m->length||m->status<INT32_MIN)return bad(c);return m->status;}
  switch(op){
  case OP_NS_READ:case OP_NS_PREAD:case OP_NS_ENUMERATE:case OP_NS_ENUMERATE_AT:
@@ -76,8 +76,13 @@ int sf_nsc_openat(SfNsClient*c,uint32_t owner,uint64_t parent,const char*a,unsig
  SfMessage m;message(&m,OP_NS_OPENAT);m.handle=remote;m.mode=mode;r=path(&m,owner,uid,gid,0,a,0);
  return r?r:new_handle(c,&m,&reservation);
 }
-int sf_nsc_remove(SfNsClient*c,uint32_t owner,uint64_t h,const char*a,uint32_t uid,uint32_t gid,int directory){
- if(!c)return SF_INVALID;uint32_t remote;int r=sf_nsh_lookup(&c->map,owner,h,&remote);if(r)return r;
+int sf_nsc_createat(SfNsClient*c,uint32_t owner,uint64_t parent,const char*a,unsigned mode,uint32_t uid,uint32_t gid){
+ if(!c)return SF_INVALID;uint32_t remote;int r=sf_nsh_lookup(&c->map,owner,parent,&remote);if(r)return r;
+ SfNsHandleReservation reservation;r=sf_nsh_prepare(&c->map,owner,&reservation);if(r)return r;
+ SfMessage m;message(&m,OP_NS_CREATEAT);m.handle=remote;m.mode=mode;r=path(&m,owner,uid,gid,0,a,0);
+ return r?r:new_handle(c,&m,&reservation);
+}
+int sf_nsc_remove(SfNsClient*c,uint32_t owner,uint64_t h,const char*a,uint32_t uid,uint32_t gid,int directory){ if(!c)return SF_INVALID;uint32_t remote;int r=sf_nsh_lookup(&c->map,owner,h,&remote);if(r)return r;
  SfMessage m;message(&m,directory?OP_NS_RMDIR:OP_NS_UNLINK);m.handle=remote;r=path(&m,owner,uid,gid,0,a,0);
  return r?r:(int)call(c,&m);
 }

@@ -49,6 +49,7 @@ int sf_ns_mount_publish(SfNamespace*n,const SfMountEntry*entries,unsigned count,
 int sf_ns_open_as(SfNamespace*n,uint32_t owner,const char*root,const char*p,unsigned mode,uint32_t uid,uint32_t gid){return sf_nsc_open(&n->client,owner,root,p,mode,uid,gid);}
 int sf_ns_open(SfNamespace*n,uint32_t owner,const char*root,const char*p,unsigned mode){return sf_ns_open_as(n,owner,root,p,mode,0,0);}
 int sf_ns_openat_as(SfNamespace*n,uint32_t owner,uint32_t parent,const char*p,unsigned mode,uint32_t uid,uint32_t gid){return sf_nsc_openat(&n->client,owner,parent,p,mode,uid,gid);}
+int sf_ns_createat_as(SfNamespace*n,uint32_t owner,uint32_t parent,const char*p,unsigned mode,uint32_t uid,uint32_t gid){return sf_nsc_createat(&n->client,owner,parent,p,mode,uid,gid);}
 int sf_ns_openat(SfNamespace*n,uint32_t owner,uint32_t parent,const char*p,unsigned mode){return sf_ns_openat_as(n,owner,parent,p,mode,0,0);}
 int sf_ns_unlink_as(SfNamespace*n,uint32_t owner,uint32_t h,const char*p,uint32_t uid,uint32_t gid){return sf_nsc_remove(&n->client,owner,h,p,uid,gid,0);}
 int sf_ns_unlink(SfNamespace*n,uint32_t owner,uint32_t h,const char*p){return sf_ns_unlink_as(n,owner,h,p,0,0);}

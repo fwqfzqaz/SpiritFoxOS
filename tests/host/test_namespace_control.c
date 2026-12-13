@@ -74,6 +74,14 @@ int main(void){
  CHECK(sf_nsc_enumerate(&client,11,(uint32_t)root,(char*)out,256)==5&&!memcmp(out,"file\n",5));
  CHECK(sf_nsc_remove(&client,11,(uint32_t)root,"file",0,0,0)==SF_BUSY);
  CHECK(!sf_nsc_close(&client,11,(uint32_t)h));CHECK(!sf_nsc_remove(&client,11,(uint32_t)root,"file",0,0,0));
+ int made=sf_nsc_createat(&client,11,(uint32_t)root,"made",0640,0,0);CHECK(made>0);
+ CHECK(!sf_nsc_stat(&client,11,(uint32_t)made,&stat)&&stat.type==NODE_FILE&&stat.mode==(OPEN_READ|OPEN_WRITE));
+ CHECK(sf_nsc_createat(&client,11,(uint32_t)root,"made",0644,0,0)==SF_BUSY);
+ CHECK(sf_nsc_createat(&client,11,(uint32_t)root,"../escape",0644,0,0)==SF_INVALID);
+ int readonly_root=sf_nsc_open(&client,11,"/","/tmp",OPEN_READ|OPEN_DIRECTORY,0,0);CHECK(readonly_root>0);
+ CHECK(sf_nsc_createat(&client,11,(uint32_t)readonly_root,"blocked",0644,0,0)==SF_DENIED);
+ CHECK(!sf_nsc_close(&client,11,(uint32_t)readonly_root));
+ CHECK(!sf_nsc_close(&client,11,(uint32_t)made));CHECK(!sf_nsc_remove(&client,11,(uint32_t)root,"made",0,0,0));
  CHECK(!sf_nsc_close(&client,11,(uint32_t)root));
  const SfMountEntry mount[]={{"/disk",NODE_DIR,1,0,0},{"/disk/file",NODE_DISK,1,7,4}};
  CHECK(!sf_nsc_mount_publish(&client,mount,2,1));h=sf_nsc_open(&client,12,"/","/disk/file",OPEN_READ,0,0);CHECK(h>0&&leases==1);

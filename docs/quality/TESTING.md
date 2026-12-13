@@ -2,8 +2,43 @@
 
 2026-11-18回复流所有权前置：Root私有ROOT/BORROWED/TAINTED门禁已接入真实块call，借用/隔离时先拒绝传输，精确seal/单调serial约束已知归还，未知/漂移保持隔离并撤销候选父权限。最终初始构建全宿主219.38秒、20次实际相关访客与三组实际门通过（批次588.77秒），ABI681保持。无候选driver RPC、真实驱动超时注入、普通后端或激活；完整新headCI/原始审计独立见PROGRESS。
 
+## 失败语义目录与 QEMU 确定性（R8）
 
-## 覆盖引导 fuzzing（2026-12-12）
+- `make failure-semantics`（`python3 tools/failure_semantics.py --check`）校验
+  `SYS_*`/`OP_*` 是否全部在 `tests/failure-semantics.json` 登记，并核对错误码、
+  常量、测试名与包清单导入/导出上限；生成表位于
+  [实现边界与 ABI](../architecture/IMPLEMENTATION.md)。
+- `make flake-check`（`python3 tools/flake.py --check`）校验
+  `tests/flake-quarantine.json` 的负责人、到期日与用例名。未到期条目在
+  `tools/test.py` 中跳过并写入 `quarantined` 证据；到期后自动重新执行。
+  `python3 tools/flake.py --report` 生成 `build/flake-report.json`，包含当前
+  隔离项数与 flake 率。
+- 每次 `tools/test.py` 聚合运行把日期、用例数、隔离项、flake 率与到期状态追加到
+  `build/flake-history.jsonl`；`python3 tools/flake.py --history 30` 输出 30 天窗口内的
+  运行次数、缺失日期、峰值/均值/最新 flake 率与隔离项，Linux CI 上传该账本，连续
+  30 天的 flake 率与隔离项可查。
+- `make test-deterministic`（`python3 tools/test.py --deterministic`）强制
+  QEMU 单 vCPU、`-icount shift=0,align=off,sleep=off`、固定 RTC 基准与固定
+  随机种子；需要多 vCPU 的用例不应在此模式下运行。
+
+
+## S1 工作负载场景（R1）
+
+`tests/qemu/qemu_workload_test.py` 在 qemu `system` 组内运行，是 R1 工作负载骨架的
+门禁。它把空白 SFRWFS1 可写卷拷成 `build/workload.img`，以 `net=True` 启动（
+`-netdev user` + `virtio-net-pci`），依次断言：`BOOT TESTS PASSED`、`SpiritFoxOS ready`、
+`net: READY`；登出再以 root 登录；`mkfs /disk`；`runw /disk sf-edit.sfk notes.txt
+hello-workload` 得到 `EDIT: saved bytes=14`，再以 `--append` 追加 `-round2`；`cat`
+得到 `hello-workload-round2`；`runat /disk sf-files.sfk` 列出
+`FILES: notes.txt type=5 size=21` 与 `FILES: total=2`；`run hello.sfk` 运行交叉编译
+产物；`tcp 10.0.2.2 56003 workload` 取得 `tcp: reply ... "ACK:workload"`；最后比对
+卷内容变化并打印 `WORKLOAD QEMU PASS`。
+
+`runw` 的可写委派可能包含持久化提交，在 TCG 下创建/追加明显慢于只读操作，因此该
+路径的应用等待预算放宽到 30 秒；编辑器客户端同样使用 30 秒超时。普通 `run` 仍保持
+3 秒预算，避免把挂起掩盖成通过。
+
+
 
 此前第 46 行的“1500 次随机单比特变异”是确定性有界变异，不是 fuzzing。现在补正式覆盖引导 fuzz 机制，三个目标都直接驱动产品解析器：
 
