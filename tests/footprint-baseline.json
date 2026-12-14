@@ -2,11 +2,11 @@
  "schema": "spiritfoxos-footprint-v1",
  "growth_limit": 0.05,
  "kernel": {
-  "text_bytes": 211326,
-  "rodata_bytes": 42236,
-  "data_bytes": 5432,
-  "bss_bytes": 30714568,
-  "mapped_bytes": 30973562
+  "text_bytes": 213931,
+  "rodata_bytes": 61592,
+  "data_bytes": 6584,
+  "bss_bytes": 30713416,
+  "mapped_bytes": 30995523
  },
  "modules": {
   "sf-ahci.sfmod": {
@@ -18,9 +18,9 @@
   },
   "sf-fs.sfmod": {
    "file_bytes": 77976,
-   "code_bytes": 64619,
-   "resident_bytes": 303111,
-   "resident_pages": 75,
+   "code_bytes": 65439,
+   "resident_bytes": 308083,
+   "resident_pages": 76,
    "declared_bytes": 2097152
   },
   "sf-gui-probe.sfmod": {
@@ -31,23 +31,23 @@
    "declared_bytes": 131072
   },
   "sf-init.sfmod": {
-   "file_bytes": 180608,
-   "code_bytes": 157765,
-   "resident_bytes": 343765,
-   "resident_pages": 84,
+   "file_bytes": 1376672,
+   "code_bytes": 258080,
+   "resident_bytes": 1566546,
+   "resident_pages": 383,
    "declared_bytes": 2097152
   },
   "sf-libsf.sfmod": {
    "file_bytes": 28944,
-   "code_bytes": 19555,
-   "resident_bytes": 25479,
+   "code_bytes": 19875,
+   "resident_bytes": 25799,
    "resident_pages": 7,
    "declared_bytes": 131072
   },
   "sf-native.sfmod": {
-   "file_bytes": 49432,
-   "code_bytes": 39061,
-   "resident_bytes": 46053,
+   "file_bytes": 49464,
+   "code_bytes": 39072,
+   "resident_bytes": 46090,
    "resident_pages": 12,
    "declared_bytes": 262144
   },
@@ -59,9 +59,9 @@
    "declared_bytes": 131072
   },
   "sf-persist.sfmod": {
-   "file_bytes": 74040,
-   "code_bytes": 64245,
-   "resident_bytes": 417501,
+   "file_bytes": 74072,
+   "code_bytes": 64304,
+   "resident_bytes": 417714,
    "resident_pages": 102,
    "declared_bytes": 524288
   },
@@ -74,36 +74,36 @@
   },
   "sf-usb.sfmod": {
    "file_bytes": 20584,
-   "code_bytes": 9477,
-   "resident_bytes": 10950,
+   "code_bytes": 9833,
+   "resident_bytes": 11306,
    "resident_pages": 3,
    "declared_bytes": 131072
   },
   "sf-virtio-blk.sfmod": {
    "file_bytes": 16504,
-   "code_bytes": 5280,
-   "resident_bytes": 11084,
+   "code_bytes": 6160,
+   "resident_bytes": 11972,
    "resident_pages": 3,
    "declared_bytes": 131072
   },
   "sf-virtio-net.sfmod": {
    "file_bytes": 32920,
-   "code_bytes": 20659,
-   "resident_bytes": 28906,
+   "code_bytes": 20708,
+   "resident_bytes": 28955,
    "resident_pages": 8,
    "declared_bytes": 131072
   },
   "sf-wm.sfmod": {
-   "file_bytes": 45160,
-   "code_bytes": 35923,
-   "resident_bytes": 45797,
-   "resident_pages": 12,
+   "file_bytes": 57448,
+   "code_bytes": 45964,
+   "resident_bytes": 56169,
+   "resident_pages": 14,
    "declared_bytes": 262144
   }
  },
  "init": {
   "file": "sf-init.sfmod",
-  "image_bytes": 343765,
+  "image_bytes": 1566546,
   "declared_bytes": 2097152
  }
 }

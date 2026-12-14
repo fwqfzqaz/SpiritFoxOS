@@ -242,8 +242,14 @@ if args.network:
     import qemu_net_test
     metrics.update(qemu_net_test.main(benchmark=True))
 if args.graphics:
+    sys.path.insert(0, str(ROOT / 'tests' / 'qemu'))
     import qemu_gui_test
     metrics.update(qemu_gui_test.main(benchmark=True))
+    if (ROOT / 'build' / 'doom.img').exists():
+        import qemu_doom_test
+        metrics.update(qemu_doom_test.main(benchmark=True))
+    else:
+        print('limits: build/doom.img 不存在，跳过 DOOM 指标')
 
 report = {
     'generated': time.strftime('%Y-%m-%dT%H:%M:%S%z'),
@@ -311,6 +317,14 @@ rows = [
     ('虚拟机 UDP 接收吞吐', metrics.get('qemu_net_rx_kib_per_s'), 'KiB/s'),
     ('虚拟机 UDP 接收丢失', metrics.get('qemu_net_rx_loss'), '个'),
     ('虚拟机图形帧率', metrics.get('qemu_gfx_fps'), 'fps'),
+    ('DOOM 首帧耗时', metrics.get('doom_first_frame_ms'), 'ms'),
+    ('DOOM 呈现帧率', metrics.get('doom_present_fps'), 'fps'),
+    ('DOOM 呈现帧数', metrics.get('doom_present_count'), '帧'),
+    ('DOOM 页泄漏', metrics.get('doom_page_leak'), '页'),
+    ('DOOM 首次预热页', metrics.get('doom_warmup_pages'), '页'),
+    ('DOOM 峰值内存', metrics.get('doom_peak_mib'), 'MiB'),
+    ('DOOM WAD 吞吐', metrics.get('doom_lump_mib_s'), 'MiB/s'),
+    ('DOOM 输入 p95', metrics.get('doom_input_p95_ms'), 'ms'),
     ('启动到依赖生成完成', metrics.get('qemu_boot_ms_dependency_tests'), 'ms'),
     ('启动到 BOOT TESTS', metrics.get('qemu_boot_ms_boot_tests'), 'ms'),
     ('启动到 shell 提示符', metrics.get('qemu_boot_ms_shell_prompt'), 'ms'),

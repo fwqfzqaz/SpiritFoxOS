@@ -501,10 +501,14 @@ def main(policy_path=None):
                      'resource_limits': {'memory': 16777216}}
     doom_package = pack(doom_manifest, doom_image, 2, application_seed)
     Path('build/doom.sfk').write_bytes(doom_package)
+    # guit 与 runat 一样按包名从启动 bundle 取应用；WAD 仍只在只读游戏盘。
+    packages.append(('doom.sfk', doom_package))
     doom_wad = ROOT / 'build' / 'doom1.wad'
     if doom_wad.exists():
+        # /etc/readme.txt 让带 SF_BOOT_SELFTEST 的启动也能通过只读挂载检查；
         # WAD 约 4 MiB，SFRFS2 单文件 8 MiB、镜像 64 MiB；只进 doom.img，不占 bundle。
-        Path('build/doom.img').write_bytes(create_readfs({'/games/doom.sfk': doom_package,
+        Path('build/doom.img').write_bytes(create_readfs({'/etc/readme.txt': b'SpiritFoxOS doom disk\n',
+                                                          '/games/doom.sfk': doom_package,
                                                           '/games/doom1.wad': doom_wad.read_bytes()},
                                                          image_bytes=64*1024*1024, format=2))
     else:

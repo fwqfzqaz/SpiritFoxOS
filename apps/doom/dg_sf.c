@@ -20,6 +20,9 @@ static uint32_t input_cursor;
 static int pending_release;
 static unsigned char pending_key;
 static unsigned long presents;
+static uint64_t key_times_ns[8];
+static unsigned key_pending;
+static unsigned key_logs;
 
 static unsigned char key_from_hid(uint16_t code)
 {
@@ -119,6 +122,14 @@ void DG_DrawFrame(void)
     message.length = sizeof(present);
     memcpy(message.data, &present, sizeof(present));
     if (!sf_send(present_cap, &message)) presents++;
+    /* 输入到下一帧提交的端到端延迟；同一帧内合并的按键各自保留一个样本。 */
+    while (key_pending && key_logs < 32) {
+        fprintf(stderr, "input latency us=%i\n",
+                (int)((sf_doom_now_ns() - key_times_ns[0]) / 1000u));
+        for (unsigned i = 1; i < key_pending; i++) key_times_ns[i - 1] = key_times_ns[i];
+        key_pending--;
+        key_logs++;
+    }
 }
 
 void DG_SleepMs(uint32_t ms)
@@ -150,6 +161,7 @@ int DG_GetKey(int *pressed, unsigned char *key)
         if (event.type == SF_INPUT_EVENT_KEY_DOWN) {
             unsigned char code = key_from_hid(event.code);
             if (!code) continue;
+            if (key_pending < 8) key_times_ns[key_pending++] = sf_doom_now_ns();
             *pressed = 1;
             *key = code;
             return 1;
@@ -176,4 +188,25 @@ int DG_GetKey(int *pressed, unsigned char *key)
 void DG_SetWindowTitle(const char *title)
 {
     (void)title;
+}
+
+/* 单调纳秒；内核时钟按 10 ms tick 量化，用于 WAD/输入延迟统计。 */
+uint64_t sf_doom_now_ns(void)
+{
+    SfClockTime clock;
+    if (sf_sys(SYS_CLOCK_GET, SF_CLOCK_MONOTONIC, (uint64_t)&clock, 0))
+        return sf_ticks() * 10000000ull;
+    return clock.seconds * 1000000000ull + clock.nanoseconds;
+}
+
+/* 应用退出会立即释放像素 SHM；给 wm 一个调度窗口读完最后一帧，避免它在
+ * 已回收的映射上触发页错误。只在 surface 已建立时等待。 */
+void sf_doom_surface_quiesce(void)
+{
+    if (!surface_pixels) return;
+    if (sf_wad_bytes)
+        fprintf(stderr, "wad kib=%i read_us=%i reads=%i\n", (int)(sf_wad_bytes / 1024u),
+                (int)sf_wad_us, (int)sf_wad_reads);
+    uint64_t until = sf_deadline(250);
+    while (sf_ticks() * 10000000ull < until) sf_yield();
 }

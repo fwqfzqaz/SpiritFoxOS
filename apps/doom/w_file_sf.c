@@ -7,6 +7,8 @@
 
 #define SF_WAD_CHUNK 4096u
 
+uint64_t sf_wad_bytes, sf_wad_us, sf_wad_reads;
+
 extern wad_file_class_t stdc_wad_file;
 
 typedef struct {
@@ -43,6 +45,7 @@ static size_t sf_wad_read(wad_file_t *wad, unsigned int offset, void *buffer, si
     sf_wad_file_t *file = (sf_wad_file_t *)wad;
     uint8_t *out = buffer;
     size_t done = 0;
+    uint64_t started = sf_doom_now_ns();
     while (done < bytes) {
         size_t want = bytes - done;
         if (want > SF_WAD_CHUNK) want = SF_WAD_CHUNK;
@@ -51,6 +54,9 @@ static size_t sf_wad_read(wad_file_t *wad, unsigned int offset, void *buffer, si
         done += (size_t)got;
         if ((size_t)got < want) break;
     }
+    sf_wad_bytes += done;
+    sf_wad_us += (sf_doom_now_ns() - started) / 1000u;
+    sf_wad_reads++;
     return done;
 }
 

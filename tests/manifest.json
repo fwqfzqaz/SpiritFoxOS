@@ -1886,6 +1886,13 @@
         "args": []
       },
       {
+        "name": "qemu_doom_test",
+        "kind": "qemu",
+        "group": "devices",
+        "script": "tests/qemu/qemu_doom_test.py",
+        "args": []
+      },
+      {
         "name": "qemu_gui_test.benchmark",
         "kind": "qemu",
         "group": "devices",

@@ -174,9 +174,30 @@ python3 tests/qemu/qemu_gui_screenshot_test.py
 - ABI：仅追加 `SF_FB`、`SfFbInfo`、`SYS_FB_GRANT/SYS_FB_MAP`、`SYS_POINTER_READ`、`OP_WM_*`，不修改既有编号与结构。
 - 删除 `sf-wm` 包与 `gui` 命令即可移除图形路径，内核新增字段/系统调用保留但无调用者。
 
+## 客户端 surface 与 DOOM（D0.6）
+
+`guit <目录> <应用> [参数...]` 在 wm 中建立单个客户端 surface。应用包与 `runat` 一样从启动 bundle 解析，目录只通过已校验的 `shell_open` 授权为只读；应用以 `OP_SURFACE_ATTACH` 提交像素 SHM、宽高、stride 与 format（仅 `0x00RRGGBB` 打包 32 位），wm 映射后按 damage 矩形合成。present 携带单调 `seq`、damage 数量与 64 位 FNV checksum，wm 在 detach 行汇总 `presents=`。
+
+- 生命周期：像素 SHM 的 owner 是应用，wm 只读映射；应用退出时内核立即回收 SHM，因此 port 在 `exit()` 前调用 `sf_doom_surface_quiesce()` 让 wm 有 250 ms 读完最后一帧，避免在已回收映射上触发页错误。Root 随后关闭 present cap、输入环并向 wm 发 `OP_SURFACE_DETACH`。
+- 输入：`guit` 创建 Root 持有的 4 KiB `SfInputRing` SHM，把 PS/2/USB 的按下/释放与串口 `TEXT` 事件写入；串口文本另经 `OP_WM_INPUT` 交给 wm。方向键/开火由 PS/2 或 USB HID 提供，`-nomouse` 时忽略指针事件。
+- DOOM：`third_party/doom` 以 doomgeneric 后端编译为 `sf-doom.elf`，`apps/doom` 提供 `DG_*` 映射、只读 WAD 文件层与 mini libc。WAD 放在 `build/doom.img` 的 `/games`，应用包在 bundle；`-mb 6` 为 zone 预留，surface 为 320×200 双缓冲。
+- 性能：wm 将客户端画面限制为最多 2×（DOOM 即 640×400）并居中，缩放用 16.16 步进替代逐像素除法；present 日志前 64 帧逐帧记录、之后每 256 帧一次。QEMU TCG 下 `-timedemo demo1` 实测 5026 gametics / 约 3130 realtics（约 56 fps），首帧约 1.1–1.4 s，呈现约 5060 帧；`-warp 1 1` 交互运行经 QMP 注入方向键，输入到下一帧 p95 约 10–70 ms（随宿主调度波动），截图含约 76–142 种颜色且按键后像素明显变化。Root 在会话期轮询 `SYS_TASK_PAGE_LIMIT`，峰值约 2371 页（9.3 MiB），低于 14 MiB 预算。
+- 页池：首次运行带入约 92 页一次性缓存，之后每次运行退出后回到上一次基线（差值 0 页）；`qemu_doom_test.py` 对后续运行执行 ≤16 页门禁。
+- WAD 吞吐：4 KiB `OP_PREAD` 往返的累计吞吐约 0.06 MiB/s（1868 KiB / 32.75 s），低于 D0 初始 1.5 MiB/s 预算。上限来自 `SF_MSG_BYTES=4096` 的逐块 RPC；批量/SHM 预读需要新增文件 RPC，D0 按计划暂不改，留作后续瓶颈。
+
+验收：
+
+```sh
+python3 tools/doom_asset.py --fetch
+python3 tools/build.py
+python3 tests/qemu/qemu_doom_test.py
+```
+
+ABI 仅追加 `OP_SURFACE_ATTACH/PRESENT/DETACH`、`SfSurface*`、`SfInputEvent/SfInputRing` 与对应能力；不修改既有编号。
+
 ## 后续演进
 
 1. 真实输入：PS/2 和 USB HID 键鼠支持 QEMU 回归，USB 支持运行期热插拔。滚轮、通用输入事件转发和 USB 真机验证待补齐。
-2. 客户端协议：最小窗口 surface 提交/缓冲交换与结束同步，仍保持有界对象。
+2. 客户端协议：最小窗口 surface 提交/缓冲交换与结束同步已在 D0 落地；后续补多客户端、滚动区域损坏合并与截图/输入回归。
 3. 多显示器/热插拔：按输出枚举 framebuffer，布局核心增加输出维度。
 4. 合成加速：仅在有真实 GPU 驱动与内存隔离后再考虑。

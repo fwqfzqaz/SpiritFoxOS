@@ -27,7 +27,7 @@
 | 文件 SDK | 有界 C 客户端封装文件 RPC，支持规范句柄、元数据、固定截止时间与只读目录委派 |
 | 网络切片 | ring-3 legacy `virtio-net`、IOAPIC INTx、DHCP、ARP/IPv4/ICMP、UDP/TCP、有界连接对象与 `/net` 投影 |
 | 多用户会话 | 构建期账户、四个有界控制台会话、uid/gid 所有者权限与管理员命令门 |
-| 图形切片（有界） | PID 1 授权 framebuffer、ring-3 `sf-wm` 合成器、类 niri 可滚动平铺与上栏、PS/2 指针命中，串口驱动 `gui` 命令 |
+| 图形切片（有界） | PID 1 授权 framebuffer、ring-3 `sf-wm` 合成器、类 niri 可滚动平铺与上栏、PS/2 指针命中，串口驱动 `gui` 命令；`guit` 会话提供客户端 surface 与输入环，DOOM (`sf-doom`) 以 `-timedemo demo1` 端到端验收 |
 | 双语言实现 | C + Rust：SHA-256、参数打包、网络帧、调度策略四个纯逻辑组件以 no_std Rust 实现（[语言分工](docs/architecture/LANGUAGE.md)） |
 
 ## 架构
@@ -155,6 +155,15 @@ logout
 
 每个账户的 `/home/<name>` 为 `0700`，其他账户不能列出、读取或写入；`/tmp` 为 `0777`（无 sticky 位）。非 root 会话执行 `persist`、`install`、`mount`、`shutdown` 等管理命令或 `run installed` 会返回 `denied: root session required`。账户格式与权限边界见 [SESSIONS.md](docs/architecture/SESSIONS.md)。
 
+客户端 surface 会话用 `guit <只读目录> <应用> [参数...]` 启动。应用包与 `runat` 一样从启动 bundle 取，目录只作为只读数据授权；`sf-doom` 用 `guit /disk/games doom.sfk -timedemo demo1 -nosound` 播放 DEMO1 并打印 `DOOM: timed <gametics> gametics in <realtics> realtics`。无窗口验收：
+
+```bash
+python3 tests/qemu/qemu_doom_test.py        # 连续 3 次 DEMO1，核对帧率与页池
+python3 tests/qemu/qemu_doom_test.py --benchmark   # 单次并输出 limits 指标
+```
+
+`qemu_doom_test.py` 需要 `build/doom.img`；WAD 不入库，先运行 `python3 tools/doom_asset.py --fetch`。
+
 磁盘模式支持只读 `/disk` 与事务盘 `/persist`；RAMFS 在关机后清空。磁盘与网络各有独立的设备槽、64 KiB DMA arena 与 IOMMU 窗口，可同时授权；网络切片既支持无盘启动，也可与存储镜像并行运行：
 
 ```text
@@ -217,16 +226,16 @@ python3 tools/package/sfpack.py trust --policy build/trust-policy.json
 | M0–M2 | 包格式、CPL3、能力 IPC、模块依赖、生命周期 RPC、能力转移/派生撤销与有界监督 | ABI 语义冻结、优先健康/挂起监督、并发服务状态迁移 |
 | M3 | RAMFS、管道、poll、openat、截断、只读目录委派、只读 `/proc` `/sys` 投影 | 通用文件授权/撤销、按进程挂载视图、符号链接、事件队列 |
 | M4–M6 | native 运行时与文件 SDK、有界导入/POSIX 子集、SFRFS1/SFRFS2、独立 sf-fs/sf-persist、双银行事务、A/B 更新、VT-d | 更完整 PI、生产信任根与防回滚、通用持久文件系统、IRQ/设备隔离 |
-| M7 | 网络纵向切片、SMP/线程、账户与四会话、磁盘与网络并行授权 | 客户端 surface 协议、文本输入与真机网络基线 |
+| M7 | 网络纵向切片、SMP/线程、账户与四会话、磁盘与网络并行授权 | 客户端 surface 的截图/输入验收、真机网络基线 |
 | v0.3 | 已收尾 | `sf-init` 按所有权拆分、帧缓冲与 `sf-time`、工作负载骨架与 R8 门禁已落地；余项为真机矩阵与 E3/E4 证据 |
 
-下一阶段按[路线图](docs/project/ROADMAP.md)的 U1.5/U2/U3 推进：先把进程地址空间从 16 MiB 页配额与即时装载升级为按需分页，再补 TCP 流式重传、客户端 surface 协议与真机证据（E3/E4）。
+下一阶段按[路线图](docs/project/ROADMAP.md)的 U1.5/U2/U3 推进：先把进程地址空间从 16 MiB 页配额与即时装载升级为按需分页，再补 TCP 流式重传、客户端 surface 的截图/输入验收与真机证据（E3/E4）。
 
 ## 已知限制
 
 - 原型无 Secure Boot 配置、生产密钥或发布签名流程；不支持物理断电与真实硬件复位验证。
 - VT-d 模式仍拒绝 legacy 设备；网络设备经共享 INTx 向量 `0x50` 由 IOAPIC 投递，尚无 MSI/MSI-X、IRQ 重映射或通用设备隔离。
-- 图形只有有界纵向切片：单个 `sf-wm` 合成器直接写固件 framebuffer，无 GUI 客户端协议、无 GPU/DRM；输入为 PS/2 指针、串口文本与 ring-3 `sf-usb` 提供的 USB HID 键盘和鼠标（支持运行期热插拔）。SMP 与四个有界会话已实现，但真实硬件多核、x2APIC、CPU 热插拔与中断亲和仍未验证。
+- 图形只有有界纵向切片：单个 `sf-wm` 合成器直接写固件 framebuffer，客户端 surface 仅支持打包 32 位像素与软件最近邻缩放，无 GPU/DRM；输入为 PS/2 指针、串口文本与 ring-3 `sf-usb` 提供的 USB HID 键盘和鼠标（支持运行期热插拔）。SMP 与四个有界会话已实现，但真实硬件多核、x2APIC、CPU 热插拔与中断亲和仍未验证。
 - 无通用动态链接、多库依赖、资源包或完整 POSIX 兼容层；仅有单一认证运行时库的有界导入表与 POSIX 子集。
 - `relative-v1` 提供有界基址切换，不是安全随机化；应用隔离依赖页表与 W^X，而非完整沙箱。
 

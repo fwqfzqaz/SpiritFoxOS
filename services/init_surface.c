@@ -123,7 +123,9 @@ void guit_line(char*line){
   return;
  }
  sf_log("GUIT: started pid=");sf_number((uint64_t)pid);sf_log("\n");
+ long peak_pages=0;unsigned page_probe=0;
  for(;;){
+  if(!(page_probe++&63u)){long pages=sf_task_page_limit(pid,0,SF_LIMIT_USED);if(pages>peak_pages)peak_pages=pages;}
   echo_supervise();native_supervise();manager_serve();
   long pointer=sf_pointer_read();
   if(pointer>0){
@@ -151,6 +153,7 @@ void guit_line(char*line){
   serve_once(1);
   sf_yield();
  }
+ sf_log("GUIT: app peak pages=");sf_number((uint64_t)peak_pages);sf_log("\n");
  surface_session_end();
  if(sf_sys(SYS_TASK_STATUS,(uint64_t)pid,0,0)==SF_TASK_RUNNING)sf_sys(SYS_KILL,(uint64_t)pid,0,0);
  app_reap((uint32_t)pid);

@@ -1,6 +1,35 @@
 # SpiritFoxOS 实施进度
 
-更新日期：2026-12-13（Asia/Shanghai）。
+更新日期：2026-12-15（Asia/Shanghai）。
+
+## D0.6 客户端 surface 与 DOOM 验收
+
+- `sf-doom` 通过 `guit /disk/games doom.sfk -timedemo demo1 -nosound` 连续播放
+  DEMO1 三次：5026 gametics / 约 3130 realtics（约 56 fps），呈现约 5060 帧，首帧约
+  1.1–1.4 s；每次退出后 `GUIT: stopped`、`capacity` 与串口 shell 均恢复。首次运行
+  带入约 92 页一次性 WAD/文件缓存，之后每次退出相对上一次基线差 0 页，满足 ≤16 页门禁。
+- `-warp 1 1` 交互路径经 QMP 注入方向键：输入到下一帧 p95 约 10–70 ms（随宿主
+  调度波动），截图含约 76–142 种颜色且按键后画面变化；Root 轮询页计数得到峰值
+  2371 页（9.3 MiB），低于 14 MiB 预算。WAD 累计吞吐约 0.06 MiB/s（1868 KiB /
+  32.75 s），未达 1.5 MiB/s 初始预算：瓶颈是 `SF_MSG_BYTES=4096` 的逐块 `OP_PREAD`，
+  需要后续批量/SHM 预读 RPC。
+- 修复 `apps/doom/mini_libc.c` 的分配器：大请求（DOOM 6 MiB zone）此前仍从固定
+  1 MiB 块切分，越过映射边界写 `AllocHeader` 触发页错误；现在按请求大小映射块。
+- 修复内核串口发送：原 10k 次 THRE 轮询不足以覆盖 16550 FIFO 在 115200 baud 下的
+  排空窗口，一次瞬态忙会把串口永久关闭并截断 `DOOM: timed` 行；预算提高到 100k。
+- 修复 wm 合成性能与生命周期：客户端画面限制为最多 2×（DOOM 为 640×400）并居中，
+  最近邻缩放改为 16.16 步进；present 日志前 64 帧逐帧、之后每 256 帧一次，避免串口
+  拖慢演示。应用 `exit()` 前等待 wm 250 ms 读完最后一帧，消除像素 SHM 随 owner
+  退出回收导致的 wm 页错误。
+- `qemu_doom_test.py` 进入 manifest `devices` 组：逐次解析 timedemo、present 总数、
+  首帧耗时与页池差值；失败语义登记 `qemu_doom_test`。补齐 D0.5 遗留的
+  `OP_BLOCK_READ_RUN` 语义条目，并把宿主 namespace mock 升级为 512 字节对齐的
+  多扇区批量读取。
+- `tools/limits.py --graphics` 增加 DOOM 首帧、呈现帧率/帧数、峰值内存、WAD 吞吐、
+  输入 p95、页泄漏与预热页指标。
+- D0 结论：自动/交互路径、帧率、峰值内存、输入 p95 与页泄漏均达标；WAD 累计吞吐
+  0.06 MiB/s 未达 1.5 MiB/s 初始预算。建议 D0 保持临时轨道，先在 U2 增加 SHM/批量
+  文件预读 RPC，再重新冻结吞吐门槛；不将当前数字转正为 v1.0 验收。
 
 ## S1 工作负载骨架与 flake 账本（R1/R8）
 
@@ -21,8 +50,8 @@
   串口终端入口 → `runw /disk sf-edit.sfk` 保存与追加 → `runat /disk sf-files.sfk`
   列表 → `run hello.sfk` → `tcp 10.0.2.2 56003 workload` 取得 `ACK:workload` →
   退出，并比对卷内容变化。宿主新增 createat / OP_CREATE / 委派位掩码断言。
-- 已知缺口：应用还不能读取控制台输入，也没有 surface 协议，终端模拟器暂以串口
-  shell 作为会话入口，待 U2 图形与输入可用后替换为 `.sfk` 终端应用。
+- 已知缺口：应用还不能读取控制台输入；surface 与串口输入环已由 D0 补上，终端
+  模拟器仍以串口 shell 作为会话入口，待 U2 图形与输入可用后替换为 `.sfk` 终端应用。
 - R8 收尾：`tools/flake.py` 增加 flake 历史账本 `build/flake-history.jsonl`，每次聚合
   运行记录日期、用例数、隔离项、flake 率与到期状态；`--history 30` 输出窗口内的运行
   次数、缺失日期、峰值/均值/最新 flake 率与隔离项，Linux CI 上传该账本，满足“连续

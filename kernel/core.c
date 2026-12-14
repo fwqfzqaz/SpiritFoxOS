@@ -532,7 +532,7 @@ Frame *interrupt_dispatch(Frame*f){
   }else f->rax=syscall(f);
  }
  else if(f->vector==VEC_SYSCALL)f->rax=syscall(f);
- else if(f->vector<32){bootlog_level(1);serial("[CORE] isolated user fault pid=");hex(t->pid);serial(" vector=");hex(f->vector);serial("\n");if(t->pid==1)panic("initial task fault");
+ else if(f->vector<32){bootlog_level(1);serial("[CORE] isolated user fault pid=");hex(t->pid);serial(" vector=");hex(f->vector);serial(" rip=");hex(f->rip);uint64_t cr2;__asm__ volatile("mov %%cr2,%0":"=r"(cr2));serial(" cr2=");hex(cr2);serial("\n");if(t->pid==1)panic("initial task fault");
   __asm__ volatile("mov %0,%%cr3"::"r"(boot_cr3):"memory");kill_process(t->pid,-100-(int)f->vector);}
  Frame*r=schedule();kernel_lock_release();return r;
 }

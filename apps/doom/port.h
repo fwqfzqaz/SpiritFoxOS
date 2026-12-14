@@ -18,6 +18,14 @@ int64_t sf_doom_file_pread(uint64_t handle, void *buffer, size_t bytes, uint64_t
 int64_t sf_doom_file_stat(uint64_t handle, SfFileStat *info);
 int64_t sf_doom_file_close(uint64_t handle);
 
+/* 退出前等待 wm 处理完最后一帧：像素 SHM 随 owner 退出被内核回收，
+ * 若 wm 仍在读取上一帧会在其地址空间触发页错误。 */
+void sf_doom_surface_quiesce(void);
+uint64_t sf_doom_now_ns(void);
+
+/* WAD 读取统计：退出时输出 KiB 与微秒，供吞吐验收。 */
+extern uint64_t sf_wad_bytes, sf_wad_us, sf_wad_reads;
+
 extern uint32_t sf_doom_pid;
 
 #endif

@@ -39,7 +39,7 @@ static long sf_recv(uint32_t h,SfMessage*m,uint64_t deadline){
  }
  CHECK(h==0x102&&deadline==sf_deadline(30000));*m=callback;unsigned wanted=m->length;m->length=0;m->status=0;m->h.flags=1;m->h.deadline_ns=0;
  switch(m->h.opcode){
- case OP_FS_BLOCK_READ:CHECK(m->offset%512==0&&(m->mode==0||m->mode==256)&&wanted==256&&m->offset+512<=sizeof(media));memcpy(m->data,media+m->offset+m->mode,256);m->length=256;reads++;break;
+ case OP_FS_BLOCK_READ:CHECK(m->offset%512==0&&m->mode==0&&wanted&&!(wanted%512)&&wanted<=SF_BLOCK_RUN_BYTES&&m->offset+wanted<=sizeof(media));memcpy(m->data,media+m->offset,wanted);m->length=wanted;reads++;break;
  case OP_NS_CB_STORAGE_LIVE:live_checks++;if(!live)m->status=SF_DEVICE_GONE;break;
  case OP_NS_CB_MOUNT_OPEN:CHECK(m->handle==1);leases++;break;
  case OP_NS_CB_MOUNT_CLOSE:CHECK(m->handle==1&&leases);if(bad_close)m->status=SF_BUSY;else leases--;break;

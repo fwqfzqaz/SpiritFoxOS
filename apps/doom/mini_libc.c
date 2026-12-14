@@ -575,10 +575,13 @@ static void *carve(size_t bytes)
     size_t total = bytes + sizeof(AllocHeader);
     total = (total + 15u) & ~(size_t)15u;
     if (!heap_cursor || heap_left < total) {
-        long base = sf_mmap(0, SF_HEAP_CHUNK);
+        /* 单个请求可能大于默认块（DOOM zone 为 6 MiB）；块大小必须覆盖它，
+         * 否则会在映射区之外写头部，触发页错误。 */
+        size_t chunk = total > SF_HEAP_CHUNK ? (total + 4095u) & ~(size_t)4095u : SF_HEAP_CHUNK;
+        long base = sf_mmap(0, chunk);
         if (base < 0) return 0;
         heap_cursor = (char *)base;
-        heap_left = SF_HEAP_CHUNK;
+        heap_left = chunk;
     }
     char *block = heap_cursor;
     heap_cursor += total;
@@ -661,6 +664,7 @@ int atexit(void (*function)(void))
 
 void exit(int status)
 {
+    sf_doom_surface_quiesce();
     while (exit_hook_count) exit_hooks[--exit_hook_count]();
     sf_sys(SYS_EXIT, (uint64_t)(int64_t)status, 0, 0);
     for (;;) sf_yield();

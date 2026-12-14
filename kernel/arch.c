@@ -68,7 +68,10 @@ extern void load_gdt(Descriptor*);extern void *isr_table[];
 /* 内核日志同时写 COM1 与 framebuffer；无串口的真机也能看到启动/panic 信息。
  * 真机可能没有 COM1，读 LSR 永远等不到 THRE，所以发送前有界轮询：一旦
  * 超时就永久关闭串口输出，只保留 framebuffer，避免在启动早期卡死。 */
-static int tx_ready(void){for(unsigned i=0;i<10000;i++){if(inb(0x3fd)&32)return 1;}return 0;}
+/* 16550 的 16 字节 FIFO 在 115200 baud 下排空约需 1.4 ms；轮询预算必须覆盖
+ * 这个窗口，否则一次瞬态 THRE=0 会把串口永久关闭并截断日志。真机无 COM1 时
+ * 仍会在首个字符超时后关闭串口输出。 */
+static int tx_ready(void){for(unsigned i=0;i<100000;i++){if(inb(0x3fd)&32)return 1;}return 0;}
 static int serial_ok=1;
 /* 串口/framebuffer 输出完成后把所有文本并入内核环形日志（bootlog_write 不
  * 会回调 serial，避免 panic 路径递归）。 */
