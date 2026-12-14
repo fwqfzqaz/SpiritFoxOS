@@ -18,6 +18,7 @@ enum { OPEN_READ=1,OPEN_WRITE=2,OPEN_NONBLOCK=4,OPEN_DIRECTORY=8 };
  * children; the first entry is the mount directory. Publication is atomic. */
 typedef struct {char path[96];uint32_t type,readonly,external,size;} SfMountEntry;
 typedef long(*SfNsRead)(unsigned,uint64_t,void*,size_t);
+typedef long(*SfNsConsoleRead)(void*,size_t);
 typedef struct SfNamespace SfNamespace;
 /* Trusted in-process directory hooks installed by the SFRWFS1 runtime living
  * in the same process. Paths are namespace-absolute; return values are
@@ -32,6 +33,9 @@ typedef struct {
 /* One service-owned instance per process; initialise explicitly before use. */
 SfNamespace*sf_ns_default(void);
 void sf_ns_init(SfNamespace*,long(*)(const void*,size_t));
+/* Bounded console input for applications: installed by the trusted root and
+ * pulled once per read; absent backend keeps SF_WOULD_BLOCK semantics. */
+void sf_ns_console_read_backend(SfNamespace*,SfNsConsoleRead);
 int sf_ns_mount_check(SfNamespace*,const char*);
 int sf_ns_mount_publish(SfNamespace*,const SfMountEntry*,unsigned,unsigned);
 SfNsRead sf_ns_external(SfNamespace*,SfNsRead,long(*)(unsigned,uint64_t,const void*,size_t),int(*)(unsigned,uint64_t));

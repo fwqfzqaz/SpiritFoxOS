@@ -85,10 +85,13 @@ class ReadFs(unittest.TestCase):
         self.assertEqual(self.check_auto(create({},format=2),contents=False),2)
         nested=create({'/usr/share/a':b'1','/usr/local/b':b'2','/empty':b''},format=2)
         self.assertEqual(self.check_auto(nested),2)
-        with self.assertRaises(ValueError): create({'/big':b'x'*(1024*1024+1)},format=2)
-        with self.assertRaises(ValueError): create({'/a':b'x'},image_bytes=33*1024*1024,format=2)
+        with self.assertRaises(ValueError): create({'/big':b'x'*(8*1024*1024+1)},format=2)
+        with self.assertRaises(ValueError): create({'/a':b'x'},image_bytes=65*1024*1024,format=2)
         with self.assertRaises(ValueError): create({'/f%02d'%i:b'x' for i in range(49)},format=2)
         with self.assertRaises(ValueError): create({'/a':b'1','/a/b':b'2'},format=2)
+        # 上限本身必须可用：4 MiB 单文件与 64 MiB 镜像
+        self.assertEqual(self.check_auto(create({'/big':b'x'*(4*1024*1024)},image_bytes=8*1024*1024,format=2)),2)
+        self.assertEqual(len(create({'/a':b'1'},image_bytes=64*1024*1024,format=2)),64*1024*1024)
 
     def test_sfrfs2_rejects_malformed_tables(self):
         good=create({'/a':b'1','/b':b'2'},format=2)

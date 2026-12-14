@@ -11,6 +11,7 @@ typedef struct {
  int(*mount_open)(unsigned);
  void(*mount_close)(unsigned);
  SfNsRead projection;
+ SfNsConsoleRead console_read;
 } SfNsBackends;
 typedef struct {
  SfNamespace*ns;

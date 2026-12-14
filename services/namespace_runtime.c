@@ -14,13 +14,17 @@ static int64_t broker(SfMessage*m,unsigned op){
     m->h.protocol_minor||m->h.payload_bytes!=sizeof(*m)-40||m->h.cap_count||m->h.deadline_ns||
     m->handle!=handle||m->offset!=offset||m->mode!=mode||m->length>sizeof(m->data))return bad();
  if(m->status<0){if(m->length||m->status<INT32_MIN)return bad();return m->status;}
- if(op==OP_NS_CB_READ||op==OP_NS_CB_PROJECTION){if((uint64_t)m->status>requested||m->length!=(uint64_t)m->status)return bad();}
+ if(op==OP_NS_CB_READ||op==OP_NS_CB_PROJECTION||op==OP_NS_CB_CONSOLE_READ){if((uint64_t)m->status>requested||m->length!=(uint64_t)m->status)return bad();}
  else if(op==OP_NS_CB_WRITE||op==OP_NS_CB_CONSOLE){if(m->length||(uint64_t)m->status>requested)return bad();}
  else if(m->length||m->status)return bad();
  return m->status;
 }
 static long console(const void*data,size_t bytes){
  if(bytes>SF_MSG_BYTES)return SF_INVALID;SfMessage m={0};m.length=(uint32_t)bytes;memcpy(m.data,data,bytes);return(long)broker(&m,OP_NS_CB_CONSOLE);
+}
+static long console_read(void*out,size_t bytes){
+ if(bytes>SF_MSG_BYTES)return SF_INVALID;SfMessage m={0};m.length=(uint32_t)bytes;
+ int64_t r=broker(&m,OP_NS_CB_CONSOLE_READ);if(r>=0)memcpy(out,m.data,(size_t)r);return(long)r;
 }
 static long callback_read(unsigned op,unsigned index,uint64_t offset,void*out,size_t bytes){
  if(bytes>SF_MSG_BYTES)return SF_INVALID;SfMessage m={0};m.mode=index;m.offset=offset;m.length=(uint32_t)bytes;
@@ -96,7 +100,7 @@ static int mount_open(unsigned tag){SfMessage m={0};m.handle=tag;return(int)brok
 static void mount_close(unsigned tag){SfMessage m={0};m.handle=tag;if(broker(&m,OP_NS_CB_MOUNT_CLOSE))service.faulted=1;}
 void sf_nsv_init(SfReadFs*fs,SfNsBrokerExchange exchange,void*context){
  memset(&service,0,sizeof(service));service.fs=fs;service.exchange=exchange;service.context=context;
- const SfNsBackends b={console,read,write,truncate,mount_open,mount_close,projection};sf_nsr_init(&service.control,sf_ns_default(),&b);
+ const SfNsBackends b={console,read,write,truncate,mount_open,mount_close,projection,console_read};sf_nsr_init(&service.control,sf_ns_default(),&b);
 }
 int sf_nsv_faulted(void){return service.faulted!=0;}
 int sf_nsv_ready(void){return service.control.ready!=0;}

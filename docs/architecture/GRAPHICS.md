@@ -60,6 +60,7 @@ WM: fb=<宽>x<高> bpp=<bpp> ws=<1..4> col=<列数> win=<窗口数> scroll=<像�
 
 - `sf-init` 配置 i8042 并解析 PS/2 三字节报文。Core 0 向 PID 1 提供受限端口访问、IRQ12 和原始 AUX 字节队列，读取时可轮询作为回退。
 - `sf-usb.sfmod` 负责 xHCI、HID 枚举、键位映射和热插拔。`sf-init` 选择 PCI 控制器并请求通用 BAR0 和 DMA 授权，再通过私有能力端点接收输入。接收端按内核报告的发送 PID 验证来源。
+- `sf-init` 另有结构化键盘路径：`SYS_AUX_IO` 追加 `SF_AUX_ENABLE_KEY_IRQ`/`SF_AUX_READ_KEY`（沿用原系统调用，不新增编号）解除 IRQ1 屏蔽并按 set-1 扫描码读取；映射后的按下/释放进入 `SfInputEvent`。`sf-usb` 的键盘报文同样上报按下与释放，串口 ASCII 合成 `TEXT` 后由输入泵补一个 `KEY_UP`。`input-mon [1..32]` 创建 Root 持有的 4 KiB 输入环，把事件同时写入环与串口日志，供无 GPU 测试断言；旧的 `console_read_input` 字符路径保持不变。
 - 指针加速对齐 niri 的默认输入行为（niri 把 `accel-profile=adaptive` 交给 libinput）：以包内最大轴位移近似速度，≤3px 保持 1:1 精细瞄准，随速度线性放大至 1.75 倍；增益按 1/16 像素累加，小位移不丢精度，闭环瞄准仍可收敛。
 - `sf-init` 在 `gui` 开始时清空积压并把指针移到屏幕中心。它将 PS/2 和 USB 位移送入同一套加速与边界夹紧逻辑。`OP_WM_POINTER` 快照格式为 `bit31 事件标记 | buttons[26..28] | y[13..25] | x[0..12]`。
 - 同一轮询周期内环形缓冲中的多个快照合并为最新位置，再以 `OP_WM_POINTER=114` 发给合成器，避免逐包全屏重绘；`OP_WM_POINTER` 与 `OP_WM_INPUT` 一样只接受 PID 1。

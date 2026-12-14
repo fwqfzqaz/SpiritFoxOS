@@ -40,6 +40,12 @@ class FlakePolicy(unittest.TestCase):
         self.assertTrue(any('due 不是 YYYY-MM-DD' in line for line in problems), problems)
         self.assertTrue(any('重复隔离用例' in line for line in problems), problems)
 
+    def test_overdue_gate_is_opt_in(self):
+        overdue = [{'case': 'qemu_gui_test', 'owner': 'b', 'due': '2026-12-01', 'reason': 'r'}]
+        self.assertFalse(flake.gate_failure(overdue))
+        self.assertTrue(flake.gate_failure(overdue, True))
+        self.assertFalse(flake.gate_failure([], True))
+
 
 class QemuDeterminism(unittest.TestCase):
     def args(self, enabled, smp=2):

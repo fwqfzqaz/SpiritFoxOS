@@ -6,6 +6,7 @@
 struct SfNamespace {
  SfNsClient client;
  long(*console)(const void*,size_t);
+ SfNsConsoleRead console_read;
  SfNsRead read,projection;
  long(*write)(unsigned,uint64_t,const void*,size_t);
  int(*truncate)(unsigned,uint64_t);
@@ -19,7 +20,7 @@ void sf_ns_peer_lost(void){sf_nsc_lost(&frontend.client);}
 int sf_ns_client_healthy(void){return frontend.client.ready!=0;}
 void sf_ns_init(SfNamespace*n,long(*console)(const void*,size_t)){
  if(sf_persist_fenced())return;
- n->console=console;n->read=n->projection=0;n->write=0;n->truncate=0;n->mount_open=0;n->mount_close=0;
+ n->console=console;n->console_read=0;n->read=n->projection=0;n->write=0;n->truncate=0;n->mount_open=0;n->mount_close=0;
  int pid=sf_storage_namespace_start();if(pid<0){sf_nsc_lost(&n->client);return;}
  sf_nsc_connect(&n->client,(uint32_t)pid,sf_storage_namespace_exchange,n,lost,console?SF_NS_B_CONSOLE:0);
 }
@@ -30,6 +31,7 @@ static void backends(SfNamespace*n){
   (n->mount_close?SF_NS_B_MOUNT_CLOSE:0)|(n->projection?SF_NS_B_PROJECTION:0);
  if(n->client.ready)sf_nsc_backends(&n->client,mask);
 }
+void sf_ns_console_read_backend(SfNamespace*n,SfNsConsoleRead read){if(!n)return;n->console_read=read;backends(n);}
 SfNsRead sf_ns_external(SfNamespace*n,SfNsRead read,long(*write)(unsigned,uint64_t,const void*,size_t),int(*truncate)(unsigned,uint64_t)){
  SfNsRead old=n->read;if(sf_persist_fenced())return old;
  n->read=read;n->write=write;n->truncate=truncate;backends(n);return old;
@@ -80,6 +82,9 @@ static int64_t callback(SfNamespace*n,SfMessage*m){
  case OP_NS_CB_CONSOLE:
   if(m->mode||m->offset)return SF_INVALID;
   return n->console?n->console(m->data,m->length):SF_DEVICE_GONE;
+ case OP_NS_CB_CONSOLE_READ:
+  if(m->mode||m->offset)return SF_INVALID;
+  return n->console_read?n->console_read(m->data,m->length):SF_DEVICE_GONE;
  case OP_NS_CB_READ:
   if(m->mode!=UINT32_MAX)return SF_DENIED;
   return n->read?n->read(m->mode,m->offset,m->data,m->length):SF_DEVICE_GONE;
@@ -107,6 +112,6 @@ int64_t sf_ns_client_callback(uint32_t from,SfMessage*m){
   else if(op==OP_NS_CB_MOUNT_OPEN)r=n->mount_open?n->mount_open((unsigned)m->handle):SF_DEVICE_GONE;
   else{r=n->mount_close?0:SF_DEVICE_GONE;if(n->mount_close)n->mount_close((unsigned)m->handle);if(!n->client.ready)r=SF_DEVICE_GONE;}
  }else r=callback(n,m);
- if(r>=0&&(op==OP_NS_CB_CONSOLE||op==OP_NS_CB_READ||op==OP_NS_CB_WRITE||op==OP_NS_CB_PROJECTION)&&(uint64_t)r>requested)r=SF_BAD_FORMAT;
- m->length=r>=0&&(op==OP_NS_CB_READ||op==OP_NS_CB_PROJECTION)?(uint32_t)r:0;m->status=r;return r;
+ if(r>=0&&(op==OP_NS_CB_CONSOLE||op==OP_NS_CB_CONSOLE_READ||op==OP_NS_CB_READ||op==OP_NS_CB_WRITE||op==OP_NS_CB_PROJECTION)&&(uint64_t)r>requested)r=SF_BAD_FORMAT;
+ m->length=r>=0&&(op==OP_NS_CB_CONSOLE_READ||op==OP_NS_CB_READ||op==OP_NS_CB_PROJECTION)?(uint32_t)r:0;m->status=r;return r;
 }

@@ -501,6 +501,8 @@ Frame *interrupt_dispatch(Frame*f){
  else if(f->vector==0x2c){pointer_aux_irq();outb(0xa0,0x20);outb(0x20,0x20);}
  else if(f->vector>=0x28&&f->vector<=0x2f){device_irq_vector();outb(0xa0,0x20);outb(0x20,0x20);}
  else if(f->vector==0x22){pointer_aux_irq();outb(0xa0,0x20);outb(0x20,0x20);}
+ /* IRQ1（PS/2 键盘）与鼠标共用 i8042 输出缓冲，先排空再应答主片。 */
+ else if(f->vector==0x21){pointer_aux_irq();outb(0x20,0x20);}
  /* 其余 8259 投递的 IRQ（IRQ0/4 已分别由 PIT 与串口分支处理）只需应答，
   * 避免未处理向量让 8259 的 ISR 位滞留、后续中断被永久阻塞。 */
  else if(f->vector>=0x20&&f->vector<0x30&&f->vector!=VEC_PIT_TIMER&&f->vector!=VEC_SERIAL){outb(0xa0,0x20);outb(0x20,0x20);}

@@ -52,10 +52,26 @@ static const SfMountEntry ro_entries[]={
  {"/ro",NODE_DIR,1,0,0},
  {"/ro/keep",NODE_DIR,1,0,0},
 };
+static unsigned console_reads;
+static long console_input(void*out,size_t bytes){
+ console_reads++;
+ if(bytes>4)bytes=4;
+ memcpy(out,"keys",bytes);
+ return(long)bytes;
+}
 int main(void){
  Fake fake;memset(&fake,0,sizeof(fake));fake.inode=100;
  SfNsDirBackend backend={fake_create,fake_remove,fake_rename,&fake};
  sf_ns_init(&ns,0);
+ /* 控制台读入：没有后端时保持 SF_WOULD_BLOCK，安装后一次回调搬运有界字节。 */
+ CHECK(!sf_ns_create(&ns,"/console",NODE_CONSOLE,0));
+ int ch=sf_ns_open(&ns,1,"/","/console",OPEN_READ);CHECK(ch>0);
+ char input[8];CHECK(sf_ns_read(&ns,1,(uint32_t)ch,input,sizeof(input))==SF_WOULD_BLOCK);
+ sf_ns_console_read_backend(&ns,console_input);
+ CHECK(sf_ns_read(&ns,1,(uint32_t)ch,input,sizeof(input))==4&&!memcmp(input,"keys",4)&&console_reads==1);
+ sf_ns_console_read_backend(&ns,0);
+ CHECK(sf_ns_read(&ns,1,(uint32_t)ch,input,sizeof(input))==SF_WOULD_BLOCK);
+ CHECK(!sf_ns_close(&ns,1,(uint32_t)ch));
  CHECK(!sf_ns_mount_publish(&ns,disk_entries,4,1));
  CHECK(!sf_ns_mount_publish(&ns,ro_entries,2,2));
  sf_ns_dir_backend(&ns,&backend);

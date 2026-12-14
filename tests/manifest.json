@@ -1117,6 +1117,28 @@
         "include_services": false
       },
       {
+        "name": "test_surface",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_surface.c",
+          "services/surface.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
+        "name": "test_input_event",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_input_event.c",
+          "services/input_event.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
         "name": "test_launcher",
         "kind": "host",
         "sources": [
@@ -1147,6 +1169,33 @@
         "crypto": true,
         "no_unused": false,
         "include_services": false
+      },
+      {
+        "name": "test_sfrw2",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_sfrw2.c",
+          "services/sfrw2.c",
+          "services/sfrw2_ops.c",
+          "services/sfrw2_fsck.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": true
+      },
+      {
+        "name": "test_sfrw2_migrate",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_sfrw2_migrate.c",
+          "services/sfrw.c",
+          "services/sfrw2.c",
+          "services/sfrw2_ops.c",
+          "services/sfrw2_fsck.c"
+        ],
+        "crypto": true,
+        "no_unused": false,
+        "include_services": true
       }
     ],
     "integration": [
@@ -1820,6 +1869,20 @@
         "kind": "qemu",
         "group": "devices",
         "script": "tests/qemu/qemu_gui_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_input_test",
+        "kind": "qemu",
+        "group": "devices",
+        "script": "tests/qemu/qemu_input_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_surface_test",
+        "kind": "qemu",
+        "group": "devices",
+        "script": "tests/qemu/qemu_surface_test.py",
         "args": []
       },
       {

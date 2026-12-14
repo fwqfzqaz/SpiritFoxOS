@@ -1,7 +1,7 @@
 """Create the bounded, read-only SFRFS1/SFRFS2 disk images. No host disk access.
 
 SFRFS1 is the original fixed profile (<=16 files, <=128 KiB each).
-SFRFS2 is the generic nested-tree profile (<=48 files, <=1 MiB each, empty files).
+SFRFS2 is the generic nested-tree profile (<=48 files, <=8 MiB each, empty files).
 Both share the same 512-byte header, 128-byte entry layout and table hash.
 """
 import hashlib
@@ -10,8 +10,8 @@ import struct
 
 MAX_FILE = 128*1024
 MAX_IMAGE = 8*1024*1024
-V2_MAX_FILE = 1024*1024
-V2_MAX_IMAGE = 32*1024*1024
+V2_MAX_FILE = 8*1024*1024
+V2_MAX_IMAGE = 64*1024*1024
 V2_MAX_ENTRIES = 48
 
 

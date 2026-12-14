@@ -9,8 +9,69 @@ long console_read_input(void){
  long event=sf_sys(SYS_CONSOLE_READ,0,0,0);
  return event==SF_WOULD_BLOCK?sf_usb_keyboard_next():event;
 }
+/* 一次回调最多搬运 bytes 字节；没有输入时返回 SF_WOULD_BLOCK，绝不阻塞
+ * 命名空间服务或磁盘泵。 */
+long console_read_app(void*out,size_t bytes){
+ if(!out||!bytes)return 0;
+ size_t count=0;
+ while(count<bytes){
+  long event=console_read_input();
+  if(event<0)break;
+  ((uint8_t*)out)[count++]=(uint8_t)event;
+ }
+ return count?(long)count:SF_WOULD_BLOCK;
+}
 int session_identity(uint32_t*uid,uint32_t*gid,uint32_t*owner){return sf_console_identity(console_policy,uid,gid,owner);}
 int shell_open(const char*path,unsigned mode){uint32_t uid,gid,owner;int r=session_identity(&uid,&gid,&owner);return r?r:sf_ns_open_as(ns,owner,"/",path,mode,uid,gid);}
+/* 输入泵：PS/2 扫描码转 HID 事件、USB 已结构化、串口 ASCII 合成 TEXT 并补
+ * 一个 KEY_UP。旧的 console_read_input 逐字节路径保持不变，外壳与 GUI 不受影响。 */
+static SfInputPs2State ps2_state;
+static uint16_t serial_release;
+static int ps2_ready;
+
+static int ps2_pump(SfInputEvent*event){
+ for(unsigned i=0;i<32u;i++){
+  long raw=sf_keyboard_read();
+  if(raw==SF_EVENT_OVERFLOW)return SF_EVENT_OVERFLOW;
+  if(raw<0)return (int)raw;
+  if(sf_input_ps2_byte(&ps2_state,(uint8_t)raw,event)==1)return SF_OK;
+ }
+ return SF_WOULD_BLOCK;
+}
+
+int sf_input_next(SfInputEvent*event){
+ if(!event)return SF_INVALID;
+ if(serial_release){
+  sf_input_key_event(event,SF_INPUT_EVENT_KEY_UP,serial_release,0);
+  serial_release=0;
+  return SF_OK;
+ }
+ if(!ps2_ready){sf_input_ps2_init(&ps2_state);sf_keyboard_enable();ps2_ready=1;}
+ int status=ps2_pump(event);
+ if(status!=SF_WOULD_BLOCK)return status;
+ status=sf_usb_event_next(event);
+ if(status!=SF_WOULD_BLOCK)return status;
+ long ascii=sf_sys(SYS_CONSOLE_READ,0,0,0);
+ if(ascii<0)return (int)ascii;
+ sf_input_text_event(event,(uint16_t)(uint8_t)ascii);
+ serial_release=(uint16_t)(uint8_t)ascii;
+ return SF_OK;
+}
+
+/* Root 持有 4 KiB 输入环：Root 读写，前台应用通过 SYS_SHM_GRANT 获得只读映射。 */
+int sf_input_ring_create(uint32_t*id,SfInputRing**ring,uint32_t*bytes){
+ if(!id||!ring)return SF_INVALID;
+ long shm=sf_shm_create(SF_INPUT_RING_BYTES);
+ if(shm<0)return (int)shm;
+ long base=sf_shm_map((uint32_t)shm);
+ if(base<0){sf_shm_close((uint32_t)shm);return (int)base;}
+ memset((void*)base,0,SF_INPUT_RING_BYTES);
+ sf_input_ring_init((SfInputRing*)base,SF_SURFACE_QUEUE);
+ *id=(uint32_t)shm;
+ *ring=(SfInputRing*)base;
+ if(bytes)*bytes=SF_INPUT_RING_BYTES;
+ return 0;
+}
 /* U0 度量：guest 内 IPC 往返（SEND+RECV 与两次调度）。tick 精度为 10 ms，
  * 用批量往返把量化误差压到 1% 以下；仅报告数字，失败不中断外壳。 */
 static void ipc_bench(void){
@@ -96,6 +157,34 @@ static void capacity_stress_line(const char*arg){
  else{sf_log("CAPACITY STRESS PASSED procs=");sf_number(count);sf_log(exhausted?" stop=no_space\n":" stop=limit\n");}
  while(count)sf_sys(SYS_KILL,pids[--count],0,0);
  sf_log("capacity-stress: reaped\n");
+}
+/* 输入可观测性：创建输入环并把规范化事件同时写入环与串口日志。
+ * 串口字符会成对产生 TEXT + KEY_UP，因此 count 计的是事件条数。 */
+static void input_dump(const SfInputEvent*event){
+ sf_log("INPUT: type=");sf_number(event->type);sf_log(" code=");sf_number(event->code);
+ sf_log(" mods=");sf_number(event->mods);sf_log(" value=");sf_number(event->value);sf_log("\n");
+}
+static void input_mon_line(const char*arg){
+ uint64_t want=1;
+ if(arg&&*arg&&(parse_size(arg,&want)||!want||want>32u)){sf_log("input-mon: usage input-mon [1..32]\n");return;}
+ uint32_t shm=0,bytes=0;SfInputRing*ring=0;
+ int r=sf_input_ring_create(&shm,&ring,&bytes);
+ if(r){sf_log("input-mon: ring failed code=");sf_number(-r);sf_log("\n");return;}
+ sf_log("INPUT: ring bytes=");sf_number(bytes);sf_log(" capacity=");sf_number(ring->capacity);sf_log("\n");
+ unsigned seen=0;uint64_t until=sf_ticks()+500;
+ while(seen<want&&sf_ticks()<until){
+  SfInputEvent event;
+  int status=sf_input_next(&event);
+  if(status==SF_EVENT_OVERFLOW){sf_log("INPUT: overflow\n");continue;}
+  if(status!=SF_OK){sf_yield();continue;}
+  if(sf_input_push(ring,&event)==SF_NO_SPACE)ring->dropped++;
+  input_dump(&event);
+  seen++;
+ }
+ sf_log(seen<want?"INPUT: timeout":"INPUT: done");
+ sf_log(" events=");sf_number(seen);sf_log(" head=");sf_number(ring->head);
+ sf_log(" dropped=");sf_number(ring->dropped);sf_log("\n");
+ sf_shm_close(shm);
 }
 static void run_environment_line(char*line,int directory){
  char*words[SF_ARGUMENT_MAX+SF_ENVIRONMENT_MAX+2];unsigned start=directory?1:0;int count=sf_arguments_split(line,words,SF_ARGUMENT_MAX+SF_ENVIRONMENT_MAX+1+directory),status=0;SfArguments arguments;
@@ -204,7 +293,7 @@ static void help_text(void){
  sf_log("help | login <user> [password] | logout | whoami | users | sessions | ls [path] | cat <path> | write <path> <text> | truncate <path> <bytes> | stat <path> | rm <path> | mkdir <path> | rmdir <path> | mv <from> <to>\n");
  sf_log("run <app or installed> [args] | runat <read-only-dir> <app> [args] | runw <writable-dir> <app> [args]\nrunenv [NAME=VALUE ...] -- <app> [args] | runenvat <dir> [NAME=VALUE ...] -- <app> [args]\n");
  sf_log("Administrator only: priority <pid> [0..3] | cap-limit <pid> [0..32] | page-limit <pid> [0..4096] | threads <pid> [1..8] | cpu-budget <pid> [0..100] | trust | revoke-key /disk/pkg\n");
- sf_log("install /disk/bin/app.sfk | persist | namespace-status | namespace-crash | namespace-recover | stop echo | start echo | echo-status | mkfs /disk | mount /disk | unmount /disk | stop disk | start disk | gui | gfxbench | capacity | capacity-stress [count] | bench | shutdown\n");
+ sf_log("install /disk/bin/app.sfk | persist | namespace-status | namespace-crash | namespace-recover | stop echo | start echo | echo-status | mkfs /disk | mount /disk | unmount /disk | stop disk | start disk | gui | guit <read-only-dir> <app> [args] | gfxbench | capacity | capacity-stress [count] | input-mon [1..32] | bench | shutdown\n");
  sf_log("ifconfig | dhcp | ping <ip> | udp <ip> <port> <text> | tcp <ip> <port> <text> | netbench <ip> <port> [count] [bytes] | netrxbench <local_port> <host_port> [count] [ticks] | open <ip> <port> | send <handle> <text> | recv <handle> | close <handle> | conns | stop native | start native | native-status\n");
 #if SF_BOOT_SELFTEST
  sf_log("Test build only: selftest | ipc-stats-test | priority-test | threads-test | thread-capacity-test | spawn-grant-test | page-quota-test | cap-limit-test | ipc-cancel-test | ipc-revocation-test | ipc-branch-test | channel-test | echo-channel-test | echo-capacity-test | native-capacity-test | native-drain-test | cpu-state-test | file-peer-test | dma-test write|read | disk-crash | namespace-recovery-test | persist-* | echo-crash | echo-hang | echo-bad-reply | echo-bad-op | native-crash | native-hang | native-bad-reply | native-bad-op\n");
@@ -250,7 +339,7 @@ static void sessions_line(void){
 }
 /* 回收图形模块：先停任务，再归还服务端点与模块生命周期状态，
  * 使 gui 可以再次启动同一模块。 */
-static void gui_cleanup(void){
+void gui_cleanup(void){
  if(probe_pid){
   if(sf_sys(SYS_TASK_STATUS,probe_pid,0,0)==SF_TASK_RUNNING)sf_sys(SYS_KILL,probe_pid,0,0);
   probe_pid=0;
@@ -262,7 +351,7 @@ static void gui_cleanup(void){
  if(wm_ep){sf_sys(SYS_CAP_REVOKE,wm_ep,0,0);wm_ep=0;}
  if(wm_slot>=0){sfmod_prepare(&manager,wm_slot);sfmod_stop(&manager,wm_slot);}
 }
-static int gui_start(void){
+int gui_start(int probe){
  if(wm_slot<0){wm_slot=sfmod_add(&manager,"org.spiritfox.wm",0,0);if(wm_slot<0)return wm_slot;}
  int r=sfmod_start(&manager,wm_slot);if(r)return r;
  wm_ep=sf_sys(SYS_EP_CREATE,0,0,0);if((int)wm_ep<0){r=(int)wm_ep;wm_ep=0;goto fail;}
@@ -270,9 +359,11 @@ static int gui_start(void){
  wm_pid=(uint32_t)pid;
  long granted=sf_sys(SYS_FB_GRANT,wm_pid,0,0);
  if(granted){r=(int)granted;goto fail;}
- /* 注册演示应用：失败视为图形路径不完整，回收后返回错误。 */
- int probe=spawn_package("sf-gui-probe.sfmod",wm_ep,RIGHT_SEND);if(probe<0){r=probe;goto fail;}
- probe_pid=(uint32_t)probe;
+ /* gui 注册演示应用；guit 由会话应用自行 attach，故跳过探针。 */
+ if(probe){
+  int demo=spawn_package("sf-gui-probe.sfmod",wm_ep,RIGHT_SEND);if(demo<0){r=demo;goto fail;}
+  probe_pid=(uint32_t)demo;
+ }
  return 0;
 fail:
  if(probe_pid){sf_sys(SYS_KILL,probe_pid,SF_DEVICE_GONE,0);probe_pid=0;}
@@ -291,7 +382,7 @@ static void gui_ready_log(void){
 /* gui：串口按键转发给合成器；Ctrl-] 退出并回到串口 shell。 */
 static void gui_line(void){
  if(wm_slot>=0&&manager.modules[wm_slot].state==MOD_ACTIVE){sf_log("gui: busy\n");return;}
- int r=gui_start();
+ int r=gui_start(1);
  if(r){sf_log("gui: unavailable code=");sf_number(r<0?-(int64_t)r:r);sf_log("\n");return;}
  /* 指针从屏幕中心开始，同时清掉进入图形前的积压移动。 */
  sf_pointer_reset();
@@ -335,7 +426,7 @@ static void gui_line(void){
  * 结果行 "WM BENCH ..." 由 sf-wm 在退出前单次写出；这里只负责生命周期。 */
 static void gfx_bench_line(void){
  if(wm_slot>=0&&manager.modules[wm_slot].state==MOD_ACTIVE){sf_log("gfxbench: gui busy\n");return;}
- int r=gui_start();
+ int r=gui_start(1);
  if(r){sf_log("gfxbench: unavailable code=");sf_number(r<0?-(int64_t)r:r);sf_log("\n");return;}
  SfMessage m;sf_message(&m,OP_WM_BENCH,++requests);m.mode=200;m.offset=1;
  r=sf_send(wm_ep,&m);
@@ -430,6 +521,8 @@ void command(char*line){
  else if(!strcmp(line,"start disk")){int r=sf_storage_start();if(!r)sf_persist_attach();sf_log(!r?"disk: ACTIVE\n":"disk: start refused\n");}
  else if(!strcmp(line,"native-status"))native_status();
  else if(!strcmp(line,"capacity"))capacity_line();
+ else if(!strcmp(line,"input-mon"))input_mon_line(0);
+ else if(!strncmp(line,"input-mon ",10))input_mon_line(line+10);
  else if(!strcmp(line,"capacity-stress"))capacity_stress_line(0);
  else if(!strncmp(line,"capacity-stress ",16))capacity_stress_line(line+16);
  else if(!strcmp(line,"stop native")){int r=native_stop_service();if(!r)sf_supervisor_disable(&native_watch);sf_log(!r?"native: STOPPED\n":"native: BUSY\n");}
@@ -443,6 +536,7 @@ void command(char*line){
  else if(!memcmp(line,"write ",6)){char*p=line+6,*text=p;while(*text&&*text!=' ')text++;uint32_t uid,gid,owner;int ir=session_identity(&uid,&gid,&owner);
   if(ir)sf_log("write: error\n");else if(*text){*text++=0;int h=shell_open(p,2);if(h==SF_NOT_FOUND){sf_ns_create_owned(ns,p,NODE_FILE,0,uid,gid,0644);h=shell_open(p,2);}long n=h<0?h:sf_ns_write(ns,owner,h,text,strlen(text));sf_log(n>=0?"write: OK\n":"write: error\n");if(h>=0)sf_ns_close(ns,owner,h);}else sf_log("write: expected path and text\n");}
  else if(!strcmp(line,"gui")){gui_line();}
+ else if(!strcmp(line,"guit")||!memcmp(line,"guit ",5)){guit_line(line+4);}
  else if(!strcmp(line,"gfxbench")){gfx_bench_line();}
  else if(!strcmp(line,"bench")){ipc_bench();}
  else if(!strcmp(line,"shutdown")){sf_log("SHUTDOWN OK\n");sf_sys(SYS_SHUTDOWN,0,0,0);}

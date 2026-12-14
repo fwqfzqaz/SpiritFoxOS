@@ -1,5 +1,6 @@
 /* sf-fs owns the disk parser and namespace/RAMFS in its private address space. */
 #include "libsf.h"
+#include "virtio.h"
 #include "fs_format.h"
 #include "sfrw.h"
 #include "fs_rw.h"
@@ -11,6 +12,13 @@ static SfReadFs fs;
  * 避免为从不校验大文件的进程常驻 1 MiB。 */
 static Sfrw rw;
 static int rw_mounted;
+/* 顺序读缓存：一次消息向 broker 取多个扇区（SF_BLOCK_RUN_BYTES），
+ * 逐扇区的 512 字节回调直接命中缓存，避免每扇区两次 IPC。 */
+#define FS_BLOCK_SECTORS (SF_BLOCK_RUN_BYTES/512u)
+static uint8_t block_cache[SF_BLOCK_RUN_BYTES];
+static uint64_t block_base;
+static unsigned block_count;
+static void block_invalidate(void){block_count=0;}
 static int64_t exchange(void*context,SfMessage*m){
  (void)context;if(!broker_ep||!broker_reply)return SF_DEVICE_GONE;
  int r=sf_send(broker_ep,m);if(r)return r;
@@ -30,15 +38,18 @@ static int broker_call(SfMessage*m){
 }
 static int sector_read(void*context,uint64_t lba,uint8_t out[512]){
  (void)context;if(!capacity||lba>=capacity/512)return SF_INVALID;
- for(unsigned half=0;half<512;half+=256){
-  SfMessage m;sf_message(&m,OP_FS_BLOCK_READ,0);m.offset=lba*512;m.mode=half;m.length=256;
-  int r=broker_call(&m);if(r)return r;
-  if(m.offset!=lba*512||m.mode!=half||m.length!=256)return SF_BAD_FORMAT;
-  memcpy(out+half,m.data,256);
- }return 0;
+ if(block_count&&lba>=block_base&&lba<block_base+block_count){memcpy(out,block_cache+(lba-block_base)*512,512);return 0;}
+ uint64_t base=lba/FS_BLOCK_SECTORS*FS_BLOCK_SECTORS,total=capacity/512;
+ unsigned want=(unsigned)(total-base);if(want>FS_BLOCK_SECTORS)want=FS_BLOCK_SECTORS;
+ SfMessage m;sf_message(&m,OP_FS_BLOCK_READ,0);m.offset=base*512;m.mode=0;m.length=want*512;
+ int r=broker_call(&m);if(r)return r;
+ if(m.offset!=base*512||m.mode||m.length!=want*512)return SF_BAD_FORMAT;
+ memcpy(block_cache,m.data,want*512);block_base=base;block_count=want;
+ memcpy(out,block_cache+(lba-base)*512,512);return 0;
 }
 static int sector_write(void*context,uint64_t lba,const uint8_t in[512]){
  (void)context;if(!capacity||lba>=capacity/512)return SF_INVALID;
+ block_invalidate();
  for(unsigned half=0;half<512;half+=256){
   SfMessage m;sf_message(&m,OP_FS_BLOCK_WRITE,0);m.offset=lba*512;m.mode=half;m.length=256;
   memcpy(m.data,in+half,256);
@@ -62,7 +73,8 @@ static int check_mount(void){
  for(unsigned i=0;i<fs.count;i++)if(fs.files[i].bytes>need)need=fs.files[i].bytes;
  if(!need)return 0;
  uint64_t bytes=(need+4095u)&~4095ull;
- intptr_t buffer=sf_mmap(0,bytes);if(buffer<0)return(int)buffer;
+ intptr_t buffer=sf_mmap(0,bytes);
+ if(buffer<0)return(int)buffer;
  int result=0;
  for(unsigned i=0;i<fs.count;i++){long n=sf_readfs_load(&fs,i,(void*)buffer,(size_t)need);if(n<0){result=(int)n;break;}}
  sf_munmap((uint64_t)buffer,bytes);
@@ -73,7 +85,7 @@ static int64_t disk_dispatch(SfMessage*m){
  case OP_FS_ATTACH_SEND:
   if(!m->handle||m->handle>UINT32_MAX||m->h.cap_count!=1||fs.mounted||rw_mounted)return SF_BAD_FORMAT;
   if(broker_ep)sf_cap_close(broker_ep);
-  broker_ep=(uint32_t)m->handle;capacity=m->offset;return 0;
+  broker_ep=(uint32_t)m->handle;capacity=m->offset;block_invalidate();return 0;
  case OP_FS_ATTACH_REPLY:
   if(!m->handle||m->handle>UINT32_MAX||m->h.cap_count!=1||fs.mounted||rw_mounted)return SF_BAD_FORMAT;
   if(broker_reply)sf_cap_close(broker_reply);
@@ -81,6 +93,7 @@ static int64_t disk_dispatch(SfMessage*m){
  case OP_FS_MOUNT:{
   if(fs.mounted||rw_mounted)return SF_BUSY;
   if(m->offset>capacity)return SF_INVALID;
+  block_invalidate();
   if(rw_present()){
    if(m->mode&&m->mode!=SF_FS_FORMAT_SFRWFS1)return SF_BAD_FORMAT;
    SfrwDev dev=sf_rw_io_dev(&rw_io);int r=sf_rw_mount(&rw,dev);
@@ -130,6 +143,7 @@ static int64_t disk_dispatch(SfMessage*m){
   long n=sf_readfs_read(&fs,m->mode,m->offset,m->data,m->length);if(n<0)return(int)n;
   m->length=(uint32_t)n;return 0;}
  case OP_FS_STOP:
+  block_invalidate();
   if(rw_mounted){int r=sf_rw_fsync(&rw);sf_nsv_detach_rw();rw.mounted=0;rw_mounted=0;return r;}
   fs.mounted=0;return 0;
  }return SF_INVALID;

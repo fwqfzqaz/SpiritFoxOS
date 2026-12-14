@@ -25,6 +25,7 @@ static int backend(SfNsControl*s,uint32_t mask){
 }
 static void apply_backend(SfNsControl*s,uint32_t mask){
  const SfNsBackends*b=&s->backends;
+ sf_ns_console_read_backend(s->ns,mask&SF_NS_B_CONSOLE?b->console_read:0);
  sf_ns_external(s->ns,mask&SF_NS_B_READ?b->read:0,mask&SF_NS_B_WRITE?b->write:0,mask&SF_NS_B_TRUNCATE?b->truncate:0);
  sf_ns_mount_hooks(s->ns,mask&SF_NS_B_MOUNT_OPEN?b->mount_open:0,mask&SF_NS_B_MOUNT_CLOSE?b->mount_close:0);
  sf_ns_projection_backend(s->ns,mask&SF_NS_B_PROJECTION?b->projection:0);

@@ -16,8 +16,11 @@ sys.path.insert(0, str(ROOT / 'tools'))
 import docs_facts
 import failure_semantics
 
-FILES = ['README.md', 'docs/architecture/OVERVIEW.md', 'docs/project/STATUS.md',
-         'docs/project/GOALS.md', 'docs/project/ROADMAP.md']
+FILES = ['README.md', 'docs/project/STATUS.md', 'docs/project/GOALS.md',
+         'docs/project/ROADMAP.md', *sorted(
+             str(p.relative_to(ROOT)) for p in (ROOT / 'docs/architecture').glob('*.md')
+             # IMPLEMENTATION.md 以“当前已用槽位 0”描述运行状态，会被槽位规则误判。
+             if p.name != 'IMPLEMENTATION.md')]
 
 RULES = [
     (re.compile(r'每任务\s*(?:0[–-])?(\d+)\s*(?:个)?(?:能力)?(?:句柄|槽)'), ['caps'], '每任务能力句柄'),

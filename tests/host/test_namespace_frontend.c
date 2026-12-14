@@ -16,6 +16,13 @@ int64_t sf_storage_namespace_exchange(void*context,SfMessage*m){
 int sf_storage_namespace_disk_live(void){return live?0:SF_DEVICE_GONE;}
 void sf_init_namespace_lost(void){losses++;}
 static long console(const void*data,size_t n){(void)data;consoles++;return(long)n;}
+static unsigned console_reads;
+static long console_input(void*out,size_t bytes){
+ console_reads++;
+ if(bytes>3)bytes=3;
+ memcpy(out,"key",bytes);
+ return(long)bytes;
+}
 static long notes(unsigned index,uint64_t offset,void*out,size_t bytes){
  reads++;if(index!=UINT32_MAX)return SF_INVALID;if(!live)return SF_DEVICE_GONE;
  last_offset=offset;if(offset>=4)return 0;if(bytes>4-offset)bytes=(size_t)(4-offset);
@@ -148,6 +155,12 @@ int main(void){
  CHECK(!sf_ns_external(ns,notes,write_notes,truncate_notes));sf_ns_mount_hooks(ns,mount_open,mount_close);sf_ns_projection_backend(ns,project);
  SfMessage m;request(&m,OP_NS_CB_CONSOLE);m.length=4;memcpy(m.data,"text",4);
  CHECK(sf_ns_client_callback(77,&m)==4&&m.status==4&&m.length==0);
+ unsigned console_before=console_reads;
+ sf_ns_console_read_backend(ns,console_input);
+ request(&m,OP_NS_CB_CONSOLE_READ);m.length=8;
+ CHECK(sf_ns_client_callback(77,&m)==3&&m.status==3&&m.length==3&&!memcmp(m.data,"key",3)&&console_reads==console_before+1);
+ request(&m,OP_NS_CB_CONSOLE_READ);m.length=2;m.mode=1;
+ CHECK(sf_ns_client_callback(77,&m)==SF_INVALID&&console_reads==console_before+1);
  request(&m,OP_NS_CB_READ);m.mode=UINT32_MAX;m.length=256;
  CHECK(sf_ns_client_callback(77,&m)==4&&m.length==4&&!memcmp(m.data,"note",4));CHECK(reads==1);
  request(&m,OP_NS_CB_READ);m.mode=7;m.length=256;

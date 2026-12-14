@@ -7,6 +7,12 @@ typedef struct {uint64_t sectors;uint32_t sector_bytes,readonly;} SfBlockInfo;
 _Static_assert(sizeof(SfVirtqDescriptor)==16,"virtq descriptor layout");
 _Static_assert(sizeof(SfVirtioRequest)==16,"virtio block request layout");
 static inline int sf_block_range(uint64_t capacity,uint64_t offset,uint32_t half,uint32_t length){return !(offset&511)&&half<=256&&!(half&255)&&length==256&&offset/512<capacity;}
+/* OP_BLOCK_READ_RUN 的载荷上限：8 个扇区（4 KiB），正好填满一条消息的数据区。 */
+#define SF_BLOCK_RUN_BYTES 4096u
+static inline int sf_block_run(uint64_t capacity,uint64_t offset,uint32_t length){
+ uint64_t lba=offset/512;
+ return !(offset&511)&&length&&!(length&511)&&length<=SF_BLOCK_RUN_BYTES&&lba<capacity&&length/512<=capacity-lba;
+}
 static inline int sf_virtq_layout(unsigned size,uint32_t*used){if(size<3||size>256||(size&(size-1)))return SF_BAD_FORMAT;*used=(16u*size+6u+2u*size+4095u)&~4095u;return *used+6u+8u*size<=16384?0:SF_BAD_FORMAT;}
 /* ATA IDENTIFY word 117 holds the logical sector size in 16-bit words
  * (0/0xffff means the 512-byte default; word 118 is ignored like Linux does).

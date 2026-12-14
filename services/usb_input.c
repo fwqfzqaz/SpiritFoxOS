@@ -9,12 +9,18 @@ typedef struct {
 } InputQueue;
 static uint32_t input_endpoint,input_pid;
 static InputQueue keyboard,pointer;
+static SfInputRing structured;
+static uint16_t keyboard_mods;
+static int structured_overflow;
 
 void sf_usb_input_bind(uint32_t endpoint,uint32_t pid){
  input_endpoint=endpoint;
  input_pid=pid;
  memset(&keyboard,0,sizeof(keyboard));
  memset(&pointer,0,sizeof(pointer));
+ sf_input_ring_init(&structured,SF_SURFACE_QUEUE);
+ keyboard_mods=0;
+ structured_overflow=0;
 }
 
 static void queue_push(InputQueue *queue,uint32_t event){
@@ -35,11 +41,21 @@ static void input_receive(void){
   }
   if(from!=(long)input_pid||message.h.opcode!=SF_USB_INPUT_REPORTS||
      message.length>SF_USB_INPUT_BATCH*sizeof(uint32_t)||message.length%sizeof(uint32_t))continue;
-  if(message.mode)keyboard.overflow=pointer.overflow=1;
+  if(message.mode)keyboard.overflow=pointer.overflow=structured_overflow=1;
   for(unsigned offset=0;offset<message.length;offset+=sizeof(uint32_t)){
    uint32_t event;
    memcpy(&event,message.data+offset,sizeof(event));
-   if(event<=UINT8_MAX){
+   if(event&SF_USB_KEY_EVENT){
+    uint16_t code=(uint16_t)(event&0xFFu);
+    int down=(event>>24)&1u;
+    uint16_t bit=sf_input_mod_from_hid(code);
+    if(bit){if(down)keyboard_mods=(uint16_t)(keyboard_mods|bit);else keyboard_mods=(uint16_t)(keyboard_mods&~bit);}
+    SfInputEvent structured_event;
+    sf_input_key_event(&structured_event,down?SF_INPUT_EVENT_KEY_DOWN:SF_INPUT_EVENT_KEY_UP,code,keyboard_mods);
+    if(sf_input_push(&structured,&structured_event)==SF_NO_SPACE)structured.dropped++;
+    uint8_t ascii=(uint8_t)((event>>8)&0xFFu);
+    if(down&&ascii)queue_push(&keyboard,ascii);
+   }else if(event<=UINT8_MAX){
     queue_push(&keyboard,event);
    }else if(event>=SF_POINTER_USB_EVENT&&event<(2u*SF_POINTER_USB_EVENT)){
     queue_push(&pointer,event);
@@ -66,4 +82,16 @@ long sf_usb_pointer_next(void){return next_event(&pointer);}
 void sf_usb_pointer_clear(void){
  input_receive();
  pointer.first=pointer.count=pointer.overflow=0;
+}
+int sf_usb_event_next(SfInputEvent *out){
+ if(!out)return SF_INVALID;
+ /* USB 不可用时 bind 从未执行，环容量为 0，按“暂无事件”处理。 */
+ if(!structured.capacity)return SF_WOULD_BLOCK;
+ input_receive();
+ if(structured_overflow){
+  structured_overflow=0;
+  sf_input_ring_init(&structured,SF_SURFACE_QUEUE);
+  return SF_EVENT_OVERFLOW;
+ }
+ return sf_input_pop(&structured,out);
 }

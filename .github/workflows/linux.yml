@@ -86,7 +86,7 @@ jobs:
       - name: Install Rust targets
         run: rustup target add x86_64-unknown-none x86_64-unknown-linux-gnu x86_64-pc-windows-gnu
       - name: Run QEMU group ${{ matrix.group }}
-        run: python3 tools/test.py --group ${{ matrix.group }}
+        run: python3 tools/test.py --deterministic --group ${{ matrix.group }}
       - name: Drop per-job summary before upload
         if: always()
         run: rm -f build/results/summary.json
@@ -114,6 +114,8 @@ jobs:
           merge-multiple: true
       - name: Aggregate release evidence
         run: python3 tools/test.py --aggregate-only
+      - name: Flake 30-day window gate (R8)
+        run: python3 tools/flake.py --history 30 --fail-on-overdue
       - name: Upload aggregated evidence
         if: always()
         uses: actions/upload-artifact@v4

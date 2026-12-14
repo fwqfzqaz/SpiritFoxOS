@@ -35,6 +35,12 @@ ABI 原值保留，当前 646 项。控制通道由 Root 创建且不委派给�
 普通磁盘文件由 Fs 经 SFRFS1/SFRFS2 读取，每次读取（含定位 EOF）先回调 Root 检查驱动
 存活。只有保留索引 UINT32_MAX 的笔记读写/截断返回 Root 的持久化适配器；普通磁盘索引
 不允许通过该回调，防止重入同一 Fs。控制台、动态投影、挂载租约仍由 Root 提供。
+`/dev/console` 的写路径保持 Root 提供的单次回调；读路径新增
+`OP_NS_CB_CONSOLE_READ`，由 Root 在每次读请求中从控制台输入环搬运至多请求字节，
+无输入时返回 `SF_WOULD_BLOCK`，不阻塞 Fs 的磁盘泵，也不允许普通应用直接调用
+pid 1 的 `SYS_CONSOLE_READ`。普通应用以 `OPEN_READ` 打开 `/dev/console`，
+单次读入不超过 `SF_MSG_BYTES`（4096）；没有 Root 读后端的命名空间保持原有
+`SF_WOULD_BLOCK` 语义。
 
 ### 独立磁盘生命周期与显式恢复
 

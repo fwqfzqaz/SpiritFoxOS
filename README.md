@@ -48,7 +48,7 @@
 | 网络连接 `SF_NET_CONN_MAX` | 8 |
 | 网络载荷 `SF_NET_CONN_PAYLOAD_MAX` | 240 B |
 | 应用镜像上限 `SF_IMAGE_MAX` | 8 MiB |
-| ABI 快照条目 | 743 |
+| ABI 快照条目 | 907 |
 | POSIX 运行时导出 | 19 |
 | 包导入项上限 `native_imports` | 32 |
 | 包导出项上限 `native_exports` | 64 |
@@ -217,10 +217,10 @@ python3 tools/package/sfpack.py trust --policy build/trust-policy.json
 | M0–M2 | 包格式、CPL3、能力 IPC、模块依赖、生命周期 RPC、能力转移/派生撤销与有界监督 | ABI 语义冻结、优先健康/挂起监督、并发服务状态迁移 |
 | M3 | RAMFS、管道、poll、openat、截断、只读目录委派、只读 `/proc` `/sys` 投影 | 通用文件授权/撤销、按进程挂载视图、符号链接、事件队列 |
 | M4–M6 | native 运行时与文件 SDK、有界导入/POSIX 子集、SFRFS1/SFRFS2、独立 sf-fs/sf-persist、双银行事务、A/B 更新、VT-d | 更完整 PI、生产信任根与防回滚、通用持久文件系统、IRQ/设备隔离 |
-| M7 | 网络纵向切片、SMP/线程、账户与四会话、磁盘与网络并行授权 | 图形与输入纵向切片 |
-| v0.3 | 规划中 | P0 `sf-init` 剩余拆分 → P1 有界接口/ABI 与服务可靠性 → P2 设备/图形 |
+| M7 | 网络纵向切片、SMP/线程、账户与四会话、磁盘与网络并行授权 | 客户端 surface 协议、文本输入与真机网络基线 |
+| v0.3 | 已收尾 | `sf-init` 按所有权拆分、帧缓冲与 `sf-time`、工作负载骨架与 R8 门禁已落地；余项为真机矩阵与 E3/E4 证据 |
 
-下一阶段按上述 `v0.3` 顺序推进：先完成 `sf-init` 的命名空间/RAMFS/`/disk` 投影下沉，再扩展有界应用接口并补齐服务故障注入，最后启动 virtio-input 与帧缓冲。每项验收条件见[路线图](docs/project/ROADMAP.md)。
+下一阶段按[路线图](docs/project/ROADMAP.md)的 U1.5/U2/U3 推进：先把进程地址空间从 16 MiB 页配额与即时装载升级为按需分页，再补 TCP 流式重传、客户端 surface 协议与真机证据（E3/E4）。
 
 ## 已知限制
 

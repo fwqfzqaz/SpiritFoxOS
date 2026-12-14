@@ -86,7 +86,7 @@ class FileIngress(unittest.TestCase):
         source='\n'.join((ROOT/p).read_text(encoding='utf-8') for p in ('services/init.c','services/init_service.c'))
         child=re.search(r'typedef struct \{[^\n]+\} Child;',(ROOT/'services/init_internal.h').read_text(encoding='utf-8'))
         self.assertIsNotNone(child)
-        code=PREFIX+child[0]+'\nstatic Child children[SF_MAX_TASKS];\n'
+        code=PREFIX+child[0]+'\nstatic Child children[SF_MAX_TASKS];\nstatic int surface_attach(Child*c,uint32_t sender,SfMessage*m){(void)c;(void)sender;(void)m;return 0;}\n'
         code+=function(source,'Child*child(')+'\n'+function(source,'int serve_once(')+'\n'+MAIN
         with tempfile.TemporaryDirectory(prefix='file-ingress-',dir=ROOT/'build') as temporary:
             folder=Path(temporary).resolve();self.assertTrue(folder.is_relative_to(ROOT/'build'))

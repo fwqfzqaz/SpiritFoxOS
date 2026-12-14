@@ -120,7 +120,7 @@ static void reset(void){
  const SfMountEntry disk[]={ {"/disk",NODE_DIR,1,0,0},{"/disk/file",NODE_DISK,1,0,4} };
  CHECK(!sf_ns_mount_publish(ns,disk,2,1)&&!project_notes(ns,4));
  CHECK(!sf_ns_create(ns,"/ram",NODE_FILE,0));
- const SfNsBackends bindings={0,notes_read,notes_write,notes_truncate,mount_open,mount_close,0};
+ const SfNsBackends bindings={0,notes_read,notes_write,notes_truncate,mount_open,mount_close,0,0};
  sf_nsr_init(&namespace_control,ns,&bindings);namespace_control.ready=1;
  namespace_control.mask=SF_NS_B_READ|SF_NS_B_WRITE|SF_NS_B_TRUNCATE|SF_NS_B_MOUNT_OPEN|SF_NS_B_MOUNT_CLOSE;
  raw_transport=raw_sends=raw_receives=0;raw_requests=0x900000000ull;

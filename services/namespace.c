@@ -41,6 +41,7 @@ static int parent_write_ok(SfNamespace*n,const char*path,uint32_t uid,uint32_t g
  return access_ok(&n->nodes[i],uid,gid,3)?0:SF_DENIED;
 }
 void sf_ns_init(SfNamespace*n,long(*console)(const void*,size_t)){memset(n,0,sizeof(*n));n->console=console;sf_ns_create(n,"/",NODE_DIR,0);}
+void sf_ns_console_read_backend(SfNamespace*n,SfNsConsoleRead read){if(n)n->console_read=read;}
 SfNsRead sf_ns_external(SfNamespace*n,SfNsRead read,long(*write)(unsigned,uint64_t,const void*,size_t),int(*truncate)(unsigned,uint64_t)){
  SfNsRead previous=n->external_read;n->external_read=read;n->external_write=write;n->external_truncate=truncate;return previous;
 }
@@ -281,7 +282,8 @@ int sf_ns_rename_as(SfNamespace*n,uint32_t owner,const char*from,const char*to,u
 int sf_ns_rename(SfNamespace*n,uint32_t owner,const char*from,const char*to){return sf_ns_rename_as(n,owner,from,to,0,0);}
 int sf_ns_dup(SfNamespace*n,uint32_t owner,uint32_t h){SfDescription*d=description(n,owner,h);return d?handle_new(n,owner,d-n->descriptions):SF_STALE_HANDLE;}
 int sf_ns_close(SfNamespace*n,uint32_t owner,uint32_t h){SfDescription*d=description(n,owner,h);if(!d)return SF_STALE_HANDLE;if(!--d->refs){SfNode*x=&n->nodes[d->node];if(x->type==NODE_PIPE&&(d->mode&OPEN_WRITE))x->writers--;if(x->mount_tag&&n->mount_close)n->mount_close(x->mount_tag);}n->handles[(h&255)-1].description=0;return 0;}
-long sf_ns_read(SfNamespace*n,uint32_t owner,uint32_t h,void*out,size_t bytes){SfDescription*d=description(n,owner,h);if(!d)return SF_STALE_HANDLE;if(!(d->mode&OPEN_READ))return SF_DENIED;SfNode*x=&n->nodes[d->node];if(x->type==NODE_DIR)return SF_INVALID;if(!bytes)return 0;if(x->type==NODE_CONSOLE)return SF_WOULD_BLOCK;
+long sf_ns_read(SfNamespace*n,uint32_t owner,uint32_t h,void*out,size_t bytes){SfDescription*d=description(n,owner,h);if(!d)return SF_STALE_HANDLE;if(!(d->mode&OPEN_READ))return SF_DENIED;SfNode*x=&n->nodes[d->node];if(x->type==NODE_DIR)return SF_INVALID;if(!bytes)return 0;
+ if(x->type==NODE_CONSOLE){if(!n->console_read)return SF_WOULD_BLOCK;long r=n->console_read(out,bytes);return r>=0&&(uint64_t)r>bytes?SF_BAD_FORMAT:r;}
  if(x->type==NODE_PROJECTION){if(!n->projection_read)return SF_DEVICE_GONE;long r=n->projection_read(x->external,d->offset,out,bytes);if(r>=0){if((uint64_t)r>bytes||(uint64_t)r>UINT32_MAX-d->offset)return SF_BAD_FORMAT;d->offset+=r;}return r;}
  if(x->type==NODE_DISK){if(!n->external_read)return SF_DEVICE_GONE;long r=n->external_read(x->external,d->offset,out,bytes);if(r>=0){if((uint64_t)r>bytes||(uint64_t)r>UINT32_MAX-d->offset)return SF_BAD_FORMAT;d->offset+=r;}return r;}
  if(x->type==NODE_PIPE){if(!x->size)return x->writers?SF_WOULD_BLOCK:0;if(bytes>x->size)bytes=x->size;for(size_t i=0;i<bytes;i++)((uint8_t*)out)[i]=x->data[(x->head+i)%sizeof(x->data)];x->head=(x->head+bytes)%sizeof(x->data);x->size-=bytes;return bytes;}

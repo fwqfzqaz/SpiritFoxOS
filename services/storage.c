@@ -72,6 +72,16 @@ static int sector(void*context,uint64_t lba,uint8_t out[512]){
  if(lba>=capacity/512)return SF_INVALID;
  for(unsigned half=0;half<512;half+=256){SfMessage m;sf_message(&m,OP_BLOCK_READ,0);m.offset=lba*512;m.mode=half;m.length=256;int r=call(&m);if(r)return r;if(m.length!=256)return SF_BAD_FORMAT;memcpy(out+half,m.data,256);}return 0;
 }
+/* 一次消息搬运多扇区。驱动不支持 OP_BLOCK_READ_RUN 时退回逐扇区读，
+ * 保持旧驱动可用；调用方（fs）自带块缓存，回退只是慢，不影响语义。 */
+static int run_read(uint64_t offset,unsigned bytes,uint8_t*out){
+ SfMessage q;sf_message(&q,OP_BLOCK_READ_RUN,0);q.offset=offset;q.length=bytes;
+ int r=call(&q);
+ if(!r){memcpy(out,q.data,bytes);return 0;}
+ if(r!=SF_INVALID)return r;
+ for(unsigned done=0;done<bytes;done+=512){if((r=sector(0,(offset+done)/512,out+done)))return r;}
+ return 0;
+}
 /* Reply to one fs block request. Zero timeout means the caller already polls. */
 int sf_storage_broker(unsigned timeout_ms){
  if(!fs_broker_ep||!fs_broker_reply||!fs_pid)return 0;
@@ -80,12 +90,17 @@ int sf_storage_broker(unsigned timeout_ms){
  if(from<0)return from==SF_TIMEOUT?0:(int)from;
  if(m.h.cap_count==1)sf_cap_close(m.handle);
  if(from!=(long)fs_pid)return SF_DENIED;
- if(m.h.opcode>=OP_NS_CB_CONSOLE&&m.h.opcode<=OP_NS_CB_STORAGE_LIVE)sf_ns_client_callback((uint32_t)from,&m);
+ if(m.h.opcode>=OP_NS_CB_CONSOLE&&m.h.opcode<=OP_NS_CB_CONSOLE_READ)sf_ns_client_callback((uint32_t)from,&m);
  else if(m.h.flags!=fs_pid||m.h.size!=40||m.h.protocol_major!=1||m.h.protocol_minor||m.h.payload_bytes!=sizeof(m)-40||m.h.cap_count){m.status=SF_INVALID;m.length=0;}
  else if(m.h.opcode==OP_FS_BLOCK_READ){
-  if(m.length!=256||(m.mode!=0&&m.mode!=256)||(m.offset&511)){m.status=SF_INVALID;m.length=0;}
-  else{uint8_t data[512];int r=sector(0,m.offset/512,data);m.status=r;
-   if(!r){memcpy(m.data,data+m.mode,256);m.length=256;}else m.length=0;}
+  if(m.length==256&&(m.mode==0||m.mode==256)&&!(m.offset&511)){
+   uint8_t data[512];int r=sector(0,m.offset/512,data);m.status=r;
+   if(!r){memcpy(m.data,data+m.mode,256);m.length=256;}else m.length=0;
+  }
+  else if(!m.mode&&sf_block_run(capacity,m.offset,m.length)){
+   int r=run_read(m.offset,(unsigned)m.length,m.data);m.status=r;if(r)m.length=0;
+  }
+  else{m.status=SF_INVALID;m.length=0;}
  }
  else if(m.h.opcode==OP_FS_BLOCK_WRITE){
   uint32_t length=m.length;m.length=0;

@@ -11,6 +11,7 @@ static unsigned packet_index;
 static uint32_t pointer_width,pointer_height;
 static int32_t pointer_x,pointer_y;
 static int aux_configured;
+static int keyboard_ready;
 #define PS2_ACCEL_FLOOR 3   /* <=3px：1:1，精细瞄准 */
 #define PS2_ACCEL_CEIL 20   /* >=20px：达到最大增益 */
 #define PS2_ACCEL_MAX16 28  /* 28/16 = 1.75 倍 */
@@ -106,6 +107,15 @@ void sf_pointer_reset(void){
  pointer_y=(int32_t)(pointer_height/2u);
  pointer_acc_x=pointer_acc_y=0;
  packet_index=0;
+}
+
+void sf_keyboard_enable(void){
+ if(keyboard_ready)return;
+ keyboard_ready=aux_io(SF_AUX_ENABLE_KEY_IRQ,0)==0;
+}
+
+long sf_keyboard_read(void){
+ return aux_io(SF_AUX_READ_KEY,0);
 }
 
 long sf_pointer_read(void){

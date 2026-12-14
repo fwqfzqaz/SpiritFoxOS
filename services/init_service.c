@@ -68,6 +68,7 @@ int echo_request(uint32_t ep,uint32_t pid,unsigned timeout_ms){if(manager.module
 int echo_call(uint32_t ep,uint32_t pid){return echo_request(ep,pid,1000);}
 int namespace_setup(void){
  ns=sf_ns_default();sf_ns_init(ns,console_write);if(!sf_ns_client_healthy())return SF_DEVICE_GONE;
+ sf_ns_console_read_backend(ns,console_read_app);
  const char*dirs[]={"/boot","/system","/modules","/bin","/dev","/proc","/sys","/net","/run","/etc","/home","/var","/tmp"};
  int r;
  for(unsigned i=0;i<sizeof(dirs)/sizeof(*dirs);i++){r=sf_ns_create(ns,dirs[i],NODE_DIR,0);if(r)return r;}

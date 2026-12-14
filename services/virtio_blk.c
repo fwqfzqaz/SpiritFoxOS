@@ -67,11 +67,26 @@ static int request_at(unsigned type,uint64_t sector,uint64_t target,int header_p
  barrier();uint16_t completed=used[1];volatile uint32_t*entry=(void*)(SF_DMA+used_offset+4+8u*(used_index%queue_size));
  if((uint16_t)(completed-used_index)!=1||entry[0]!=0){stop();return SF_BAD_FORMAT;}used_index=completed;
  if(*status!=0){last_sector=UINT64_MAX;return SF_DEVICE_GONE;}if(entry[1]!=(type==0?513u:1u)){stop();return SF_BAD_FORMAT;}
- if(type==0){memcpy(cache,data,512);last_sector=sector;}else last_sector=UINT64_MAX;return 0;
-}
+ if(type==0){memcpy(cache,data,512);last_sector=sector;}else last_sector=UINT64_MAX;return 0;}
 static int request(unsigned type,uint64_t sector){return request_at(type,sector,0,0);}
 static int read_sector(uint64_t sector){return last_sector==sector?0:request(0,sector);}
-static void mmio_buffer_tests(void){
+/* 一次请求读取多扇区：沿用请求头/状态描述符，只把数据描述符的长度放大。
+ * 数据区在 SF_DMA+20480，DMA 区总长 64 KiB，够 SF_BLOCK_RUN_BYTES。 */
+static int read_run(uint64_t sector,unsigned bytes,uint8_t*out){
+ if(!online)return SF_DEVICE_GONE;
+ if(!sf_block_run(capacity,sector*512,bytes))return SF_INVALID;
+ SfVirtqDescriptor*d=(void*)SF_DMA;SfVirtioRequest*r=(void*)(SF_DMA+16384);volatile uint8_t*status=(void*)(SF_DMA+16400);uint8_t*data=(void*)(SF_DMA+20480);
+ *r=(SfVirtioRequest){0,0,sector};*status=255;memset(data,0,bytes);
+ d[0]=(SfVirtqDescriptor){boot->dma_physical+16384,16,1,1};d[1]=(SfVirtqDescriptor){boot->dma_physical+20480,bytes,3,2};d[2]=(SfVirtqDescriptor){boot->dma_physical+16400,1,2,0};
+ volatile uint16_t*avail=(void*)(SF_DMA+16u*queue_size);volatile uint16_t*used=(void*)(SF_DMA+used_offset);
+ avail[2+(available_index%queue_size)]=0;barrier();available_index++;avail[1]=available_index;barrier();
+ if(io(16,2,1,0)){stop();return SF_DEVICE_GONE;}
+ uint64_t deadline=sf_ticks()+100;while(used[1]==used_index){if(sf_ticks()>=deadline){stop();return SF_TIMEOUT;}sf_yield();}
+ barrier();uint16_t completed=used[1];volatile uint32_t*entry=(void*)(SF_DMA+used_offset+4+8u*(used_index%queue_size));
+ if((uint16_t)(completed-used_index)!=1||entry[0]!=0){stop();return SF_BAD_FORMAT;}used_index=completed;
+ if(*status!=0){last_sector=UINT64_MAX;return SF_DEVICE_GONE;}if(entry[1]!=bytes+1u){stop();return SF_BAD_FORMAT;}
+ memcpy(out,data,bytes);last_sector=UINT64_MAX;return 0;
+}static void mmio_buffer_tests(void){
  if(!(boot->device_rights&SF_DEVICE_MODERN))return;
  for(unsigned off=0;off<16384;off+=4096){
   sf_assert(sf_sys(SYS_LOG,SF_DEVICE_MMIO+off,1,0)==SF_DENIED,"MMIO page is not a log buffer");
@@ -106,6 +121,7 @@ long sf_main(const SfBootArgs*a,size_t size){
    else{memcpy(pending+256,m.data,256);pending_sector=UINT64_MAX;result=request(1,m.offset/512);}
   }
   else if(m.h.opcode==OP_BLOCK_READ){if(!sf_block_range(capacity,m.offset,m.mode,m.length))result=SF_INVALID;else{result=read_sector(m.offset/512);if(!result)memcpy(m.data,cache+m.mode,256);}}
+  else if(m.h.opcode==OP_BLOCK_READ_RUN){if(m.mode||!sf_block_run(capacity,m.offset,m.length))result=SF_INVALID;else result=read_run(m.offset/512,m.length,m.data);}
   else result=SF_INVALID;
   m.status=result;if(result)m.length=0;sf_send(a->manager,&m);
  }

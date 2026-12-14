@@ -308,15 +308,16 @@ def build_linux_fixture(name, sources, defines):
 
 
 def compile_one(item):
-    source, target, out, defines, extra = item
-    run(['-target', target, *COMMON, *extra, *defines, '-c', source, '-o', out])
+    source, target, out, defines, extra, common = item
+    run(['-target', target, *common, *extra, *defines, '-c', source, '-o', out])
     return out
 
 
-def objects(name, sources, target='x86_64-freestanding-none', defines=(), extra=()):
+def objects(name, sources, target='x86_64-freestanding-none', defines=(), extra=(), common=None):
     folder = ROOT / 'build' / name
     folder.mkdir(exist_ok=True)
-    items = [(s, target, str(folder / (s.replace('/', '_')+'.o')), list(defines), list(extra)) for s in sources]
+    flags = list(COMMON if common is None else common)
+    items = [(s, target, str(folder / (s.replace('/', '_')+'.o')), list(defines), list(extra), flags) for s in sources]
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         return list(pool.map(compile_one, items))
 
@@ -420,7 +421,7 @@ def main(policy_path=None):
     # sf-init：argparse.c/net_proto.c/sha256.c 已迁入 rust/sfcore，由 link_elf 追加链接。
     boot_selftest = '-DSF_BOOT_SELFTEST=' + ('1' if os.environ.get('SPIRITFOX_BOOT_SELFTEST') == '1' else '0')
     # 启动自检独立编译单元：只有测试构建才加入源列表，产品镜像不含其代码。
-    init_sources = ['services/init.c', 'services/init_boot.c', 'services/init_launch.c', 'services/init_service.c', 'services/init_shell.c', 'services/init_net.c', 'services/init_time.c', 'services/init_projection.c']
+    init_sources = ['services/init.c', 'services/init_boot.c', 'services/init_launch.c', 'services/init_service.c', 'services/init_shell.c', 'services/init_surface.c', 'services/init_net.c', 'services/init_time.c', 'services/init_projection.c']
     if os.environ.get('SPIRITFOX_BOOT_SELFTEST') == '1':
         init_sources.append('services/init_selftest.c')
     # ABI 兼容语料：所有构建校验签名与哈希；测试构建重新签名并写入启动期执行清单。
@@ -430,7 +431,7 @@ def main(policy_path=None):
         abi_corpus.verify()
         abi_corpus.HEADER_PATH.unlink(missing_ok=True)
         corpus_packages = []
-    init = shared + objects('init', [*init_sources, 'services/pointer_input.c', 'services/usb_input.c', 'services/console_policy.c', 'services/launch_policy.c', 'services/file_rpc.c', 'services/emergency_console.c', 'services/native_image.c', 'services/persist_candidate.c', 'services/storage.c', 'services/storage_reply_owner.c', 'services/persist_client.c', 'services/manager.c', 'services/lifecycle_rpc.c', 'services/supervisor.c', 'services/namespace_frontend.c', 'services/namespace_client.c', 'services/namespace_handles.c', 'services/namespace_transport.c', 'services/accounts.c', 'services/session.c', 'services/linux_image.c', 'build/linux_blobs.S', *CRYPTO], extra=USER_SECTIONS, defines=[boot_selftest])
+    init = shared + objects('init', [*init_sources, 'services/pointer_input.c', 'services/input_event.c', 'services/surface.c', 'services/usb_input.c', 'services/console_policy.c', 'services/launch_policy.c', 'services/file_rpc.c', 'services/emergency_console.c', 'services/native_image.c', 'services/persist_candidate.c', 'services/storage.c', 'services/storage_reply_owner.c', 'services/persist_client.c', 'services/manager.c', 'services/lifecycle_rpc.c', 'services/supervisor.c', 'services/namespace_frontend.c', 'services/namespace_client.c', 'services/namespace_handles.c', 'services/namespace_transport.c', 'services/accounts.c', 'services/session.c', 'services/linux_image.c', 'build/linux_blobs.S', *CRYPTO], extra=USER_SECTIONS, defines=[boot_selftest])
     packages = list(corpus_packages)
     image = link_elf('sf-init', init, 'services/user.ld')
     manifest = {'module_id': 'org.spiritfox.init', 'version': '0.1.0', 'category': 'bootstrap', 'requested_caps': ['bootstrap'], 'resource_limits': {'memory': 2097152}}
@@ -468,6 +469,46 @@ def main(policy_path=None):
     rpc_image = link_elf('rpcprobe',shared+objects('rpcprobe',['services/rpcprobe.c']),'services/user.ld')
     rpc_manifest = {'app_id':'org.spiritfox.rpcprobe','version':'0.1.0','runtime_id':'org.spiritfox.native','app_abi':1,'requested_caps':['stdio','namespace.read'],'resource_limits':{'memory':131072}}
     packages.append(('rpcprobe.sfk',pack(rpc_manifest,rpc_image,2,application_seed)))
+    # D0.4 surface 探针：创建像素 SHM、attach 到 wm、提交带 damage 的双缓冲帧。
+    probe_image = link_elf('surfaceprobe',shared+objects('surface-probe',['services/surface_probe.c','services/input_event.c']),'services/user.ld')
+    probe_manifest = {'app_id':'org.spiritfox.surfaceprobe','version':'0.1.0','runtime_id':'org.spiritfox.native','app_abi':1,'requested_caps':['stdio','namespace.read','gui.surface'],'resource_limits':{'memory':131072}}
+    packages.append(('surfaceprobe.sfk',pack(probe_manifest,probe_image,2,application_seed)))
+    # D0.5 DOOM：vendored doomgeneric 核心 + apps/doom 平台层。
+    # 第三方引擎按 GPL-2.0-or-later 使用，WAD 资产不入库（见 tools/doom_asset.py）。
+    doom_core = """am_map d_event d_items d_iwad d_loop d_main d_mode d_net doomdef
+        doomgeneric doomstat dstrings dummy f_finale f_wipe g_game hu_lib hu_stuff
+        i_cdmus i_endoom i_input i_joystick i_scale i_sound i_system i_timer i_video
+        info m_argv m_bbox m_cheat m_config m_controls m_fixed m_menu m_misc m_random
+        memio p_ceilng p_doors p_enemy p_floor p_inter p_lights p_map p_maputl
+        p_mobj p_plats p_pspr p_saveg p_setup p_sight p_spec p_switch p_telept
+        p_tick p_user r_bsp r_data r_draw r_main r_plane r_segs r_sky r_things
+        s_sound sha1 sounds st_lib st_stuff statdump tables v_video w_checksum
+        w_file w_main w_wad wi_stuff z_zone""".split()
+    doom_sources = ['third_party/doom/' + name + '.c' for name in doom_core]
+    doom_sources += ['apps/doom/main.c', 'apps/doom/dg_sf.c', 'apps/doom/w_file_sf.c',
+                     'apps/doom/mini_libc.c', 'apps/doom/file_layer.c',
+                     'services/input_event.c', 'services/file_client.c']
+    # 引擎按 x86_64 SysV 传递实数，必须启用 SSE；-w 让第三方源码不触发项目的 -Werror。
+    doom_flags = USER_SECTIONS + ['-w', '-Iapps/doom/include', '-Ithird_party/doom',
+                                  '-DDOOMGENERIC_RESX=320', '-DDOOMGENERIC_RESY=200',
+                                  '-mcpu=x86_64']
+    doom_common = [flag for flag in COMMON if flag not in ('-mno-sse', '-mno-sse2', '-mno-mmx')]
+    doom_image = link_elf('sf-doom', shared + objects('doom', doom_sources, extra=doom_flags,
+                                                      common=doom_common), 'services/user.ld')
+    doom_manifest = {'app_id': 'org.spiritfox.doom', 'version': '0.1.0',
+                     'runtime_id': 'org.spiritfox.native', 'app_abi': 1,
+                     'requested_caps': ['stdio', 'namespace.read', 'gui.surface'],
+                     'resource_limits': {'memory': 16777216}}
+    doom_package = pack(doom_manifest, doom_image, 2, application_seed)
+    Path('build/doom.sfk').write_bytes(doom_package)
+    doom_wad = ROOT / 'build' / 'doom1.wad'
+    if doom_wad.exists():
+        # WAD 约 4 MiB，SFRFS2 单文件 8 MiB、镜像 64 MiB；只进 doom.img，不占 bundle。
+        Path('build/doom.img').write_bytes(create_readfs({'/games/doom.sfk': doom_package,
+                                                          '/games/doom1.wad': doom_wad.read_bytes()},
+                                                         image_bytes=64*1024*1024, format=2))
+    else:
+        print('DOOM: build/doom1.wad missing; run "python3 tools/doom_asset.py --fetch" to install it', flush=True)
     fp_image = link_elf('fpprobe',shared+objects('fpprobe',['services/fpprobe.c']),'services/user.ld')
     fp_manifest = {'app_id':'org.spiritfox.fpprobe','version':'0.1.0','runtime_id':'org.spiritfox.native','app_abi':1,'requested_caps':['stdio'],'resource_limits':{'memory':131072}}
     packages.append(('fpprobe.sfk',pack(fp_manifest,fp_image,2,application_seed)))
@@ -544,7 +585,7 @@ def main(policy_path=None):
     image = link_elf('sf-fs', shared + objects('fs', ['services/fs_main.c', 'services/namespace_runtime.c', 'services/namespace_control.c', 'services/namespace.c', 'services/fs_format.c', 'services/readfs.c', 'services/sfrw.c', *CRYPTO], extra=USER_SECTIONS), 'services/user.ld')
     packages.append(('sf-fs.sfmod', pack({'module_id': 'org.spiritfox.fs.disk', 'version': '0.1.0', 'category': 'service', 'requested_caps': [], 'resource_limits': {'memory': 2097152}}, image, 1, seed)))
     # sf-wm：有界类 niri 平铺合成器；framebuffer 由 PID1 经 SYS_FB_GRANT 授权。
-    image = link_elf('sf-wm', shared + objects('wm', ['services/sf_wm.c', 'services/tiling.c', 'services/launcher.c', 'services/sfk.c']), 'services/user.ld')
+    image = link_elf('sf-wm', shared + objects('wm', ['services/sf_wm.c', 'services/tiling.c', 'services/launcher.c', 'services/sfk.c', 'services/surface.c']), 'services/user.ld')
     packages.append(('sf-wm.sfmod', pack({'module_id': 'org.spiritfox.wm', 'version': '0.1.0', 'category': 'service', 'requested_caps': [], 'resource_limits': {'memory': 262144}}, image, 1, seed)))
     # sf-gui-probe：演示应用注册，向 WM service 端点发送 OP_WM_REGISTER 后常驻。
     image = link_elf('sf-gui-probe', shared + objects('gui-probe', ['services/sf_gui_probe.c']), 'services/user.ld')

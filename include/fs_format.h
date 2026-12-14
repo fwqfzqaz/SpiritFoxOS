@@ -8,8 +8,8 @@
 #define SF_FS_FORMAT_SFRFS2 2
 #define SF_FS_FORMAT_SFRWFS1 3
 #define SF_READFS2_MAX_ENTRIES 48u
-#define SF_READFS2_FILE_MAX (1024u*1024u)
-#define SF_READFS2_IMAGE_MAX (32u*1024u*1024u)
+#define SF_READFS2_FILE_MAX (8u*1024u*1024u)
+#define SF_READFS2_IMAGE_MAX (64u*1024u*1024u)
 int sf_fs_probe(SfSectorRead,void*,uint64_t,uint64_t*);
 int sf_fs_mount_auto(SfReadFs*,SfSectorRead,void*,uint64_t,int,int*);
 #endif

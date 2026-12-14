@@ -161,6 +161,11 @@ def load_history(path=HISTORY):
     return rows
 
 
+def gate_failure(overdue, fail_on_overdue=False):
+    """30 天窗口门：显式要求时，存在超期隔离项即失败。"""
+    return bool(fail_on_overdue and overdue)
+
+
 def history(path=HISTORY, days=30, day=None):
     """汇总最近 days 个自然日（含当天）的 flake 历史。"""
     if days < 1:
@@ -197,6 +202,8 @@ def main():
     parser.add_argument('--json', default='build/flake-report.json', help='报告输出路径')
     parser.add_argument('--history', type=int, metavar='DAYS', help='输出最近 DAYS 天的 flake 历史摘要')
     parser.add_argument('--history-file', default=str(HISTORY), help='历史文件路径')
+    parser.add_argument('--fail-on-overdue', action='store_true',
+                        help='存在超期隔离项时返回非零（30 天窗口门）')
     parser.add_argument('--active', action='store_true', help='列出仍在隔离期的用例')
     args = parser.parse_args()
     problems = validate(load(), manifest_cases())
@@ -225,6 +232,12 @@ def main():
         print('FLAKE QUARANTINE FAILED:')
         for problem in problems:
             print('  ' + problem)
+        return 1
+    if gate_failure(overdue, args.fail_on_overdue):
+        print('FLAKE OVERDUE GATE FAILED: overdue=' + str(len(overdue)))
+        for entry in overdue:
+            print('  overdue: ' + entry['case'] + ' owner=' + entry['owner']
+                  + ' due=' + entry['due'])
         return 1
     print('FLAKE QUARANTINE PASSED: active={0} overdue={1}'.format(len(active), len(overdue)))
     for entry in overdue:

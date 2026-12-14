@@ -24,6 +24,7 @@
 #include "accounts.h"
 #include "session.h"
 #include "console_policy.h"
+#include "input_event.h"
 #include "pointer_input.h"
 #include "usb_input.h"
 #include "launch_policy.h"
@@ -134,6 +135,21 @@ Child*child(uint32_t pid);
 /* init_shell.c */
 int session_identity(uint32_t*uid,uint32_t*gid,uint32_t*owner);
 long console_read_input(void);
+int shell_open(const char*path,unsigned mode);
+/* 图形模块生命周期：probe=1 时注册 sf-gui-probe（gui/gfxbench），guit 传 0。 */
+int gui_start(int probe);
+void gui_cleanup(void);
+/* init_surface.c */
+uint32_t surface_session_pid(void);
+int surface_session_begin(uint32_t app_pid);
+void surface_session_end(void);
+int surface_attach(Child*c,uint32_t sender,SfMessage*m);
+void guit_line(char*line);
+/* 规范化输入泵与 Root 侧输入环（PS/2 + USB + 串口 TEXT）。 */
+int sf_input_next(SfInputEvent*event);
+int sf_input_ring_create(uint32_t*id,SfInputRing**ring,uint32_t*bytes);
+/* 应用侧有界控制台读入：仅由 trusted root 提供给 /dev/console 的读回调。 */
+long console_read_app(void*,size_t);
 int ipc_stats_read(SfIpcStats*s);
 int ipc_copy_increased(uint64_t before,uint64_t after);
 void capacity_idle_image(void);

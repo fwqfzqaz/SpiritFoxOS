@@ -38,6 +38,7 @@ int serve_once(unsigned timeout_ms){
  Child*c=child(sender);if(!c)return SF_INVALID;
  if(m.h.cap_count){m.h.cap_count=0;m.status=SF_INVALID;m.length=0;return sf_send(c->reply,&m);}
  if(m.h.opcode==OP_HELLO)return m.status;
+ if(m.h.opcode==OP_SURFACE_ATTACH)return surface_attach(c,(uint32_t)sender,&m);
  if(!sf_ns_client_healthy()||(c->emergency.handle&&m.handle==c->emergency.handle))
   sf_emergency_console(&c->emergency,&emergency_generation,(uint32_t)sender,&m,console_write);
  else sf_file_dispatch_as(ns,sender,&c->root,&m,c->uid,c->gid);

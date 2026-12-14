@@ -5,6 +5,8 @@
 #include "sf_file.h"
 #include "net.h"
 #include "package.h"
+#include "surface.h"
+#include "input_event.h"
 _Static_assert(sizeof(void*)==8&&sizeof(size_t)==8,"x86_64 snapshot only");
 static int first=1;
 static void key(const char *name){printf("%s\"%s\":",first?"":",",name);first=0;}
@@ -59,7 +61,7 @@ int main(void){
  U(OP_PERSIST_CANDIDATE_PROBE);U(OP_PERSIST_CANDIDATE_DISCARD);
  U(OP_PERSIST_SNAPSHOT);
  U(OP_PERSIST_CANDIDATE_VERIFY);
- U(OP_NS_INIT);U(OP_NS_BACKENDS);U(OP_NS_CREATE);U(OP_NS_ASSIGN);U(OP_NS_PROJECT);U(OP_NS_PROTECT);U(OP_NS_MOUNT_CHECK);U(OP_NS_MOUNT_BEGIN);U(OP_NS_MOUNT_ENTRY);U(OP_NS_MOUNT_COMMIT);U(OP_NS_MOUNT_ABORT);U(OP_NS_OPEN);U(OP_NS_OPENAT);U(OP_NS_UNLINK);U(OP_NS_RMDIR);U(OP_NS_STAT);U(OP_NS_DUP);U(OP_NS_CLOSE);U(OP_NS_READ);U(OP_NS_PREAD);U(OP_NS_WRITE);U(OP_NS_TRUNCATE);U(OP_NS_SEEK);U(OP_NS_POLL);U(OP_NS_ENUMERATE);U(OP_NS_HANDOFF);U(OP_NS_REAP);U(OP_NS_UNMOUNT);U(OP_NS_ENUMERATE_AT);U(OP_NS_RENAME);U(OP_NS_CREATEAT);U(OP_NS_CB_CONSOLE);U(OP_NS_CB_READ);U(OP_NS_CB_WRITE);U(OP_NS_CB_TRUNCATE);U(OP_NS_CB_MOUNT_OPEN);U(OP_NS_CB_MOUNT_CLOSE);U(OP_NS_CB_PROJECTION);U(OP_NS_CB_STORAGE_LIVE);U(SF_NS_B_CONSOLE);U(SF_NS_B_READ);U(SF_NS_B_WRITE);U(SF_NS_B_TRUNCATE);U(SF_NS_B_MOUNT_OPEN);U(SF_NS_B_MOUNT_CLOSE);U(SF_NS_B_PROJECTION);U(SF_NS_B_ALL);
+ U(OP_NS_INIT);U(OP_NS_BACKENDS);U(OP_NS_CREATE);U(OP_NS_ASSIGN);U(OP_NS_PROJECT);U(OP_NS_PROTECT);U(OP_NS_MOUNT_CHECK);U(OP_NS_MOUNT_BEGIN);U(OP_NS_MOUNT_ENTRY);U(OP_NS_MOUNT_COMMIT);U(OP_NS_MOUNT_ABORT);U(OP_NS_OPEN);U(OP_NS_OPENAT);U(OP_NS_UNLINK);U(OP_NS_RMDIR);U(OP_NS_STAT);U(OP_NS_DUP);U(OP_NS_CLOSE);U(OP_NS_READ);U(OP_NS_PREAD);U(OP_NS_WRITE);U(OP_NS_TRUNCATE);U(OP_NS_SEEK);U(OP_NS_POLL);U(OP_NS_ENUMERATE);U(OP_NS_HANDOFF);U(OP_NS_REAP);U(OP_NS_UNMOUNT);U(OP_NS_ENUMERATE_AT);U(OP_NS_RENAME);U(OP_NS_CREATEAT);U(OP_NS_CB_CONSOLE);U(OP_NS_CB_READ);U(OP_NS_CB_WRITE);U(OP_NS_CB_TRUNCATE);U(OP_NS_CB_MOUNT_OPEN);U(OP_NS_CB_MOUNT_CLOSE);U(OP_NS_CB_PROJECTION);U(OP_NS_CB_STORAGE_LIVE);U(OP_NS_CB_CONSOLE_READ);U(SF_NS_B_CONSOLE);U(SF_NS_B_READ);U(SF_NS_B_WRITE);U(SF_NS_B_TRUNCATE);U(SF_NS_B_MOUNT_OPEN);U(SF_NS_B_MOUNT_CLOSE);U(SF_NS_B_PROJECTION);U(SF_NS_B_ALL);
  U(SF_NET_PAYLOAD_MAX);U(SF_PACKAGE_MAX);U(SF_TRUST_MAX);U(SF_TRUST_MODULE);U(SF_TRUST_APP);
  L(SfIpcHeader);F(SfIpcHeader,size);F(SfIpcHeader,protocol_major);F(SfIpcHeader,protocol_minor);
  F(SfIpcHeader,opcode);F(SfIpcHeader,flags);F(SfIpcHeader,request_id);
@@ -122,5 +124,24 @@ int main(void){
  F(SfCapacityInfo,thread_slots);F(SfCapacityInfo,endpoint_slots);F(SfCapacityInfo,caps_per_task);
  F(SfCapacityInfo,page_frames_total);F(SfCapacityInfo,page_frames_free);F(SfCapacityInfo,page_frames_used);
  F(SfCapacityInfo,message_bytes);F(SfCapacityInfo,reserved);F(SfCapacityInfo,usable_bytes);
+ U(SF_SURFACE_MAX);U(SF_SURFACE_BUFFERS);U(SF_SURFACE_MIN_WIDTH);U(SF_SURFACE_MIN_HEIGHT);
+ U(SF_SURFACE_MAX_WIDTH);U(SF_SURFACE_MAX_HEIGHT);U(SF_SURFACE_QUEUE);U(SF_SURFACE_PRESENT_QUEUE);
+ U(OP_SURFACE_ATTACH);U(OP_SURFACE_PRESENT);U(OP_SURFACE_DETACH);
+ U(SF_SURFACE_VERSION);U(SF_SURFACE_ARGB8888);U(SF_SURFACE_RECTS);
+ U(SF_INPUT_VERSION);U(SF_INPUT_RING_BYTES);U(SF_INPUT_RING_MAGIC);
+ U(SF_INPUT_EVENT_KEY_DOWN);U(SF_INPUT_EVENT_KEY_UP);U(SF_INPUT_EVENT_TEXT);U(SF_INPUT_EVENT_POINTER);
+ U(SF_INPUT_MOD_CTRL);U(SF_INPUT_MOD_SHIFT);U(SF_INPUT_MOD_ALT);U(SF_INPUT_MOD_GUI);
+ L(SfSurfaceInfo);F(SfSurfaceInfo,size);F(SfSurfaceInfo,version);F(SfSurfaceInfo,shm_id);
+ F(SfSurfaceInfo,width);F(SfSurfaceInfo,height);F(SfSurfaceInfo,stride);F(SfSurfaceInfo,format);
+ F(SfSurfaceInfo,buffers);F(SfSurfaceInfo,reserved0);F(SfSurfaceInfo,flags);F(SfSurfaceInfo,reserved);
+ L(SfSurfaceReply);F(SfSurfaceReply,size);F(SfSurfaceReply,version);F(SfSurfaceReply,surface_id);
+ F(SfSurfaceReply,input_shm_id);F(SfSurfaceReply,input_bytes);F(SfSurfaceReply,reserved);
+ L(SfSurfaceRect);F(SfSurfaceRect,x);F(SfSurfaceRect,y);F(SfSurfaceRect,w);F(SfSurfaceRect,h);
+ L(SfSurfacePresent);F(SfSurfacePresent,size);F(SfSurfacePresent,version);F(SfSurfacePresent,buffer);
+ F(SfSurfacePresent,seq);F(SfSurfacePresent,rect_count);F(SfSurfacePresent,reserved);F(SfSurfacePresent,rects);
+ L(SfInputEvent);F(SfInputEvent,size);F(SfInputEvent,version);F(SfInputEvent,type);F(SfInputEvent,code);
+ F(SfInputEvent,mods);F(SfInputEvent,reserved0);F(SfInputEvent,value);F(SfInputEvent,reserved1);
+ L(SfInputRing);F(SfInputRing,head);F(SfInputRing,tail);F(SfInputRing,dropped);F(SfInputRing,capacity);
+ F(SfInputRing,reserved);F(SfInputRing,events);
  puts("}}");return 0;
 }

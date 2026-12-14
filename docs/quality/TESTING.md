@@ -17,9 +17,41 @@
   `build/flake-history.jsonl`；`python3 tools/flake.py --history 30` 输出 30 天窗口内的
   运行次数、缺失日期、峰值/均值/最新 flake 率与隔离项，Linux CI 上传该账本，连续
   30 天的 flake 率与隔离项可查。
+- `make flake-history`（`python3 tools/flake.py --history 30 --fail-on-overdue`）是同一
+  窗口的阻断门：存在超期隔离项时返回非零，Linux CI 在证据聚合后执行。
 - `make test-deterministic`（`python3 tools/test.py --deterministic`）强制
   QEMU 单 vCPU、`-icount shift=0,align=off,sleep=off`、固定 RTC 基准与固定
-  随机种子；需要多 vCPU 的用例不应在此模式下运行。
+  随机种子；需要多 vCPU 的用例不应在此模式下运行。Linux CI 的四个 QEMU 组均以
+  该模式运行，nightly 另跑一次非确定性完整套件作为时序对照。
+
+
+## SFRWFS2 决策门原型（R7）
+
+- `python3 tools/test.py --only test_sfrw2 --only test_sfrw2_migrate --skip-build`
+  编译并运行两个宿主原型用例，不需要 QEMU。
+- `test_sfrw2` 在 132 MiB 内存卷上执行：格式化/挂载、基础读写与目录操作、
+  单目录 1100 项分裂、300 extent 的 B+tree 与截断、1000 次固定种子随机操作。
+  随机操作同时作用于内存参考模型，每步比对内容摘要；每次块写都是一个崩溃点，
+  测试按写序撤销尾部写入重建崩溃瞬间，重启后执行 fsck 并校验元数据结构回到
+  操作前或操作后的完整前缀，另对每个点前 512 B 清零模拟撕裂写。当前统计：
+  447620 项检查、13440 个崩溃点、26880 次重启试验（13440 次撕裂），D9 十条
+  不变量全部通过。足迹测试在 33792 与 66560 块两种卷上测量
+  `sizeof(Sfrw2)=428080 B`，相等且不超过 512 KiB，结果写入
+  `build/sfrw2-footprint.json`。
+- `test_sfrw2_migrate` 构造 2048 块 v1 源卷（10 项，含空文件、10000 B、
+  65539 B 多块文件、uid 1000 与 0750/0777 权限），快照后只读遍历生成清单
+  （路径/类型/权限/uid/gid/大小/逐文件 SHA-256），再拷贝到 33792 块 v2 卷。
+  断言两卷清单逐项与整体摘要一致、目标 fsck 干净、源卷快照逐字节不变、
+  目标重挂载后清单不变；最后让目标设备在首次写时失败，丢弃目标卷并确认
+  源卷重新挂载后清单仍一致，演练回滚路径。清单证据写入
+  `build/sfrw2-migrate-manifest.json`。
+- `make footprint` 现在先运行 `test_sfrw2`，再由 `tools/limits_compare.py`
+  读取 `build/sfrw2-footprint.json`，强制 `mount_state_bytes ≤ 524288`、
+  `limit_bytes == 524288`、至少两种卷大小且 `constant=true`，因此足迹门同时
+  证明 D10。
+- 边界：两个用例都是宿主内存设备上的 E1 证据；没有覆盖 100 GiB 稀疏卷、
+  QEMU 块设备、100k 文件或真机掉电。迁移原型不保留硬链接身份，具体注记见
+  [SFRWFS2 决策门](../specs/writable-fs-v2/spec.md#17-原型实现注记非决策)。
 
 
 ## S1 工作负载场景（R1）
@@ -37,6 +69,12 @@ hello-workload` 得到 `EDIT: saved bytes=14`，再以 `--append` 追加 `-round
 `runw` 的可写委派可能包含持久化提交，在 TCG 下创建/追加明显慢于只读操作，因此该
 路径的应用等待预算放宽到 30 秒；编辑器客户端同样使用 30 秒超时。普通 `run` 仍保持
 3 秒预算，避免把挂起掩盖成通过。
+
+应用侧控制台读入已可用：`/dev/console` 以 `OPEN_READ` 打开后，每次读由 Fs 经
+`OP_NS_CB_CONSOLE_READ` 向 Root 拉取至多请求字节，无输入返回 `SF_WOULD_BLOCK`；
+Root 仍独占 pid 1 的 `SYS_CONSOLE_READ`。`test_namespace_mutations` 与
+`test_namespace_frontend` 覆盖“无后端保持 `SF_WOULD_BLOCK`、有后端只搬运有界字节”
+两种语义；端到端终端 `.sfk` 仍后置到 surface 协议可用之后。
 
 
 

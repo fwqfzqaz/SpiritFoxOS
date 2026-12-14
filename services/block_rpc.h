@@ -26,6 +26,7 @@ static inline int sf_block_reply(const SfBlockRequest*q,const SfMessage*m,long f
  switch(q->opcode){
  case OP_BLOCK_INFO:if(q->length)return SF_BAD_FORMAT;expected=sizeof(SfBlockInfo);break;
  case OP_BLOCK_READ:case OP_BLOCK_WRITE:if(q->length!=256)return SF_BAD_FORMAT;expected=256;break;
+ case OP_BLOCK_READ_RUN:if(!q->length||(q->length&511)||q->length>SF_BLOCK_RUN_BYTES)return SF_BAD_FORMAT;expected=q->length;break;
  case OP_BLOCK_FLUSH:case OP_BLOCK_WRITE_RANGE:case OP_BLOCK_STOP:case OP_BLOCK_DMA_PROBE:if(q->length)return SF_BAD_FORMAT;expected=0;break;
  default:return SF_BAD_FORMAT;
  }

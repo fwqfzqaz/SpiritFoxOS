@@ -246,15 +246,24 @@ static char usb_key_ascii(uint8_t key,int shift){
 static void usb_keyboard_report(UsbDev*d,const uint8_t*report,uint32_t len){
  if(len<8u)return;
  int shift=(report[0]&0x22u)!=0;
+ /* 按下与释放都上报结构化事件，供输入环跟踪键状态；ASCII 仅在按下时携带，
+  * 旧的字符队列语义保持不变。 */
  for(unsigned i=0;i<6u;i++){
   uint8_t key=report[2+i];
-  if(!key)continue;
+  if(!key||key>0xE7u)continue;
   int seen=0;
   for(unsigned j=0;j<6u;j++)if(d->prev_keys[j]==key)seen=1;
   if(!seen){
    char c=usb_key_ascii(key,shift);
-   if(c)input_push((uint8_t)c);
+   input_push(SF_USB_KEY_EVENT|(1u<<24)|((uint32_t)(uint8_t)c<<8)|key);
   }
+ }
+ for(unsigned i=0;i<6u;i++){
+  uint8_t key=d->prev_keys[i];
+  if(!key||key>0xE7u)continue;
+  int seen=0;
+  for(unsigned j=0;j<6u;j++)if(report[2+j]==key)seen=1;
+  if(!seen)input_push(SF_USB_KEY_EVENT|key);
  }
  memcpy(d->prev_keys,report+2,6);
 }

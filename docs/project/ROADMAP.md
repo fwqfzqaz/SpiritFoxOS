@@ -45,7 +45,7 @@
 | 网络连接 `SF_NET_CONN_MAX` | 8 |
 | 网络载荷 `SF_NET_CONN_PAYLOAD_MAX` | 240 B |
 | 应用镜像上限 `SF_IMAGE_MAX` | 8 MiB |
-| ABI 快照条目 | 743 |
+| ABI 快照条目 | 907 |
 | POSIX 运行时导出 | 19 |
 | 包导入项上限 `native_imports` | 32 |
 | 包导出项上限 `native_exports` | 64 |
@@ -246,7 +246,7 @@ U0 的“度量基础设施”已经收口：上限数字由 `tools/docs_facts.p
 - 动作：在 U1 后增加 **U1.5 工作负载骨架**，只定义最小应用集合与预算：终端模拟器、编辑器、文件管理器，以及调用交叉编译产物的构建包装。每个 PR 跑 QEMU `workload` 场景：登录 → 打开终端 → 编辑并保存到 `/disk` → 运行编译产物 → TCP 拉取一次远端数据 → 退出。
 - 验收：该场景进入 `tests/manifest.json` 的 qemu 组并纳入聚合报告；运行时导出集按这个场景反推，而不是先扩导出集再找用途。E2 起步，U3 转 E3。
 - 约束：终端、编辑器、文件管理器都是 `.sfk` 应用，不塞进 `sf-init`；安装器同样按 `.sfk` 实现，通过能力模型获得块设备访问，不在引导器里做分区逻辑。
-- 现状（2026-12-13）：U1.5 骨架已落地。新增 `sf-edit.sfk`（`runw` 授予读写目录，创建/覆盖/追加文本）与 `sf-files.sfk`（只声明 `namespace.read`，经 `runat` 只读委派枚举目录并输出类型/大小）两个工作负载应用；新增显式 `namespace.write` 清单能力与 `runw <可写目录> <应用> [参数]` 委派，写权限只来自带 `OPEN_WRITE` 的父目录句柄（文件 RPC `OP_CREATE` → 命名空间 `OP_NS_CREATEAT=230`），普通 `run`/`runat` 仍只读。`tests/qemu/qemu_workload_test.py` 进入 qemu `system` 组并纳入聚合报告：登录 → 串口终端入口 → `sf-edit` 保存与追加到 `/disk` → `sf-files` 列表 → 运行编译产物 `hello.sfk` → TCP 拉取一次远端数据 → 退出，同时断言卷内容变化。**已知缺口**：尚无应用侧控制台读入与 surface 协议，终端模拟器暂以串口 shell 作为会话入口，待 U2 图形/输入可用后替换。
+- 现状（2026-12-13）：U1.5 骨架已落地。新增 `sf-edit.sfk`（`runw` 授予读写目录，创建/覆盖/追加文本）与 `sf-files.sfk`（只声明 `namespace.read`，经 `runat` 只读委派枚举目录并输出类型/大小）两个工作负载应用；新增显式 `namespace.write` 清单能力与 `runw <可写目录> <应用> [参数]` 委派，写权限只来自带 `OPEN_WRITE` 的父目录句柄（文件 RPC `OP_CREATE` → 命名空间 `OP_NS_CREATEAT=230`），普通 `run`/`runat` 仍只读。`tests/qemu/qemu_workload_test.py` 进入 qemu `system` 组并纳入聚合报告：登录 → 串口终端入口 → `sf-edit` 保存与追加到 `/disk` → `sf-files` 列表 → 运行编译产物 `hello.sfk` → TCP 拉取一次远端数据 → 退出，同时断言卷内容变化。应用侧控制台读入已补齐：`/dev/console` 允许 `OPEN_READ`，Fs 经 `OP_NS_CB_CONSOLE_READ=248` 向 Root 拉取至多请求字节，无输入返回 `SF_WOULD_BLOCK`；Root 仍独占 pid 1 的 `SYS_CONSOLE_READ`。**后续增量**：终端 `.sfk` 与真实编辑器后置到 surface 协议可用之后；串口 shell 仍是默认会话入口。
 
 ### 5.2 R2（P0）建立可重复的 E3 硬件实验室
 
@@ -275,7 +275,7 @@ U0 的“度量基础设施”已经收口：上限数字由 `tools/docs_facts.p
 - 问题：代码中只有 `SYS_SHUTDOWN` 写 ACPI 端口，没有 RTC/墙钟读取，也没有 ACPI reset（重启）。GOALS 的 G1 与验收矩阵明确要求 RTC 与关机/重启，路线图没有归属。
 - 动作：启动期用 UEFI RuntimeServices `GetTime` 建立墙钟基线，运行期由模块读取 CMOS/RTC 并处理闰年与时区偏移；区分 monotonic、boottime、realtime 三个时钟域，并定义失败语义（RTC 不可用时返回明确错误而非猜值）；补 ACPI reset register 与键盘控制器回退。
 - 验收：跨重启时间正确，断电后不回退到构建时间，无 RTC 机型明确降级；错误码与回收路径进入失败语义表。E2 → E3。
-- 状态：已完成（2026-12-13）。UEFI `GetTime` 建立基线；ring 3 `sf-time` 授权后经 `SYS_PORT_IO` 直接读取 CMOS 并自行处理 UIP、双读、BCD/世纪/闰年与时区，再用 `SYS_CLOCK_ANCHOR` 锚定 realtime；内核只保留三时钟域、端口准入、`SYS_PLATFORM_INFO` 平台事实与重启；`SYS_REBOOT` 走 ACPI reset→0xCF9→i8042→三重故障回退；`test_time`、`test_platform_syscall` 与 `qemu_platform_test` 覆盖 CMOS 采集、端口准入、跨重启时间与重启路径。
+- 状态：已完成（2026-12-13），真机 RTC 与 ACPI reset 证据归入 R2。UEFI `GetTime` 建立基线；ring 3 `sf-time` 授权后经 `SYS_PORT_IO` 直接读取 CMOS 并自行处理 UIP、双读、BCD/世纪/闰年与时区，再用 `SYS_CLOCK_ANCHOR` 锚定 realtime；内核只保留三时钟域、端口准入、`SYS_PLATFORM_INFO` 平台事实与重启；`SYS_REBOOT` 走 ACPI reset→0xCF9→i8042→三重故障回退；`test_time`、`test_platform_syscall` 与 `qemu_platform_test` 覆盖 CMOS 采集、端口准入、跨重启时间与重启路径（E2）。
 
 ### 5.6 R6（P1）Secure Boot 信任链前置探针
 
@@ -288,6 +288,24 @@ U0 的“度量基础设施”已经收口：上限数字由 `tools/docs_facts.p
 - 问题：SFRWFS1 上限 256 MiB / 1024 inode，目标 100 GiB / 100k 文件，是 400 倍与 100 倍的跃迁。现有测试是确定性变异与固定掉电点，不能证明任意操作序列在任意崩溃点后仍满足 fsck 不变量。
 - 动作：编码前先过格式决策门：盘上版本与兼容策略、空间分配结构（extent 或 B-tree）、inode 与目录规模、v1→v2 迁移与回滚、fsck 等价性。实现时用参考模型做基于模型的测试：随机操作序列对内存参考模型执行，在每次写入后注入崩溃，重启后校验 fsck 不变量与已提交前缀。
 - 验收：100 GiB / 100k 文件场景在 QEMU 与真机各跑通；模型测试固定种子可复现，崩溃点覆盖率有统计。E2 → E3/E4。
+- 决策门（2026-12-13）：草案已写入
+  [SFRWFS2 格式决策门](../specs/writable-fs-v2/spec.md)，冻结 D1–D11：独立
+  `SFRWFS2` magic 与 feature 位、4096 B 块与约 4 TiB 上限、32768 块分配组、
+  128 B inode + 2048 inode/组、extent + B+tree、哈希 B+tree 目录、
+  1 MiB redo 日志 + ordered 数据写、卷到卷离线迁移、fsck 十条不变量与
+  逐写崩溃注入的参考模型测试。冻结后 R7 只做格式实现与模型测试，
+  不引入新内核机制。
+- 实现（2026-12-13，E1 宿主原型）：格式核心与操作在 `services/sfrw2.c`、
+  `sfrw2_ops.c`、`sfrw2_fsck.c` 落地，宿主 `tests/host/test_sfrw2.c` 用固定种子
+  跑 1000 次随机操作（mkdir/create/overwrite/truncate/unlink/rename/link/rmdir），
+  参考模型逐操作比对，并对 13440 个块写崩溃点逐一执行重启试验（26880 次，
+  含 13440 次撕裂写），D9 十条不变量全部通过；另覆盖单目录 1100 项分裂与
+  300 extent 的 B+tree 截断。`tests/host/test_sfrw2_migrate.c` 完成 v1 → v2 卷到卷拷贝：
+  10 项清单的路径/类型/大小/权限/uid/gid/逐文件 SHA-256 与源卷一致，目标 fsck
+  干净，源卷快照逐字节不变，目标写失败时丢弃目标并继续使用源卷。`make footprint`
+  现在先生成并读取 `build/sfrw2-footprint.json`，证明挂载态 428080 B ≤ 512 KiB，
+  且 33792 与 66560 块两种卷大小下相等。尚未接入 `sf-fs`/内核，QEMU
+  100 GiB / 100k 文件与真机 E3 证据仍待实现阶段补齐。
 
 ### 5.8 R8（P2）失败语义目录与 QEMU 确定性
 
@@ -308,10 +326,14 @@ U0 的“度量基础设施”已经收口：上限数字由 `tools/docs_facts.p
   追加到 `build/flake-history.jsonl`，`tools/flake.py --history 30` 给出窗口内的
   运行次数、缺失日期、峰值/均值/最新 flake 率与隔离项状态；Linux CI 上传该账本，
   连续 30 天的 flake 率与隔离项因此可查。
+- 收尾（2026-12-13）：CI 的四个 QEMU 组改为 `--deterministic` 运行，nightly 保留
+  一次非确定性完整套件作时序对照；证据聚合后执行
+  `tools/flake.py --history 30 --fail-on-overdue`，超期隔离项直接阻断门禁，
+  `make flake-history` 为同一入口。至此 R8 关闭。
 
 ### 5.9 执行顺序与明确不做
 
-新增后的顺序：R2（硬件实验室）与 R1（工作负载骨架）并行启动；R3、R5、R8 作为持续门禁随 U0 收尾（R3、R5 已完成）；R4、R6、R7 在 U2/U3 开始前完成决策或探针。
+新增后的顺序：R2（硬件实验室）与 R1（工作负载骨架）并行启动；R3、R5、R7、R8 的决策门与宿主原型已完成；R4、R6 在 U2/U3 开始前完成决策或探针。
 
 明确不做：不为凑演示再加纵向切片；不在 v1.0 前做 GPU、Wi-Fi、音频、ARM/RISC-V；不把终端、编辑器、安装器写进 `sf-init` 或内核；不在没有参考真机证据时宣称 E3。
 

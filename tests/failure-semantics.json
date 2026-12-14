@@ -620,6 +620,30 @@
       ]
     },
     {
+      "id": "surface",
+      "service": "客户端 surface",
+      "symbols": [
+        "OP_SURFACE_ATTACH",
+        "OP_SURFACE_PRESENT",
+        "OP_SURFACE_DETACH"
+      ],
+      "limit": "单 surface ≤ SF_SHM_SLOT_BYTES=8 MiB；SF_SURFACE_MIN_WIDTH=320 至 SF_SURFACE_MAX_WIDTH=1024、SF_SURFACE_MIN_HEIGHT=200 至 SF_SURFACE_MAX_HEIGHT=768；双缓冲 ARGB8888；present damage ≤ SF_SURFACE_RECTS=4",
+      "errors": [
+        "SF_INVALID",
+        "SF_DENIED",
+        "SF_BAD_FORMAT",
+        "SF_VERSION_REJECTED",
+        "SF_NO_SPACE",
+        "SF_NOT_FOUND"
+      ],
+      "reclaim": "应用退出由 Root 发 OP_SURFACE_DETACH 并回收输入环；像素 SHM 随 owner 退出释放；present 失败不改变已绑定窗口",
+      "tests": [
+        "test_surface",
+        "test_input_event",
+        "qemu_surface_test"
+      ]
+    },
+    {
       "id": "namespace",
       "service": "命名空间协议",
       "symbols": [
@@ -686,9 +710,10 @@
         "OP_NS_CB_MOUNT_OPEN",
         "OP_NS_CB_MOUNT_CLOSE",
         "OP_NS_CB_PROJECTION",
-        "OP_NS_CB_STORAGE_LIVE"
+        "OP_NS_CB_STORAGE_LIVE",
+        "OP_NS_CB_CONSOLE_READ"
       ],
-      "limit": "回调消息 ≤ SF_MSG_BYTES=4096；权限位 SF_NS_B_ALL=127",
+      "limit": "回调消息 ≤ SF_MSG_BYTES=4096；控制台单次读入不超过请求长度；权限位 SF_NS_B_ALL=127",
       "errors": [
         "SF_DENIED",
         "SF_INVALID",

@@ -5,6 +5,7 @@
 #include "tiling.h"
 #include "launcher.h"
 #include "sfk.h"
+#include "surface.h"
 #define WM_CAPACITY (TILE_COLUMNS*TILE_WINDOWS)
 #define WM_BAR_HEIGHT 32u
 #define WM_OUTER_GAP 12u
@@ -28,6 +29,20 @@ static int shell_open;
 static int32_t cursor_x,cursor_y;
 static uint8_t cursor_buttons;
 static int redraw_needed=1;
+/* 客户端 surface：wm 只读映射应用像素 SHM，并在自己的影子缓冲里保留
+ * 最近一次提交，避免应用退出后仍从已释放的映射读像素。 */
+typedef struct {
+ int active;
+ uint32_t app_pid,shm_id;
+ uint32_t width,height;
+ const volatile uint32_t*src;
+ uint32_t*shadow;
+ uint64_t shadow_bytes,window;
+ uint32_t presents,last_seq,checksum;
+} Surface;
+static Surface surface;
+static void surface_paint_all(void);
+static void surface_detach(void);
 
 static uint32_t checksum(void){
  uint32_t hash=2166136261u;uint32_t words=stride*info.height;
@@ -363,12 +378,139 @@ static void draw(void){
  }
  if(search_open)draw_search();
  if(shell_open)draw_shell();
+ surface_paint_all();
  cursor_saved=0;  /* 整屏重绘已覆盖旧光标区域 */
  cursor_paint();
 }
 static void mark_drawn(void){
  redraw_needed=0;
  log_state();
+}
+/* ---- 客户端 surface 合成 ---- */
+/* 只在活动工作区里找绑定窗口；窗口不可见时保留状态但不绘制。 */
+static int surface_geometry(SfSurfaceRect*fit){
+ TileRect rects[WM_CAPACITY];uint32_t count=0;
+ if(!surface.active||!surface.window)return 0;
+ if(tile_layout(&layout,rects,WM_CAPACITY,&count)!=TILE_OK)return 0;
+ TileWorkspace*w=&layout.workspaces[layout.active];
+ uint32_t index=0;const TileRect*found=0;
+ for(uint32_t ci=0;ci<w->count&&!found;ci++)
+  for(uint32_t wi=0;wi<w->columns[ci].count;wi++,index++){
+   if(index>=count)return 0;
+   if(w->columns[ci].windows[wi].id==surface.window)found=&rects[index];
+  }
+ if(!found||!found->visible||found->width<4||found->height<4)return 0;
+ uint32_t inner_w=found->width-2,inner_h=found->height-2;
+ if(!sf_surface_fit(inner_w,inner_h,surface.width,surface.height,fit))return 0;
+ fit->x=(uint16_t)(fit->x+found->x+1);
+ fit->y=(uint16_t)(fit->y+found->y+1);
+ return 1;
+}
+/* 把影子缓冲的 (x0,y0)-(x1,y1) 最近邻缩放输出到窗口矩形。 */
+static void surface_paint(int32_t x0,int32_t y0,int32_t x1,int32_t y1){
+ SfSurfaceRect fit;
+ if(!surface.shadow||!surface_geometry(&fit)||!fit.w||!fit.h)return;
+ int32_t fx=fit.x,fy=fit.y,fx1=fx+(int32_t)fit.w,fy1=fy+(int32_t)fit.h;
+ if(x0<fx)x0=fx;if(y0<fy)y0=fy;if(x1>fx1)x1=fx1;if(y1>fy1)y1=fy1;
+ if(x0<0)x0=0;if(y0<0)y0=0;
+ if(x1>(int32_t)info.width)x1=(int32_t)info.width;
+ if(y1>(int32_t)info.height)y1=(int32_t)info.height;
+ if(x0>=x1||y0>=y1)return;
+ for(int32_t y=y0;y<y1;y++){
+  uint32_t sy=(uint32_t)((int64_t)(y-fy)*surface.height/(int32_t)fit.h);
+  const uint32_t*row=surface.shadow+(uint64_t)sy*surface.width;
+  for(int32_t x=x0;x<x1;x++){
+   uint32_t sx=(uint32_t)((int64_t)(x-fx)*surface.width/(int32_t)fit.w);
+   fb[(uint32_t)y*stride+(uint32_t)x]=row[sx];
+  }
+ }
+}
+static void surface_paint_all(void){
+ SfSurfaceRect fit;
+ if(!surface.active||!surface_geometry(&fit))return;
+ surface_paint(fit.x,fit.y,(int32_t)fit.x+(int32_t)fit.w,(int32_t)fit.y+(int32_t)fit.h);
+}
+static void surface_attach(uint32_t app,uint32_t shm,const SfSurfaceInfo*info){
+ uint32_t bytes=sf_surface_bytes(info->width,info->height,info->buffers);
+ if(surface.active||!app){sf_log("WM: surface busy\n");return;}
+ if(!bytes){sf_log("WM: surface bad size\n");return;}
+ uint64_t id=0;
+ if(tile_add(&layout,&id)!=TILE_OK){sf_log("WM: surface no window\n");return;}
+ uint64_t span=((uint64_t)bytes+SF_PAGE-1)&~(SF_PAGE-1);
+ long shadow=sf_mmap(0,span);
+ if(shadow<0){tile_close_focused(&layout);sf_log("WM: surface no memory\n");return;}
+ long base=sf_shm_map(shm);
+ if(base<0){
+  sf_munmap((uint64_t)shadow,span);tile_close_focused(&layout);
+  sf_log("WM: surface map failed\n");return;
+ }
+ memset((void*)shadow,0,(size_t)span);
+ surface.active=1;surface.app_pid=app;surface.shm_id=shm;
+ surface.width=info->width;surface.height=info->height;
+ surface.src=(const volatile uint32_t*)base;surface.shadow=(uint32_t*)shadow;
+ surface.shadow_bytes=span;surface.window=id;
+ surface.presents=0;surface.last_seq=0;surface.checksum=0;
+ Stat s;s.n=0;s.b[0]=0;
+ stat_add(&s,"WM: surface attach w=");stat_num(&s,surface.width);
+ stat_add(&s," h=");stat_num(&s,surface.height);
+ stat_add(&s," shm=");stat_num(&s,shm);stat_add(&s," win=");stat_num(&s,(uint32_t)id);
+ stat_add(&s,"\n");sf_log(s.b);
+ draw();mark_drawn();
+}
+static void surface_present(uint32_t sender,const SfSurfacePresent*p){
+ if(!surface.active||sender!=surface.app_pid){
+  Stat s;s.n=0;s.b[0]=0;
+  stat_add(&s,"WM: surface stray present sender=");stat_num(&s,sender);
+  stat_add(&s," app=");stat_num(&s,surface.app_pid);stat_add(&s,"\n");sf_log(s.b);
+  return;
+ }
+ /* 应用退出后内核立即释放像素 SHM，且 wm 无权查询其他任务状态；
+  * 应用的最后一帧提交后会短暂等待，Root 随后发 detach。 */
+ if(sf_surface_present_validate(p)||p->buffer>=SF_SURFACE_BUFFERS){
+  sf_log("WM: surface bad present\n");return;
+ }
+ if(!surface.src||!surface.shadow)return;
+ const volatile uint32_t*buf=surface.src+(uint64_t)p->buffer*surface.width*surface.height;
+ uint32_t hash=2166136261u;
+ SfSurfaceRect fit;int fitted=surface_geometry(&fit);
+ cursor_restore();
+ for(uint32_t i=0;i<p->rect_count&&i<SF_SURFACE_RECTS;i++){
+  SfSurfaceRect r=p->rects[i];
+  if(!sf_surface_clip(&r,surface.width,surface.height))continue;
+  for(uint32_t y=r.y;y<(uint32_t)r.y+r.h;y++){
+   uint32_t*row=surface.shadow+(uint64_t)y*surface.width;
+   for(uint32_t x=r.x;x<(uint32_t)r.x+r.w;x++){
+    uint32_t pixel=buf[(uint64_t)y*surface.width+x];
+    row[x]=pixel;hash^=pixel;hash*=16777619u;
+   }
+  }
+  if(fitted){
+   int32_t dx0=fit.x+(int32_t)((uint64_t)r.x*fit.w/surface.width);
+   int32_t dy0=fit.y+(int32_t)((uint64_t)r.y*fit.h/surface.height);
+   int32_t dx1=fit.x+(int32_t)(((uint64_t)(r.x+r.w)*fit.w+surface.width-1u)/surface.width);
+   int32_t dy1=fit.y+(int32_t)(((uint64_t)(r.y+r.h)*fit.h+surface.height-1u)/surface.height);
+   surface_paint(dx0,dy0,dx1,dy1);
+  }
+ }
+ surface.presents++;surface.last_seq=p->seq;surface.checksum=hash;
+ cursor_paint();
+ Stat s;s.n=0;s.b[0]=0;
+ stat_add(&s,"WM: surface present seq=");stat_num(&s,p->seq);
+ stat_add(&s," count=");stat_num(&s,surface.presents);
+ stat_add(&s," rects=");stat_num(&s,p->rect_count);
+ stat_add(&s," checksum=");stat_hex(&s,hash);
+ stat_add(&s,"\n");sf_log(s.b);
+}
+static void surface_detach(void){
+ if(!surface.active)return;
+ cursor_restore();
+ uint64_t win=surface.window;
+ if(tile_focus_id(&layout,win)==TILE_OK)tile_close_focused(&layout);
+ if(surface.shadow)sf_munmap((uint64_t)surface.shadow,surface.shadow_bytes);
+ Line l;line_reset(&l);line_add(&l,"WM: surface detach win=");line_num(&l,(uint32_t)win);
+ line_add(&l," presents=");line_num(&l,surface.presents);line_add(&l,"\n");sf_log(l.b);
+ memset(&surface,0,sizeof(surface));
+ draw();mark_drawn();
 }
 /* U0 图形帧率：在固定 10 ms 滴答预算内连续整屏重绘，统计软件合成帧率。
  * 只由 PID1 触发；发送方可在 m.offset 中要求基准结束后退出，
@@ -664,6 +806,20 @@ long sf_main(const SfBootArgs*a,size_t size){
   if(sender<0)return(int)sender;
   if(m.length>SF_MSG_BYTES)m.length=SF_MSG_BYTES;
   if(m.h.opcode==OP_WM_REGISTER){register_app(&m);continue;}
+  /* Root 转发 attach（m.offset=应用 pid，m.mode=像素 SHM 槽）。 */
+  if(m.h.opcode==OP_SURFACE_ATTACH&&m.length>=sizeof(SfSurfaceInfo)){
+   if(sender==1){SfSurfaceInfo info;memcpy(&info,m.data,sizeof(info));surface_attach((uint32_t)m.offset,(uint32_t)m.mode,&info);}
+   continue;
+  }
+  if(m.h.opcode==OP_SURFACE_PRESENT){
+   if(m.length>=sizeof(SfSurfacePresent)){SfSurfacePresent present;memcpy(&present,m.data,sizeof(present));surface_present((uint32_t)sender,&present);}
+   else sf_log("WM: surface short present\n");
+   continue;
+  }
+  if(m.h.opcode==OP_SURFACE_DETACH){
+   if(sender==1||sender==(long)surface.app_pid)surface_detach();
+   continue;
+  }
   if(sender!=1)continue;
   if(m.h.opcode==OP_WM_BENCH){
    bench_frames((uint32_t)m.mode);

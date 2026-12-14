@@ -18,7 +18,10 @@ enum {
  OP_NS_CREATEAT=230,
  OP_NS_CB_CONSOLE=240,OP_NS_CB_READ,OP_NS_CB_WRITE,OP_NS_CB_TRUNCATE,
  OP_NS_CB_MOUNT_OPEN,OP_NS_CB_MOUNT_CLOSE,OP_NS_CB_PROJECTION,
- OP_NS_CB_STORAGE_LIVE
+ OP_NS_CB_STORAGE_LIVE,
+ /* Bounded console input pull from the trusted root; the reply carries at
+  * most SF_MSG_BYTES and never blocks inside the namespace service. */
+ OP_NS_CB_CONSOLE_READ
 };
 enum { SF_NS_B_CONSOLE=1,SF_NS_B_READ=2,SF_NS_B_WRITE=4,
  SF_NS_B_TRUNCATE=8,SF_NS_B_MOUNT_OPEN=16,SF_NS_B_MOUNT_CLOSE=32,

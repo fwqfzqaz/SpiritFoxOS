@@ -25,6 +25,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = ROOT / 'tests' / 'footprint-baseline.json'
 SCHEMA = 'spiritfoxos-footprint-v1'
+SFRW2_EVIDENCE = ROOT / 'build' / 'sfrw2-footprint.json'
+SFRW2_SCHEMA = 'spiritfoxos-sfrw2-footprint-v1'
+SFRW2_LIMIT = 512 * 1024
 DEFAULT_GROWTH = 0.05
 PAGE = 4096
 MODULE_GLOB = 'sf-*.sfmod'
@@ -195,6 +198,37 @@ def save_baseline(data, path=BASELINE):
     Path(path).write_text(json.dumps(data, indent=1, ensure_ascii=False) + '\n', encoding='utf-8')
 
 
+def sfrw2_problems(path=SFRW2_EVIDENCE):
+    """校验 SFRWFS2 决策门 D10 证据：挂载态上限且与卷大小解耦。
+
+    证据由 tests/host/test_sfrw2.c 生成：在两种卷大小下格式化并挂载，
+    记录 sizeof(Sfrw2) 与卷块数，`constant` 表示两次测量相等。"""
+    if not path.exists():
+        return ['缺少 SFRWFS2 足迹证据: ' + str(path.relative_to(ROOT))
+                + '（先运行 tools/test.py --only test_sfrw2）']
+    try:
+        data = json.loads(Path(path).read_text(encoding='utf-8'))
+    except (OSError, ValueError) as error:
+        return ['无法读取 SFRWFS2 足迹证据: ' + str(error)]
+    problems = []
+    if data.get('schema') != SFRW2_SCHEMA:
+        problems.append('SFRWFS2 足迹证据 schema 不支持')
+    mount = data.get('mount_state_bytes')
+    if not isinstance(mount, int) or isinstance(mount, bool) or mount <= 0:
+        problems.append('SFRWFS2 挂载态足迹无效: ' + repr(mount))
+    elif mount > SFRW2_LIMIT:
+        problems.append('SFRWFS2 挂载态超限: ' + str(mount) + ' > ' + str(SFRW2_LIMIT))
+    if data.get('limit_bytes') != SFRW2_LIMIT:
+        problems.append('SFRWFS2 足迹上限漂移: ' + repr(data.get('limit_bytes')))
+    volumes = data.get('volumes_blocks')
+    if (not isinstance(volumes, list) or len(volumes) < 2
+            or any(not isinstance(v, int) or isinstance(v, bool) or v <= 0 for v in volumes)):
+        problems.append('SFRWFS2 足迹证据缺少两种卷大小的测量: ' + repr(volumes))
+    if data.get('constant') is not True:
+        problems.append('SFRWFS2 挂载态足迹随卷大小变化')
+    return problems
+
+
 def check(current, baseline):
     """返回预算违规列表；空列表表示通过。"""
     problems = []
@@ -267,6 +301,7 @@ def main():
         except OSError as error:
             raise SystemExit('footprint: 无法读取基线 ' + str(error)) from None
         problems = check(current, baseline)
+        problems += sfrw2_problems()
         if problems:
             print('FOOTPRINT GATE FAILED:')
             for line in problems:

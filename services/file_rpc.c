@@ -43,7 +43,7 @@ int64_t sf_file_dispatch_as(SfNamespace*ns,uint32_t owner,uint32_t*root,SfMessag
   if(status>=0){m->handle=status;status=0;}break;
  case OP_OPEN:
   if(!m->length||m->length>sizeof(m->data)||m->data[m->length-1]||strlen((char*)m->data)+1!=m->length)break;
-  if(strcmp((char*)m->data,"/dev/console")||m->mode!=OPEN_WRITE){status=SF_DENIED;break;}
+  if(strcmp((char*)m->data,"/dev/console")||(m->mode!=OPEN_WRITE&&m->mode!=OPEN_READ)){status=SF_DENIED;break;}
   status=sf_ns_open_as(ns,owner,"/",(char*)m->data,m->mode,uid,gid);if(status>=0){m->handle=status;status=0;}break;
  case OP_WRITE:status=sf_ns_write(ns,owner,m->handle,m->data,m->length);break;
  case OP_TRUNCATE:status=sf_ns_truncate(ns,owner,m->handle,m->offset);break;

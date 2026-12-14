@@ -35,6 +35,7 @@
 - [存储协议与磁盘格式](architecture/STORAGE.md)：SFRFS1/SFRFS2、SFRWFS1、sf-fs 文件服务、virtio-blk/AHCI/NVMe 与只读区域。
 - [事务持久化与应用更新](architecture/PERSISTENCE.md)：双银行事务、A/B 槽、健康确认、失败回退与密钥撤销。
 - [通用可写文件系统 SFRWFS1](architecture/WRITABLE_FS.md)：格式布局、COW 写与日志提交、权限/配额/rename、fsck 与宿主故障注入验证；Phase 1 已接入 `sf-fs` 的 `/disk`。
+- [SFRWFS2 格式决策门](specs/writable-fs-v2/spec.md)：v1→v2 兼容策略、分配组、extent 映射、哈希目录、redo 日志、卷到卷迁移、fsck 等价性与参考模型测试；编码前冻结。
 
 ### 应用、包与信任
 
