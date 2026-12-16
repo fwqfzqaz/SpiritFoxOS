@@ -69,7 +69,7 @@ def provider(source='tests/fixtures/persist_trust_fault.c',revoke_error=-10,writ
     write_state({'active':True,'restored':False,'files':hashes})
     try:
         shared=build.objects('trust-fault-common',['services/start.S','services/memory.c','services/libsf.c','services/arguments.c'],extra=build.USER_SECTIONS)
-        sources=[source,'services/persist_terminal.c','services/persist_idle.c','services/persist_snapshot.c','services/persist_verify.c','services/persist_stage.c', 'services/persist_driver_info.c','services/persist_metadata.c','services/persistence.c','services/txn.c','services/update.c','services/version.c',*build.CRYPTO]
+        sources=[source,'services/persist_terminal.c','services/persist_idle.c','services/persist_snapshot.c','services/persist_verify.c','services/persist_stage.c', 'services/persist_driver_info.c','services/persist_metadata.c','services/persistence.c','services/update.c','services/version.c',*build.CRYPTO]
         if source.endswith('persist_driver_info_fault.c'):
             definitions=['-DDRIVER_INFO_FAULT_MODE='+str(driver_info_mode)]
         elif source.endswith('persist_stage_fault.c'):

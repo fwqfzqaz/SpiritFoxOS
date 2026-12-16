@@ -71,6 +71,14 @@ long sf_persist_package(void*,size_t);
 long sf_persist_preview(void*,size_t);
 /* 0 revokes a stored package's signer; 1 means it was already revoked. */
 int sf_persist_revoke(const char*);
+/* 安装注册表：/boot/pkg.db 的有界读写，以及 /pkgs 内容寻址包存储。
+ * 两者都只允许 sf-init 通过持久化 RPC 访问。 */
+int sf_persist_pkgdb_get(void* out,size_t capacity,uint32_t* bytes);
+int sf_persist_pkgdb_put(const void* data,uint32_t bytes);
+int sf_persist_pkg_put(unsigned kind,const uint8_t digest[32],const void* data,uint32_t bytes);
+int sf_persist_pkg_get(unsigned kind,const uint8_t digest[32],void* out,size_t capacity,uint32_t* bytes);
+int sf_persist_pkg_size(unsigned kind,const uint8_t digest[32],uint32_t* bytes);
+int sf_persist_pkg_delete(unsigned kind,const uint8_t digest[32]);
 void sf_persist_trust_status(void);
 void sf_persist_status(void);
 #endif

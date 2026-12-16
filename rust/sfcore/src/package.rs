@@ -11,7 +11,7 @@
 use crate::ffi::{
     SfPackage, SF_ABI, SF_BAD_FORMAT, SF_IMAGE_MAX, SF_INVALID,
     SF_NATIVE_EXPORT_MAX, SF_NATIVE_IMPORT_MAX, SF_NATIVE_NAME_MAX, SF_NATIVE_RELATIVE,
-    SF_NATIVE_ROLE_LIBRARY, SF_NATIVE_STATIC, SF_NOT_FOUND, SF_OK, SF_PACKAGE_MAX,
+    SF_NATIVE_ROLE_LIBRARY, SF_NATIVE_STATIC, SF_NOT_FOUND, SF_NO_SPACE, SF_OK, SF_PACKAGE_MAX,
     SF_RELOCATION_MAX,
 };
 use core::ffi::{c_char, c_int, c_uint};
@@ -942,4 +942,234 @@ pub unsafe extern "C" fn sf_manifest_native_profile(p: *mut SfPackage) -> c_int 
     p.import_relocation_offset = s.offset.wrapping_add(io);
     p.import_relocation_count = (ib / 16) as u32;
     sf_native_relocations_validate(p)
+}
+
+// ---------- 安装包 requires ----------
+
+/// 与 include/pkg.h 的 SfManifestRequirement 逐字段对应。
+#[repr(C)]
+pub struct SfManifestRequirement {
+    pub module_id: [c_char; 64],
+    pub min_version: [u32; 3],
+    pub max_version: [u32; 3],
+    pub abi: [c_char; 32],
+}
+
+unsafe fn requires_find(manifest: *const u8, bytes_len: u64, key: &[u8], out: &mut Cbor) -> c_int {
+    let mut c = Cbor::at(manifest, manifest.add(bytes_len as usize));
+    let mut t = 0u8;
+    let mut n = 0u64;
+    if !head(&mut c, &mut t, &mut n) || t != 5 {
+        return SF_BAD_FORMAT;
+    }
+    let mut i = 0u64;
+    while i < n {
+        let mut len = 0u64;
+        if !head(&mut c, &mut t, &mut len) || t != 3 || !span(0, len, c.remaining()) {
+            return SF_BAD_FORMAT;
+        }
+        let hit = len == key.len() as u64 && bytes(c.p, len) == key;
+        c.skip(len);
+        if hit {
+            *out = Cbor::at(c.p, c.end);
+            return 0;
+        }
+        if !item(&mut c, 1) {
+            return SF_BAD_FORMAT;
+        }
+        i += 1;
+    }
+    SF_NOT_FOUND
+}
+
+unsafe fn text_into(c: &mut Cbor, out: &mut [u8]) -> Option<usize> {
+    let mut t = 0u8;
+    let mut n = 0u64;
+    if !head(c, &mut t, &mut n) || t != 3 || n as usize >= out.len() || !span(0, n, c.remaining()) {
+        return None;
+    }
+    core::ptr::copy_nonoverlapping(c.p, out.as_mut_ptr(), n as usize);
+    c.skip(n);
+    Some(n as usize)
+}
+
+fn module_id_ok(id: &[u8]) -> bool {
+    if id.is_empty() || id.len() >= 64 {
+        return false;
+    }
+    let first = id[0];
+    if !(first.is_ascii_alphanumeric()) {
+        return false;
+    }
+    id.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'.' || *c == b'_' || *c == b'-')
+}
+
+fn abi_ok(abi: &[u8]) -> bool {
+    if abi.len() >= 32 {
+        return false;
+    }
+    abi.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'.' || *c == b'_' || *c == b'-')
+}
+
+fn version3(text: &[u8], out: &mut [u32; 3]) -> bool {
+    let mut at = 0usize;
+    for (index, slot) in out.iter_mut().enumerate() {
+        let start = at;
+        if start >= text.len() || !text[start].is_ascii_digit() {
+            return false;
+        }
+        if text[start] == b'0' && start + 1 < text.len() && text[start + 1].is_ascii_digit() {
+            return false;
+        }
+        let mut value = 0u64;
+        while at < text.len() && text[at].is_ascii_digit() {
+            value = value * 10 + (text[at] - b'0') as u64;
+            if value > 0xffff_ffff {
+                return false;
+            }
+            at += 1;
+        }
+        *slot = value as u32;
+        if index < 2 {
+            if at >= text.len() || text[at] != b'.' {
+                return false;
+            }
+            at += 1;
+        }
+    }
+    at == text.len()
+}
+
+/// 解析签名清单中的有界 `requires` 数组。缺省返回 0；结构不合法返回
+/// SF_BAD_FORMAT；条目超过容量返回 SF_NO_SPACE。未给出的 max 为无上界。
+#[no_mangle]
+pub unsafe extern "C" fn sf_manifest_requires_raw(
+    manifest: *const u8,
+    bytes_len: u64,
+    out: *mut SfManifestRequirement,
+    capacity: c_uint,
+) -> c_int {
+    if manifest.is_null() || bytes_len == 0 || bytes_len > 65536 {
+        return SF_BAD_FORMAT;
+    }
+    let mut c = Cbor::at(core::ptr::null(), core::ptr::null());
+    let found = requires_find(manifest, bytes_len, b"requires", &mut c);
+    if found == SF_NOT_FOUND {
+        return 0;
+    }
+    if found != 0 {
+        return found;
+    }
+    let mut t = 0u8;
+    let mut items = 0u64;
+    if !head(&mut c, &mut t, &mut items) || t != 4 {
+        return SF_BAD_FORMAT;
+    }
+    if items > capacity as u64 || items > 16 {
+        return SF_NO_SPACE;
+    }
+    if items == 0 {
+        return 0;
+    }
+    if out.is_null() {
+        return SF_INVALID;
+    }
+    let mut index = 0u64;
+    while index < items {
+        let mut mt = 0u8;
+        let mut fields = 0u64;
+        if !head(&mut c, &mut mt, &mut fields) || mt != 5 {
+            return SF_BAD_FORMAT;
+        }
+        let mut id = [0u8; 64];
+        let mut id_len = 0usize;
+        let mut abi = [0u8; 32];
+        let mut abi_len = 0usize;
+        let mut min = [0u32; 3];
+        let mut max = [0xffff_ffffu32; 3];
+        let mut has_id = false;
+        let mut i = 0u64;
+        while i < fields {
+            let mut kt = 0u8;
+            let mut klen = 0u64;
+            if !head(&mut c, &mut kt, &mut klen) || kt != 3 || !span(0, klen, c.remaining()) {
+                return SF_BAD_FORMAT;
+            }
+            let key = bytes(c.p, klen);
+            c.skip(klen);
+            if key == b"module_id" {
+                if has_id {
+                    return SF_BAD_FORMAT;
+                }
+                let mut text = [0u8; 64];
+                match text_into(&mut c, &mut text) {
+                    Some(n) if module_id_ok(&text[..n]) => {
+                        id[..n].copy_from_slice(&text[..n]);
+                        id_len = n;
+                        has_id = true;
+                    }
+                    _ => return SF_BAD_FORMAT,
+                }
+            } else if key == b"min_version" || key == b"max_version" {
+                let mut text = [0u8; 32];
+                let n = match text_into(&mut c, &mut text) {
+                    Some(n) => n,
+                    None => return SF_BAD_FORMAT,
+                };
+                let mut parsed = [0u32; 3];
+                if !version3(&text[..n], &mut parsed) {
+                    return SF_BAD_FORMAT;
+                }
+                if key == b"min_version" {
+                    min = parsed;
+                } else {
+                    max = parsed;
+                }
+            } else if key == b"abi" {
+                let mut text = [0u8; 32];
+                let n = match text_into(&mut c, &mut text) {
+                    Some(n) => n,
+                    None => return SF_BAD_FORMAT,
+                };
+                if !abi_ok(&text[..n]) {
+                    return SF_BAD_FORMAT;
+                }
+                abi[..n].copy_from_slice(&text[..n]);
+                abi_len = n;
+            } else {
+                return SF_BAD_FORMAT;
+            }
+            i += 1;
+        }
+        if !has_id {
+            return SF_BAD_FORMAT;
+        }
+        for j in 0..index {
+            let prev = &*out.add(j as usize);
+            let mut same = true;
+            for k in 0..64 {
+                let a = prev.module_id[k] as u8;
+                let b = if k < id_len { id[k] } else { 0 };
+                if a != b {
+                    same = false;
+                    break;
+                }
+            }
+            if same {
+                return SF_BAD_FORMAT;
+            }
+        }
+        let slot = &mut *out.add(index as usize);
+        core::ptr::write_bytes(slot as *mut SfManifestRequirement as *mut u8, 0, core::mem::size_of::<SfManifestRequirement>());
+        for k in 0..id_len {
+            slot.module_id[k] = id[k] as c_char;
+        }
+        for k in 0..abi_len {
+            slot.abi[k] = abi[k] as c_char;
+        }
+        slot.min_version = min;
+        slot.max_version = max;
+        index += 1;
+    }
+    items as c_int
 }

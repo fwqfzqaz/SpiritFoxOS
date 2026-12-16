@@ -50,7 +50,7 @@
     "sf_rw_name_max": 40,
     "sf_rw_path_max": 96,
     "sf_task_page_bytes": 16777216,
-    "sf_fat_store_files": 5,
+    "sf_fat_store_files": 6,
     "sf_fs_volume_sectors": 131072,
     "sf_fs_disk_bytes": 134217728
   }

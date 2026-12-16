@@ -182,7 +182,10 @@ enum { OP_ECHO=1, OP_ECHO_DIAGNOSTIC=2, OP_OPEN=10, OP_READ, OP_WRITE, OP_CLOSE,
  OP_PERSIST_CANDIDATE_CAPS=115, OP_PERSIST_CANDIDATE_DRIVER_INFO=116,
  /* sf-fs writable-volume backend: whole-block writes, flush and mkfs on a
   * block device whose write grant sf-init already established. */
- OP_FS_BLOCK_WRITE=117, OP_FS_BLOCK_FLUSH=118, OP_FS_FORMAT=119 };
+ OP_FS_BLOCK_WRITE=117, OP_FS_BLOCK_FLUSH=118, OP_FS_FORMAT=119,
+ /* 安装注册表与内容寻址包存储；只有 sf-init 调用。 */
+ OP_PERSIST_PKGDB_GET=123, OP_PERSIST_PKGDB_PUT=124,
+ OP_PERSIST_PKG_PUT=125, OP_PERSIST_PKG_GET=126, OP_PERSIST_PKG_DELETE=127 };
 /* 合成器输入与生命周期：sf-init 把串口按键转发给 sf-wm。
  * OP_WM_REGISTER 供 GUI 应用登记目录，data 为 id\0title\0。
  * OP_WM_POINTER 的 handle 携带 sf-init 打包的指针状态。 */

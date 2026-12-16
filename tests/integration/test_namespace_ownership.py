@@ -58,7 +58,7 @@ class NamespaceOwnership(unittest.TestCase):
         for symbol in ('sf_fat32_ops','sf_fs_mount','sf_fat_store_commit','persist_mount','sf_update_begin'):
             self.assertNotIn(symbol,self.root['functions'])
         self.assertIn('sf_fs_mount',self.fs['functions'])
-        self.assertIn('sf_txn_commit',self.persist['functions'])
+        self.assertIn('sf_storage_transaction',self.persist['functions'])
 
     def test_writable_budget_and_load_staging(self):
         for image in (self.root,self.fs,self.persist):self.assertLessEqual(image['rw']*10,2097152*9)

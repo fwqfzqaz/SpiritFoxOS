@@ -24,4 +24,10 @@ long persist_export(int preview);
 const uint8_t* persist_export_data(void);
 long persist_revoked_list(void*out,size_t capacity);
 void persist_status(void);
+/* 安装注册表与内容寻址包存储的卷侧处理；参数是已验证的 RPC 消息。 */
+int persist_pkgdb_get(SfMessage*);
+int persist_pkgdb_put(SfMessage*);
+int persist_pkg_put(SfMessage*);
+int persist_pkg_get(SfMessage*);
+int persist_pkg_delete(SfMessage*);
 #endif

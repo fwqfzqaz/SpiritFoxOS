@@ -82,6 +82,7 @@
             }
           }
         },
+        "requires": {"type": "array", "maxItems": 8, "uniqueItems": false, "items": {"type": "object", "additionalProperties": false, "required": ["module_id"], "properties": {"module_id": {"type": "string", "minLength": 1, "maxLength": 63, "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,62}(?![\\s\\S])"}, "min_version": {"type": "string", "minLength": 5, "maxLength": 32, "pattern": "^(?:0|[1-9][0-9]{0,9})\\.(?:0|[1-9][0-9]{0,9})\\.(?:0|[1-9][0-9]{0,9})(?![\\s\\S])"}, "max_version": {"type": "string", "minLength": 5, "maxLength": 32, "pattern": "^(?:0|[1-9][0-9]{0,9})\\.(?:0|[1-9][0-9]{0,9})\\.(?:0|[1-9][0-9]{0,9})(?![\\s\\S])"}, "abi": {"type": "string", "minLength": 1, "maxLength": 31, "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,30}(?![\\s\\S])"}}}},
         "module_id": {
           "type": "string",
           "minLength": 1,
@@ -191,6 +192,7 @@
             }
           }
         },
+        "requires": {"type": "array", "maxItems": 16, "uniqueItems": false, "items": {"type": "object", "additionalProperties": false, "required": ["module_id"], "properties": {"module_id": {"type": "string", "minLength": 1, "maxLength": 63, "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,62}(?![\\s\\S])"}, "min_version": {"type": "string", "minLength": 5, "maxLength": 32, "pattern": "^(?:0|[1-9][0-9]{0,9})\\.(?:0|[1-9][0-9]{0,9})\\.(?:0|[1-9][0-9]{0,9})(?![\\s\\S])"}, "max_version": {"type": "string", "minLength": 5, "maxLength": 32, "pattern": "^(?:0|[1-9][0-9]{0,9})\\.(?:0|[1-9][0-9]{0,9})\\.(?:0|[1-9][0-9]{0,9})(?![\\s\\S])"}, "abi": {"type": "string", "minLength": 1, "maxLength": 31, "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,30}(?![\\s\\S])"}}}},
         "app_id": {
           "type": "string",
           "minLength": 1,
@@ -207,6 +209,44 @@
           "type": "integer",
           "const": 1
         }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "app_id",
+        "version",
+        "runtime_id",
+        "native_profile",
+        "install_layout"
+      ],
+      "properties": {
+        "app_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 63,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,62}(?![\\s\\S])"
+        },
+        "version": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 32,
+          "pattern": "^(?:0|[1-9][0-9]{0,9})\\.(?:0|[1-9][0-9]{0,9})\\.(?:0|[1-9][0-9]{0,9})(?![\\s\\S])"
+        },
+        "runtime_id": {
+          "type": "string",
+          "const": "org.spiritfox.linux"
+        },
+        "native_profile": {
+          "type": "string",
+          "const": "linux-elf-v1"
+        },
+        "install_layout": {
+          "type": "string",
+          "const": "fhs-rootfs"
+        },
+        "requires": {"type": "array", "maxItems": 16, "uniqueItems": false, "items": {"type": "object", "additionalProperties": false, "required": ["module_id"], "properties": {"module_id": {"type": "string", "minLength": 1, "maxLength": 63, "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,62}(?![\\s\\S])"}, "min_version": {"type": "string", "minLength": 5, "maxLength": 32, "pattern": "^(?:0|[1-9][0-9]{0,9})\\.(?:0|[1-9][0-9]{0,9})\\.(?:0|[1-9][0-9]{0,9})(?![\\s\\S])"}, "max_version": {"type": "string", "minLength": 5, "maxLength": 32, "pattern": "^(?:0|[1-9][0-9]{0,9})\\.(?:0|[1-9][0-9]{0,9})\\.(?:0|[1-9][0-9]{0,9})(?![\\s\\S])"}, "abi": {"type": "string", "minLength": 1, "maxLength": 31, "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,30}(?![\\s\\S])"}}}}
       }
     }
   ]

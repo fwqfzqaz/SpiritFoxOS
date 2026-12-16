@@ -358,6 +358,65 @@ def pack(manifest, image, kind, seed):
     return signed
 
 
+INSTALLER_MAGIC = {'sfi': b'SFINST01', 'sflp': b'SFLP0001'}
+INSTALLER_KIND = {'sfi': 0, 'sflp': 1}
+INSTALLER_HEADER = 136
+
+
+def pack_installer(kind, manifest, payload, seed):
+    """把签名清单与载荷封装为不可执行的 .sfi/.sflp。
+
+    外层签名覆盖 header||manifest||payload；内容摘要与 key_id 都在签名范围内。
+    """
+    if kind not in INSTALLER_MAGIC:
+        raise ValueError('installer kind must be sfi or sflp')
+    if not payload:
+        raise ValueError('installer payload is empty')
+    encoded = cbor(manifest)
+    if len(encoded) > manifest_profile.MAX_ENCODED_BYTES:
+        raise ValueError('Installer manifest exceeds 64 KiB encoded limit')
+    crypto = Crypto()
+    pub = crypto.key(seed)[1]
+    total = INSTALLER_HEADER + len(encoded) + len(payload) + 64
+    result = bytearray(INSTALLER_HEADER)
+    struct.pack_into('<8sIIQIIII32s32s32s', result, 0, INSTALLER_MAGIC[kind], 1,
+                     INSTALLER_HEADER, total, len(encoded), len(payload), 0,
+                     INSTALLER_KIND[kind], hashlib.sha256(pub).digest(),
+                     hashlib.sha256(payload).digest(), hashlib.sha256(encoded).digest())
+    result.extend(encoded)
+    result.extend(payload)
+    result.extend(crypto.sign(seed, bytes(result)))
+    return bytes(result)
+
+
+def rootfs_archive(root):
+    """把目录树编码为 .sflp 的有界归档；拒绝绝对路径、.. 与符号链接。"""
+    root = Path(root)
+    if not root.is_dir():
+        raise ValueError('rootfs source must be a directory')
+    entries = []
+    for path in sorted(root.rglob('*')):
+        relative = path.relative_to(root).as_posix()
+        if path.is_symlink():
+            raise ValueError('rootfs symlinks are not supported: ' + relative)
+        if path.is_dir():
+            entries.append((relative, 2, 0o755, b''))
+        elif path.is_file():
+            entries.append((relative, 1, 0o644, path.read_bytes()))
+    result = bytearray()
+    for relative, kind, mode, data in entries:
+        name = relative.encode('utf-8')
+        if not name or len(name) >= 192:
+            raise ValueError('rootfs path length out of range: ' + relative)
+        result.extend(struct.pack('<H', len(name)))
+        result.extend(name)
+        result.extend(struct.pack('<BBHI', kind, 0, mode, len(data)))
+        result.extend(hashlib.sha256(data).digest())
+        result.extend(data)
+    result.extend(struct.pack('<H', 0))
+    return bytes(result)
+
+
 def bundle(packages):
     result = bytearray(16+48*len(packages))
     for i, (name, data) in enumerate(packages):
@@ -391,7 +450,16 @@ def main():
                        help='require the native-source-v1 authoring profile')
     s = sub.add_parser('validate-manifest', help='validate source without ELF, keys or a C library')
     s.add_argument('file', type=Path)
-    s.add_argument('--kind', choices=['module', 'app'], required=True)
+    s.add_argument('--kind', choices=['module', 'app', 'linux'], required=True)
+    s = sub.add_parser('installer', help='pack a signed .sfi/.sflp installer')
+    s.add_argument('--kind', choices=['sfi', 'sflp'], required=True)
+    s.add_argument('--manifest', type=Path, required=True)
+    s.add_argument('--payload', type=Path, required=True)
+    s.add_argument('--out', type=Path, required=True)
+    s.add_argument('--seed', type=Path, required=True)
+    s = sub.add_parser('rootfs', help='encode a directory tree as an .sflp payload')
+    s.add_argument('--source', type=Path, required=True)
+    s.add_argument('--out', type=Path, required=True)
     s = sub.add_parser('manifest-schema', help='export the native-source-v1 JSON Schema')
     s.add_argument('--out', type=Path)
     s = sub.add_parser('inspect')
@@ -419,6 +487,12 @@ def main():
             a.out.write_text(text, encoding='utf-8')
         else:
             print(text, end='')
+    elif a.command == 'installer':
+        profile = 'app' if a.kind == 'sfi' else 'linux'
+        manifest = source_manifest(a.manifest, profile, True)
+        a.out.write_bytes(pack_installer(a.kind, manifest, a.payload.read_bytes(), a.seed.read_bytes()))
+    elif a.command == 'rootfs':
+        a.out.write_bytes(rootfs_archive(a.source))
     elif a.command == 'sign':
         a.file.write_bytes(seal(a.file.read_bytes(), a.seed.read_bytes()))
     elif a.command == 'trust':

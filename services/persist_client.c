@@ -9,6 +9,7 @@
 #include "persist_verify.h"
 #include "storage_reply.h"
 #include "persist_driver_info.h"
+#include "pkg.h"
 /* sf-init side of the persistence split: every volume operation is a bounded
  * RPC to sf-persist.sfmod. The block driver endpoints are derived here with
  * RIGHT_DELEGATE and transferred once, so the service needs no root-only task
@@ -59,7 +60,8 @@ static int pf_call(SfMessage*m){
  if(terminal_locked()||capture_locked(admission_fence.token)||(sf_persist_fenced()&&opcode!=OP_PERSIST_QUIESCENT))return SF_DRAINING;
  int metadata=opcode==OP_PERSIST_NOTES_SIZE;
  int dirty=opcode==OP_PERSIST_MOUNT||opcode==OP_PERSIST_WRITE||opcode==OP_PERSIST_TRUNCATE||
-           opcode==OP_PERSIST_INSTALL||opcode==OP_PERSIST_BEGIN||opcode==OP_PERSIST_FINISH||opcode==OP_PERSIST_REVOKE;
+           opcode==OP_PERSIST_INSTALL||opcode==OP_PERSIST_BEGIN||opcode==OP_PERSIST_FINISH||opcode==OP_PERSIST_REVOKE||
+           opcode==OP_PERSIST_PKGDB_PUT||opcode==OP_PERSIST_PKG_PUT||opcode==OP_PERSIST_PKG_DELETE;
  if(requests==UINT64_MAX)return SF_NO_SPACE;
  if(dirty){int r=sf_storage_transaction(1);if(r)return r;}
  uint64_t id=++requests,deadline=m->h.deadline_ns,offset=m->offset;uint32_t requested=m->length;m->h.request_id=id;
@@ -986,4 +988,79 @@ void sf_persist_trust_status(void){
  for(unsigned i=0;i<sf_trust.revoked;i++){sf_log("trust: revoked key=");char text[17];
   for(unsigned j=0;j<8;j++){text[j*2]=hex[sf_trust.revoked_ids[i][j]>>4];text[j*2+1]=hex[sf_trust.revoked_ids[i][j]&15];}
   text[16]=0;sf_log(text);sf_log("...\n");}
+}
+
+/* ---------------- 安装注册表与包存储客户端 ---------------- */
+static void pkg_header(uint8_t*out,unsigned kind,const uint8_t digest[32]){
+ out[0]=(uint8_t)kind;memcpy(out+1,digest,32);
+}
+int sf_persist_pkgdb_get(void*out,size_t capacity,uint32_t*bytes){
+ if(!out||!bytes)return SF_INVALID;
+ uint32_t at=0,total=0;
+ for(;;){
+  SfMessage m;sf_message(&m,OP_PERSIST_PKGDB_GET,0);m.offset=at;m.length=sizeof(m.data);
+  int r=pf_call(&m);if(r)return r;
+  uint32_t chunk=m.length;
+  if(chunk>capacity-at)return SF_NO_SPACE;
+  memcpy((uint8_t*)out+at,m.data,chunk);at+=chunk;total=(uint32_t)m.handle;
+  if(at>=total)break;
+  if(!chunk)return SF_BAD_FORMAT;
+ }
+ *bytes=at;
+ return 0;
+}
+int sf_persist_pkgdb_put(const void*data,uint32_t bytes){
+ if(!data||bytes>SF_PKG_STATE_BYTES)return SF_INVALID;
+ uint32_t at=0;
+ while(at<bytes){
+  uint32_t chunk=bytes-at;if(chunk>sizeof(((SfMessage*)0)->data))chunk=sizeof(((SfMessage*)0)->data);
+  SfMessage m;sf_message(&m,OP_PERSIST_PKGDB_PUT,0);m.offset=at;m.length=chunk;memcpy(m.data,(const uint8_t*)data+at,chunk);
+  int r=pf_call(&m);if(r)return r;
+  at+=chunk;
+ }
+ SfMessage m;sf_message(&m,OP_PERSIST_PKGDB_PUT,0);m.offset=bytes;m.length=0;m.mode=1;
+ return pf_call(&m);
+}
+int sf_persist_pkg_put(unsigned kind,const uint8_t digest[32],const void*data,uint32_t bytes){
+ if(!digest||(!data&&bytes)||bytes>SF_INSTALLER_PACKAGE_MAX)return SF_INVALID;
+ uint32_t at=0;
+ while(at<bytes){
+  uint32_t chunk=bytes-at;
+  uint32_t room=sizeof(((SfMessage*)0)->data)-33;
+  if(chunk>room)chunk=room;
+  SfMessage m;sf_message(&m,OP_PERSIST_PKG_PUT,0);m.offset=at;m.length=33+chunk;
+  pkg_header(m.data,kind,digest);memcpy(m.data+33,(const uint8_t*)data+at,chunk);
+  int r=pf_call(&m);if(r)return r;
+  at+=chunk;
+ }
+ SfMessage m;sf_message(&m,OP_PERSIST_PKG_PUT,0);m.offset=bytes;m.length=33;m.mode=1;m.handle=bytes;
+ pkg_header(m.data,kind,digest);
+ return pf_call(&m);
+}
+int sf_persist_pkg_size(unsigned kind,const uint8_t digest[32],uint32_t*bytes){
+ if(!digest||!bytes)return SF_INVALID;
+ SfMessage m;sf_message(&m,OP_PERSIST_PKG_GET,0);m.length=33;pkg_header(m.data,kind,digest);
+ int r=pf_call(&m);if(r)return r;
+ *bytes=(uint32_t)m.handle;
+ return 0;
+}
+int sf_persist_pkg_get(unsigned kind,const uint8_t digest[32],void*out,size_t capacity,uint32_t*bytes){
+ if(!digest||!out||!bytes)return SF_INVALID;
+ uint32_t total=0;int r=sf_persist_pkg_size(kind,digest,&total);if(r)return r;
+ if(total>capacity)return SF_NO_SPACE;
+ uint32_t at=0;
+ while(at<total){
+  uint32_t chunk=total-at;if(chunk>sizeof(((SfMessage*)0)->data))chunk=sizeof(((SfMessage*)0)->data);
+  SfMessage m;sf_message(&m,OP_PERSIST_PKG_GET,0);m.offset=at;m.length=chunk;pkg_header(m.data,kind,digest);
+  r=pf_call(&m);if(r)return r;
+  if(!m.length||m.length>chunk)return SF_BAD_FORMAT;
+  memcpy((uint8_t*)out+at,m.data,m.length);at+=m.length;
+ }
+ *bytes=at;
+ return 0;
+}
+int sf_persist_pkg_delete(unsigned kind,const uint8_t digest[32]){
+ if(!digest)return SF_INVALID;
+ SfMessage m;sf_message(&m,OP_PERSIST_PKG_DELETE,0);m.length=33;pkg_header(m.data,kind,digest);
+ return pf_call(&m);
 }

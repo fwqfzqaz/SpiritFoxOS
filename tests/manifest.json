@@ -282,6 +282,19 @@
         "include_services": false
       },
       {
+        "name": "test_pkg",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_pkg.c",
+          "services/pkg_registry.c",
+          "services/pkg_resolve.c",
+          "services/install_package.c"
+        ],
+        "crypto": true,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
         "name": "test_manager",
         "kind": "host",
         "sources": [

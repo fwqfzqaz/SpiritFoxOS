@@ -75,9 +75,11 @@ long sf_main(const SfBootArgs*a,size_t size){
   if(sf_storage_disk_readonly())sf_selftest_storage();
 #endif
   if(sf_storage_writable()){int r=sf_persist_start(spawn_storage_package);if(r){sf_log("PERSIST SPAWN FAILED code=");sf_number(-r);sf_log("\n");}r=sf_persist_mount(ns);if(r){sf_log("PERSIST UNAVAILABLE code=");sf_number(-r);sf_log("\n");}
+   else {pkg_state_load();
 #if SF_BOOT_SELFTEST
-   else sf_selftest_storage_write();
+    sf_selftest_storage_write();
 #endif
+   }
 }
 #if SF_BOOT_SELFTEST
   if(sf_storage_disk_readonly())sf_selftest_disk_packages();

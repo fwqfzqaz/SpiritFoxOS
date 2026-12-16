@@ -533,6 +533,7 @@ static long fat_write(SfFsVolume*v,FatNode*n,uint64_t offset,const void*data,siz
 
 /* ---------- vtable ---------- */
 static int parse_bpb(SfFsVolume*v,SfFat32*f,SfFsDev*dev){
+ (void)v;
  if(!dev||!dev->read||dev->sectors<32)return SF_INVALID;
  uint8_t s[512];int r=dev->read(dev->context,0,s);if(r)return r;
  if(s[510]!=0x55||s[511]!=0xAA)return SF_BAD_FORMAT;

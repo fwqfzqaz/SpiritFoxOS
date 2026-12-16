@@ -28,6 +28,7 @@
 #include "pointer_input.h"
 #include "usb_input.h"
 #include "launch_policy.h"
+#include "pkg.h"
 #include "linux_image.h"
 #include "linux_blobs.h"
 #include "fat_store.h"
@@ -156,6 +157,10 @@ void capacity_idle_image(void);
 void prompt(void);
 void login_attempt(const char*name,const char*password);
 void command(char*line);
+/* init_pkg.c：安装注册表与 module/app 命令族。 */
+int pkg_state_load(void);
+void pkg_module_line(char*);
+void pkg_app_line(char*);
 /* init_net.c */
 int net_call(SfMessage*m);
 int net_start(void);

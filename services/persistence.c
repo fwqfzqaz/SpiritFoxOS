@@ -8,6 +8,7 @@
 #include "trust.h"
 #include "persist_snapshot.h"
 #include "trust_fingerprint.h"
+#include "pkg.h"
 /* This file is linked only into sf-persist.sfmod. The persistent volume and
  * the update state machine execute in that process; sf-init reaches them
  * through the bounded persist RPC in include/persistence.h. */
@@ -264,4 +265,109 @@ void persist_status(void){
  char text[]={state.good?state.good:'-',0};sf_log(text);sf_log(" candidate=");text[0]=state.candidate?state.candidate:'-';sf_log(text);sf_log("\n");
  if(state.good){SfVersion version;int r=confirmed_version(&state,&version);if(r){sf_log("update: confirmed-version unavailable code=");sf_number(-r);sf_log("\n");return;}
   sf_log("update: confirmed-version=");for(unsigned i=0;i<3;i++){if(i)sf_log(".");sf_number(version.part[i]);}sf_log(" policy=monotonic\n");}
+}
+/* ---------------- 安装注册表与包存储 ---------------- */
+static uint8_t pkgdb[SF_PKG_STATE_BYTES];
+static uint32_t pkgdb_bytes;
+static int pkgdb_loaded;
+static int pkgdb_load(void){
+ if(pkgdb_loaded)return 0;
+ memset(pkgdb,0,sizeof(pkgdb));
+ long n=sf_fat_store_get(&volume,"/boot/pkg.db",pkgdb,sizeof(pkgdb));
+ if(n==SF_NOT_FOUND){pkgdb_bytes=0;pkgdb_loaded=1;return 0;}
+ if(n<0)return(int)n;
+ pkgdb_bytes=(uint32_t)n;pkgdb_loaded=1;
+ return 0;
+}
+int persist_pkgdb_get(SfMessage*m){
+ if(!m||!volume.ready)return SF_DEVICE_GONE;
+ int r=pkgdb_load();if(r)return r;
+ uint64_t offset=m->offset;if(offset>pkgdb_bytes)offset=pkgdb_bytes;
+ uint32_t chunk=(uint32_t)(pkgdb_bytes-offset);
+ if(m->length&&chunk>m->length)chunk=(uint32_t)m->length;
+ if(chunk>sizeof(m->data))chunk=sizeof(m->data);
+ if(m->length)memcpy(m->data,pkgdb+offset,chunk);
+ m->length=chunk;m->handle=pkgdb_bytes;
+ return 0;
+}
+int persist_pkgdb_put(SfMessage*m){
+ if(!m||!volume.ready||!sf_storage_writable())return SF_DEVICE_GONE;
+ if(m->length>sizeof(m->data)||m->offset>SF_PKG_STATE_BYTES||m->length>SF_PKG_STATE_BYTES-m->offset)return SF_NO_SPACE;
+ if(m->length)memcpy(pkgdb+m->offset,m->data,m->length);
+ if(m->offset+m->length>pkgdb_bytes)pkgdb_bytes=(uint32_t)(m->offset+m->length);
+ if(!(m->mode&1))return 0;
+ const char*paths[]={"/boot/pkg.db"};const void*data[]={pkgdb};uint32_t lengths[]={pkgdb_bytes};
+ int r=commit(paths,data,lengths,1);
+ if(!r)pkgdb_loaded=1;
+ return r;
+}
+static int pkg_path(unsigned kind,const uint8_t digest[32],char path[SF_FS_PATH_MAX]){
+ const char*ext=sf_pkg_store_ext(kind);if(!ext)return SF_INVALID;
+ static const char hex[]="0123456789abcdef";
+ char name[SF_FS_PATH_MAX];unsigned n=0;
+ const char*prefix="/pkgs/";
+ for(;prefix[n];n++)name[n]=prefix[n];
+ for(unsigned i=0;i<32;i++){name[n++]=hex[digest[i]>>4];name[n++]=hex[digest[i]&15];}
+ name[n++]='.';
+ for(unsigned i=0;ext[i];i++){if(n+1>=sizeof(name))return SF_NO_SPACE;name[n++]=ext[i];}
+ if(n+1>=sizeof(name)||n>=SF_FS_PATH_MAX)return SF_NO_SPACE;
+ name[n]=0;memcpy(path,name,n+1);
+ return 0;
+}
+static int pkg_dir(void){
+ SfFsStat st;int r=sf_fs_stat(&store_volume,"/pkgs",&st);
+ if(!r)return st.kind==SF_FS_KIND_DIR?0:SF_BAD_FORMAT;
+ return r==SF_NOT_FOUND?sf_fs_create(&store_volume,"/pkgs",1):r;
+}
+static int pkg_header(SfMessage*m,char path[SF_FS_PATH_MAX]){
+ if(!m||m->length<33)return SF_INVALID;
+ unsigned kind=m->data[0];
+ uint8_t digest[32];memcpy(digest,m->data+1,32);
+ return pkg_path(kind,digest,path);
+}
+int persist_pkg_put(SfMessage*m){
+ if(!m||!volume.ready||!sf_storage_writable())return SF_DEVICE_GONE;
+ if(m->length<33||m->length>sizeof(m->data))return SF_INVALID;
+ char path[SF_FS_PATH_MAX];int r=pkg_header(m,path);if(r)return r;
+ r=pkg_dir();if(r)return r;
+ SfFsStat st;r=sf_fs_stat(&store_volume,path,&st);
+ if(r==SF_NOT_FOUND){r=sf_fs_create(&store_volume,path,0);if(r)return r;st.bytes=0;st.kind=SF_FS_KIND_FILE;}
+ else if(r)return r;
+ else if(st.kind!=SF_FS_KIND_FILE)return SF_BAD_FORMAT;
+ const uint8_t*chunk=m->data+33;uint32_t bytes=m->length-33;
+ if(bytes){
+  long n=sf_fs_write(&store_volume,path,m->offset,chunk,bytes);
+  if(n<0)return(int)n;
+  if((uint32_t)n!=bytes)return SF_COMMIT_UNCERTAIN;
+ }
+ if(!(m->mode&1))return 0;
+ uint64_t total=m->handle;
+ if(total<st.bytes){r=sf_fs_truncate(&store_volume,path,total);if(r)return r;}
+ r=sf_fs_flush(&store_volume);
+ return r;
+}
+int persist_pkg_get(SfMessage*m){
+ if(!m||!volume.ready)return SF_DEVICE_GONE;
+ char path[SF_FS_PATH_MAX];int r=pkg_header(m,path);if(r)return r;
+ SfFsStat st;r=sf_fs_stat(&store_volume,path,&st);
+ if(r==SF_NOT_FOUND)return SF_NOT_FOUND;
+ if(r)return r;
+ if(st.kind!=SF_FS_KIND_FILE)return SF_BAD_FORMAT;
+ if(m->offset>st.bytes)return SF_INVALID;
+ uint32_t chunk=st.bytes-(uint32_t)m->offset;
+ if(m->length&&chunk>m->length)chunk=(uint32_t)m->length;
+ if(chunk>sizeof(m->data))chunk=sizeof(m->data);
+ if(m->length){
+  long n=sf_fs_read(&store_volume,path,m->offset,m->data,chunk);
+  if(n<0)return(int)n;
+  chunk=(uint32_t)n;
+ }
+ m->length=chunk;m->handle=st.bytes;
+ return 0;
+}
+int persist_pkg_delete(SfMessage*m){
+ if(!m||!volume.ready||!sf_storage_writable())return SF_DEVICE_GONE;
+ char path[SF_FS_PATH_MAX];int r=pkg_header(m,path);if(r)return r;
+ r=sf_fs_unlink(&store_volume,path);
+ return r==SF_NOT_FOUND?0:r;
 }

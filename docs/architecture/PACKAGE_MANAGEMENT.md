@@ -1,6 +1,27 @@
 # 模块管理器与应用管理器
 
-状态：设计提案（未实现）。本文定义 SpiritFoxOS 的模块安装/卸载、应用安装/卸载，
+状态：P0–P2 已实现；P3 完成 `.sflp` 容器、签名、路径与文件清单校验，
+在 `sf-linux` 运行时与私有根落地前拒绝写入半安装记录；P4 的安装期 A/B
+回滚仍沿用现有单应用更新事务。
+
+## 0 实现落点
+
+| 层 | 文件 | 状态 |
+| --- | --- | --- |
+| 数据模型/注册表 | [pkg.h](../../include/pkg.h)、[pkg_registry.c](../../services/pkg_registry.c) | 完成：32 模块/16 应用、依赖边、SHA-256 快照、越界拒绝 |
+| 版本与闭包 | [pkg_resolve.c](../../services/pkg_resolve.c) | 完成：版本交集、安装闭包、环检测、AUTO 孤儿清理 |
+| 策略管理器 | [pkg_manager.h](../../include/pkg_manager.h)、[pkg_manager.c](../../services/pkg_manager.c) | 完成：`.sfmod` 安装、`.sfi`/`.sflp` 计划、派生依赖 |
+| 安装包格式 | [install_package.h](../../include/install_package.h)、[install_package.c](../../services/install_package.c) | 完成：有界解析、双层签名、rootfs 归档校验 |
+| 持久化 | `/boot/pkg.db`、`/pkgs/<sha256>.<ext>`，见 [PERSISTENCE.md](PERSISTENCE.md) | 完成：分块 RPC、提交后 GC |
+| 命令 | [init_pkg.c](../../services/init_pkg.c) | 完成：`module` / `app` 命令族 |
+| Linux 文件树落地 | `/apps/<id>/gen-<n>/root` | 未实现：校验完成后返回 SF_DENIED，等待运行时与私有根 |
+| 安装期 A/B 回滚 | 现有单应用更新事务 | 未改动：`app update` 仍走旧更新路径 |
+
+已知边界：v1 的模块候选只来自系统基线与已安装表，不会从目录自动拉取
+未安装依赖包；`module start` 只对已登记的运行态槽生效。`app install` 对
+`.sflp` 只完成签名、摘要、路径与文件清单校验，不写注册表、不展开文件树。
+
+本文定义 SpiritFoxOS 的模块安装/卸载、应用安装/卸载，
 以及应用依赖如何驱动模块的自动安装与自动清理。
 
 三种文件必须先分清：
@@ -25,7 +46,7 @@
 | 包清单没有模块依赖字段 | [manifest_profile.py](../../tools/package/manifest_profile.py) | `.sfi`、`.sflp`、模块清单都需要有界 `requires` |
 | native 应用由 `org.spiritfox.native` 运行，relative-v1 导入还要求 `org.spiritfox.posix` | [launch_policy.c](../../services/launch_policy.c) | 这两项作为派生依赖自动加入 |
 | Linux 应用规划为 `linux-elf-v1` + `sf-linux.sfmod` | [linux-compat/spec.md](../specs/linux-compat/spec.md) | Linux 安装包需要传统文件树、文件清单和运行时依赖 |
-| 持久化卷只有 5 个 16 KiB 固定文件；应用更新只有单应用 A/B 槽 | [PERSISTENCE.md](PERSISTENCE.md)、[fat_store.h](../../include/fat_store.h) | 需要新增安装注册表、内容寻址包存储和 Linux 私有根 |
+| 持久化卷有 6 个 16 KiB 固定文件；应用更新只有单应用 A/B 槽 | [PERSISTENCE.md](PERSISTENCE.md)、[fat_store.h](../../include/fat_store.h) | 需要新增安装注册表、内容寻址包存储和 Linux 私有根 |
 | shell 的 `install` 只处理一个 `/installed.sfk` | [init_shell.c](../../services/init_shell.c) | 新增 `module` / `app` 命令族；旧 `install` 保留为遗留路径 |
 
 ## 2 目标与非目标

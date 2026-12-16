@@ -75,6 +75,11 @@ static int dispatch(SfMessage*m){
   uint64_t offset=m->offset;if(offset>(uint64_t)total)offset=total;
   uint32_t chunk=(uint32_t)(total-offset);if(chunk>sizeof(m->data))chunk=sizeof(m->data);
   memcpy(m->data,persist_export_data()+offset,chunk);m->length=chunk;m->handle=(uint64_t)total;return 0;}
+ case OP_PERSIST_PKGDB_GET:return persist_pkgdb_get(m);
+ case OP_PERSIST_PKGDB_PUT:return persist_pkgdb_put(m);
+ case OP_PERSIST_PKG_PUT:return persist_pkg_put(m);
+ case OP_PERSIST_PKG_GET:return persist_pkg_get(m);
+ case OP_PERSIST_PKG_DELETE:return persist_pkg_delete(m);
  case OP_PERSIST_REVOKED:{
   if(m->offset==0)revoked_bytes=persist_revoked_list(revoked,sizeof(revoked));
   if(revoked_bytes<0)return(int)revoked_bytes;

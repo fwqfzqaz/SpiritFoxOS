@@ -112,11 +112,47 @@ def _check(value, rule, path):
             raise ValueError(path+': out of range')
 
 
+def _version(text, path):
+    match = re.fullmatch(r'(0|[1-9][0-9]{0,9})\.(0|[1-9][0-9]{0,9})\.(0|[1-9][0-9]{0,9})', text)
+    if match is None:
+        raise ValueError(path+': invalid version')
+    value = tuple(int(part) for part in match.groups())
+    if any(part > 0xffffffff for part in value):
+        raise ValueError(path+': version component out of range')
+    return value
+
+
+def _requires(value, kind):
+    items = value.get('requires')
+    if items is None:
+        return
+    owner = value.get('module_id' if kind == 'module' else 'app_id')
+    limit = 8 if kind == 'module' else 16
+    if len(items) > limit:
+        raise ValueError('manifest.requires: too many items')
+    seen = set()
+    for index, item in enumerate(items):
+        path = 'manifest.requires['+str(index)+']'
+        module_id = item['module_id']
+        if module_id == owner:
+            raise ValueError(path+': self dependency')
+        if module_id in seen:
+            raise ValueError(path+': duplicate module_id')
+        seen.add(module_id)
+        low = _version(item['min_version'], path+'.min_version') if 'min_version' in item else (0, 0, 0)
+        if 'max_version' in item:
+            high = _version(item['max_version'], path+'.max_version')
+            if low >= high:
+                raise ValueError(path+': empty version range')
+
+
 def validate(value, kind):
-    if kind not in ('module', 'app'):
-        raise ValueError('Manifest kind must be module or app')
+    if kind not in ('module', 'app', 'linux'):
+        raise ValueError('Manifest kind must be module, app or linux')
     _bounded(value)
-    _check(value, schema()['oneOf'][0 if kind == 'module' else 1], 'manifest')
+    index = {'module': 0, 'app': 1, 'linux': 2}[kind]
+    _check(value, schema()['oneOf'][index], 'manifest')
+    _requires(value, kind)
     # Schema shape alone cannot express the cross-field rules below.
     if kind == 'module':
         if value.get('native_role') is not None or value.get('native_profile') == 'relative-v1':

@@ -7,7 +7,7 @@
  * 代次、卷标识和每个文件的长度与 SHA-256；挂载时逐文件校验，任何不一致
  * 都拒绝挂载（SF_BAD_FORMAT）。写盘失败会关闭卷并返回 SF_COMMIT_UNCERTAIN，
  * 与上层“结果不确定”语义一致。 */
-#define SF_FAT_STORE_FILES 5u
+#define SF_FAT_STORE_FILES 6u
 #define SF_FAT_STORE_FILE_BYTES 16384u
 #define SF_FAT_STORE_MANIFEST_BYTES 512u
 #define SF_FAT_STORE_GEN_PATH "/boot/gen"

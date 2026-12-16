@@ -15,6 +15,7 @@ PREFIX=r'''
 #include "sf.h"
 #include "package.h"
 #include "persistence.h"
+#include "pkg.h"
 static int fault,bad,fenced;
 static unsigned queries,maps,reads,bundles,auth;
 static uint8_t scratch[1];
@@ -28,6 +29,8 @@ long sf_storage_load(const char*name,void*out,size_t bytes){(void)name;if(out!=s
 long sf_persist_package(void*out,size_t bytes){if(out!=scratch||bytes!=SF_STORAGE_SNAPSHOT_BYTES)bad=1;reads++;return SF_NOT_FOUND;}
 int sf_bundle_find(const void*data,uint64_t bytes,const char*name,const uint8_t**out,uint64_t*length){(void)name;(void)out;(void)length;if(data!=(void*)0x55||bytes!=9)bad=1;bundles++;return SF_NOT_FOUND;}
 int sf_trust_open(const SfRuntimeTrust*s,SfPackage*p,const void*d,uint64_t n){(void)s;(void)p;(void)d;(void)n;auth++;return SF_BAD_SIGNATURE;}
+int sf_persist_pkg_size(unsigned kind,const uint8_t*d,uint32_t*bytes){(void)kind;(void)d;(void)bytes;bad=1;return SF_NOT_FOUND;}
+int sf_persist_pkg_get(unsigned kind,const uint8_t*d,void*out,size_t bytes,uint32_t*got){(void)kind;(void)d;(void)out;(void)bytes;(void)got;bad=1;return SF_NOT_FOUND;}
 '''
 
 MAIN=r'''
@@ -61,7 +64,7 @@ int main(void){
 class TrustBoundary(unittest.TestCase):
     def test_root_checks_runtime_trust_before_package_io(self):
         source=(ROOT/'services/init_launch.c').read_text(encoding='utf-8')
-        code=PREFIX+function(source,'int package_get(')+'\n'+MAIN
+        code=PREFIX+function(source,'static int hex_digit(')+'\n'+function(source,'static int pkg_store_name(')+'\n'+function(source,'int package_get(')+'\n'+MAIN
         with tempfile.TemporaryDirectory(prefix='trust-boundary-',dir=ROOT/'build') as name:
             folder=Path(name).resolve();self.assertTrue(folder.is_relative_to(ROOT/'build'))
             path=folder/'actual.c';binary=folder/('actual'+build.EXE)

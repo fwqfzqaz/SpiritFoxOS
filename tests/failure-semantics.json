@@ -532,9 +532,14 @@
         "OP_PERSIST_SNAPSHOT",
         "OP_PERSIST_CANDIDATE_VERIFY",
         "OP_PERSIST_CANDIDATE_CAPS",
-        "OP_PERSIST_CANDIDATE_DRIVER_INFO"
+        "OP_PERSIST_CANDIDATE_DRIVER_INFO",
+        "OP_PERSIST_PKGDB_GET",
+        "OP_PERSIST_PKGDB_PUT",
+        "OP_PERSIST_PKG_GET",
+        "OP_PERSIST_PKG_PUT",
+        "OP_PERSIST_PKG_DELETE"
       ],
-      "limit": "5 × 16 KiB 固定文件；FAT32 持久卷 64 MiB；分块 ≤ SF_MSG_BYTES=4096；单簇清单提交；版本单调",
+      "limit": "6 × 16 KiB 固定文件（含 /boot/pkg.db）；FAT32 持久卷 64 MiB；分块 ≤ SF_MSG_BYTES=4096；单簇清单提交；版本单调",
       "errors": [
         "SF_INVALID",
         "SF_DENIED",

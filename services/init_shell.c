@@ -491,6 +491,8 @@ void command(char*line){
  else if(!strcmp(line,"cap-limit")||!memcmp(line,"cap-limit ",10))cap_limit_line(line+9);
  else if(!memcmp(line,"revoke-key ",11)){int r=sf_persist_revoke(line+11);if(!r)sf_log("revoke: OK\n");else if(r==1)sf_log("revoke: UNCHANGED\n");else{sf_log("revoke: failed code=");sf_number(-r);sf_log("\n");}}
  else if(!strcmp(line,"modules")){sf_log("sf-init ACTIVE pinned; sf-native ");sf_log(manager.modules[runtime_slot].state==MOD_ACTIVE?"ACTIVE":"STOPPED");sf_log("; echo ");sf_log(manager.modules[echo_slot].state==MOD_ACTIVE?"ACTIVE\n":"STOPPED\n");}
+ else if(!strcmp(line,"module")||!memcmp(line,"module ",7))pkg_module_line(line[6]?line+7:0);
+ else if(!strcmp(line,"app")||!memcmp(line,"app ",4))pkg_app_line(line[3]?line+4:0);
  else if(!strcmp(line,"echo")){sf_log(echo_call(echo_ep,echo_pid)==0?"echo: ping\n":"echo: service unavailable\n");}
  else if(!strcmp(line,"ifconfig"))net_status();
  else if(!memcmp(line,"netechobench ",13))net_echo_bench_line(line+13);

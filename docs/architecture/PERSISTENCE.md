@@ -6,7 +6,7 @@
 
 ## 固定文件与版本清单
 
-持久化卷根目录固定包含五个键，每个文件最大 16 KiB：
+持久化卷根目录固定包含六个键，每个文件最大 16 KiB：
 
 | 路径 | 用途 |
 | --- | --- |
@@ -14,6 +14,7 @@
 | `/boot/current` | 当前已确认应用选择记录（160 字节） |
 | `/boot/revoked` | 已撤销签名者 key_id，32 字节条目数组 |
 | `/slots/a.sfk`、`/slots/b.sfk` | A/B 应用包 |
+| `/boot/pkg.db` | 模块/应用安装注册表（≤16 KiB，SHA-256 尾） |
 
 `/boot/gen` 是提交点，格式如下（小端）：
 
@@ -23,7 +24,7 @@
 | 8 | version:u32 = 1 |
 | 12 | generation:u64 |
 | 20 | volume_id[16]，取自 FAT32 BPB 卷序列号 |
-| 36 | count:u32 ≤ 5 |
+| 36 | count:u32 ≤ 6 |
 | 40 | count × 77 字节条目 |
 
 每条目为 `name_len:u8`、`name[40]`、`bytes:u32`、`content_sha256[32]`。清单长度

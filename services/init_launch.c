@@ -14,11 +14,39 @@ uint64_t image_capacity(const SfPackage*p,const SfPackage*lib){
  if(lib)for(unsigned i=0;i<lib->count;i++){const SfSection*s=&lib->sections[i];if(s->type>3)continue;n+=(s->memory+4095)&~4095ull;}
  return n;
 }
+static int hex_digit(char c){
+ if(c>='0'&&c<='9')return c-'0';
+ if(c>='a'&&c<='f')return c-'a'+10;
+ return -1;
+}
+/* /pkgs/<64 hex>.sfk：内容寻址运行时包。返回 1 表示匹配，0 表示普通路径。 */
+static int pkg_store_name(const char*name,uint8_t digest[32]){
+ if(strncmp(name,"/pkgs/",6))return 0;
+ size_t n=strlen(name);
+ if(n!=6+64+4||strcmp(name+6+64,".sfk"))return SF_INVALID;
+ for(unsigned i=0;i<32;i++){
+  int hi=hex_digit(name[6+i*2]),lo=hex_digit(name[7+i*2]);
+  if(hi<0||lo<0)return SF_INVALID;
+  digest[i]=(uint8_t)(hi*16+lo);
+ }
+ return 1;
+}
 int package_get(const char*name,SfPackage*p,uint64_t*base,uint64_t*have){
  if(sf_persist_fenced())return SF_DRAINING;
  int secure=sf_persist_security_error();if(secure)return secure;
  const uint8_t*d;uint64_t n;
  if(name[0]=='/'){
+  uint8_t digest[32];int stored=pkg_store_name(name,digest);
+  if(stored<0)return stored;
+  if(stored){
+   uint32_t total=0;int r=sf_persist_pkg_size(SF_PKG_STORE_SFK,digest,&total);
+   if(r)return r;
+   if(!total)return SF_BAD_FORMAT;
+   uint8_t*snapshot=stage_grow(base,have,total);
+   if(!snapshot)return SF_NO_SPACE;
+   uint32_t got=0;r=sf_persist_pkg_get(SF_PKG_STORE_SFK,digest,snapshot,*have,&got);
+   return r?r:sf_trust_open(&sf_trust,p,snapshot,got);
+  }
   uint64_t cap=SF_STORAGE_SNAPSHOT_BYTES;
   for(;;){
    uint8_t*snapshot=stage_grow(base,have,cap);
@@ -163,6 +191,9 @@ void app_reap(uint32_t pid){Child*c=child(pid);if(!c)return;sf_ns_reap(ns,pid);s
 int wait_app_for(uint32_t pid,uint64_t limit){uint64_t end=sf_ticks()+limit;for(;;){long status=sf_sys(SYS_TASK_STATUS,pid,0,0);if(status!=SF_TASK_RUNNING){app_reap(pid);return status;}if(sf_ticks()>end){sf_sys(SYS_KILL,pid,SF_TIMEOUT,0);app_reap(pid);return SF_TIMEOUT;}serve_once(10);sf_yield();}}
 int wait_app(uint32_t pid){return wait_app_for(pid,300);}
 int installed_preflight(const char*root){
+#ifndef SF_READFS_FILE_MAX
+#define SF_READFS_FILE_MAX SF_FAT_STORE_FILE_BYTES
+#endif
  unsigned state=manager.modules[runtime_slot].state;
  if(state==MOD_QUIESCING||state==MOD_DRAINING)return SF_DRAINING;
  if(state!=MOD_ACTIVE)return SF_STALE_HANDLE;
