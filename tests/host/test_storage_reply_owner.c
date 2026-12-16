@@ -1,5 +1,7 @@
 /* E1: pure storage-reply owner state; no kernel, transport or I/O claim. */
 #include <limits.h>
+#include "fs_layout.h"
+#include "fat_store.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,9 +14,9 @@ static unsigned checks,cases;
 static SfStorageReplySeal seal_value(uint64_t tag){
  SfStorageReplySeal s;memset(&s,0,sizeof(s));
  s.binding.snapshot.size=sizeof(SfPersistSnapshot);s.binding.snapshot.version=1;
- s.binding.snapshot.generation=tag?tag:1;s.binding.snapshot.notes_bytes=SF_TXN_FILE_BYTES;
+ s.binding.snapshot.generation=tag?tag:1;s.binding.snapshot.notes_bytes=SF_FAT_STORE_FILE_BYTES;
  s.binding.token=tag?tag:1;s.binding.storage_instance=(tag+1u)<<32|(tag+2u);
- s.binding.capacity=(uint64_t)SF_TXN_SECTORS*512u;
+ s.binding.capacity=(uint64_t)SF_FS_DISK_SECTORS*512u;
  s.binding.driver_pid=21;s.binding.fs_pid=22;s.binding.writable=1;s.binding.version=1;
  s.driver_ep=101;s.driver_reply=102;s.candidate_pid=23;
  return s;
@@ -29,10 +31,10 @@ static void mutate_seal(SfStorageReplySeal*s,unsigned field){
   case 3:s->binding.storage_instance&=0xffffffff00000000ull;break;
   case 4:s->binding.writable=0;break;case 5:s->binding.writable=2;break;
   case 6:s->binding.capacity++;break;
-  case 7:s->binding.capacity=(uint64_t)SF_TXN_SECTORS*512u-512u;break;
+  case 7:s->binding.capacity=(uint64_t)SF_FS_DISK_SECTORS*512u-512u;break;
   case 8:s->binding.snapshot.size++;break;case 9:s->binding.snapshot.version++;break;
   case 10:s->binding.snapshot.generation=0;break;
-  case 11:s->binding.snapshot.notes_bytes=SF_TXN_FILE_BYTES+1u;break;
+  case 11:s->binding.snapshot.notes_bytes=SF_FAT_STORE_FILE_BYTES+1u;break;
   case 12:s->binding.driver_pid=1;break;case 13:s->binding.fs_pid=0;break;
   case 14:s->candidate_pid=INT32_MAX+1u;break;
   case 15:s->binding.fs_pid=s->binding.driver_pid;break;

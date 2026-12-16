@@ -139,27 +139,22 @@ def run(memory=256, interactive=False, storage='normal', persistent=False, iommu
             shutil.copyfile(ROOT/'build/persistent.img', disk)
         return subprocess.call(command(memory, disk, writable=True, iommu=iommu,
                                        cpu=cpu, smp=smp, modern=iommu))
-    disk = None if storage == 'missing' else ROOT / ('build/storage-v2.img' if storage == 'v2' else 'build/storage.img')
+    disk = None if storage == 'missing' else ROOT / 'build/storage.img'
     if storage in ('badheader', 'badhash', 'badsignature'):
-        data = bytearray(disk.read_bytes())
+        import mkfat
+        raw = disk.read_bytes()
+        data = bytearray(raw)
         if storage == 'badheader':
             data[0] ^= 1
-        elif storage == 'badhash':
-            data[struct.unpack_from('<Q', data, 512+128+64)[0]] ^= 1
         else:
-            from mkreadfs import create
-            files = {}
-            for i in range(struct.unpack_from('<I',data,24)[0]):
-                entry = 512+i*128
-                name = bytes(data[entry:entry+64]).split(b'\0',1)[0].decode('ascii')
-                off,n = struct.unpack_from('<QQ',data,entry+64)
-                file = bytearray(data[off:off+n])
-                if name == '/bin/diskhello.sfk':
-                    file[-1] ^= 1
-                files[name] = bytes(file)
-            data = create(files)
+            files, _ = mkfat.parse_volume(mkfat.disk_volume(raw, 0))
+            image = bytearray(files['/bin/diskhello.sfk'])
+            image[-1 if storage == 'badsignature' else len(image)//2] ^= 1
+            files['/bin/diskhello.sfk'] = bytes(image)
+            data = bytearray(mkfat.build_volume(mkfat.VOLUME_SECTORS, files) +
+                             mkfat.disk_volume(raw, 1))
         disk = ROOT / ('build/storage-'+storage+'.img')
-        disk.write_bytes(data)
+        disk.write_bytes(bytes(data))
     if storage == 'ioerror':
         (ROOT / 'build/storage-blkdebug.conf').write_text('[inject-error]\nevent = "read_aio"\nerrno = "5"\n')
     before = hashlib.sha256(disk.read_bytes()).hexdigest() if disk else None
@@ -219,8 +214,6 @@ def run(memory=256, interactive=False, storage='normal', persistent=False, iommu
                 raise RuntimeError('Untrusted disk application executed or rejection missing')
         elif b'STORAGE UNAVAILABLE' not in output:
             raise RuntimeError('Unavailable storage was not diagnosed')
-        if storage == 'v2':
-            expect('[STORAGE] format 2', 60)
         tests = [
             ('help', 'help | login'),
             ('modules', 'sf-init ACTIVE pinned'),

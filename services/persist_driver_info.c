@@ -36,7 +36,7 @@ int persist_driver_info_dispatch(SfPersistDriverInquiry*state,const SfPersistSta
  if(!stage->send||!stage->reply||stage->send>INT32_MAX||stage->reply>INT32_MAX||
     stage->send==stage->reply||!stage->binding.token||stage->binding.driver_pid<=1||
     stage->binding.driver_pid>INT32_MAX||stage->binding.writable!=1||
-    stage->binding.capacity%512||stage->binding.capacity/512<SF_TXN_SECTORS)return SF_BAD_FORMAT;
+    stage->binding.capacity%512||stage->binding.capacity/512<SF_FS_VOLUME_SECTORS)return SF_BAD_FORMAT;
  if(memcmp(request->data,&stage->binding,sizeof(stage->binding)))return SF_STALE_HANDLE;
 
  /* The driver echoes the lease serial and sealed token in the normal INFO

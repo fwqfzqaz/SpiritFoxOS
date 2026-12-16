@@ -350,7 +350,7 @@
         "OP_PREAD",
         "OP_ENUMERATE_AT"
       ],
-      "limit": "SF_MSG_BYTES=4096；SFRWFS1 256 MiB / 1024 inode；路径与名称有界；单文件读取按消息上限分块",
+      "limit": "SF_MSG_BYTES=4096；FAT32 单卷 64 MiB / 节点槽 SF_NS_VOL_NODE_MAX 128；路径与名称有界；单文件读取按消息上限分块",
       "errors": [
         "SF_INVALID",
         "SF_DENIED",
@@ -432,7 +432,7 @@
         "test_storage_reply_owner",
         "qemu_block_channel_test",
         "qemu_block_reply_test",
-        "qemu_sfrwfs_test"
+        "qemu_workload_test"
       ]
     },
     {
@@ -534,7 +534,7 @@
         "OP_PERSIST_CANDIDATE_CAPS",
         "OP_PERSIST_CANDIDATE_DRIVER_INFO"
       ],
-      "limit": "5 × 16 KiB 事务卷；SFRWFS1 256 MiB；分块 ≤ SF_MSG_BYTES=4096；双银行提交；版本单调",
+      "limit": "5 × 16 KiB 固定文件；FAT32 持久卷 64 MiB；分块 ≤ SF_MSG_BYTES=4096；单簇清单提交；版本单调",
       "errors": [
         "SF_INVALID",
         "SF_DENIED",
@@ -549,14 +549,12 @@
       ],
       "reclaim": "失败保留已提交前缀；候选/预检不激活；停止排空后释放卷；撤销不删除已确认数据",
       "tests": [
-        "test_txn",
-        "test_update",
+        "test_fat32",
         "test_persist_fence",
         "test_persist_quiescence",
         "test_persist_terminal",
         "qemu_persist_test",
-        "qemu_persist_fence_test",
-        "qemu_persist_chunk_test"
+        "qemu_persist_fence_test"
       ]
     },
     {
@@ -575,7 +573,7 @@
         "OP_FS_BLOCK_FLUSH",
         "OP_FS_FORMAT"
       ],
-      "limit": "SF_NS_NODE_MAX=128；只读镜像 ≤ 32 MiB / 48 条目；可写卷 256 MiB / 1024 inode；块 ≤ SF_MSG_BYTES",
+      "limit": "SF_NS_NODE_MAX=128；只读镜像 ≤ 32 MiB / 48 条目；可写卷 FAT32 64 MiB / 节点槽 SF_NS_VOL_NODE_MAX 128；块 ≤ SF_MSG_BYTES",
       "errors": [
         "SF_INVALID",
         "SF_DENIED",
@@ -587,10 +585,9 @@
       ],
       "reclaim": "卸载回收节点与后端；写入失败保留旧事务；格式化失败保持只读；投影失败不暴露半棵树",
       "tests": [
-        "test_fs_rw",
-        "test_sfrw",
-        "test_namespace_rw",
-        "qemu_sfrwfs_test",
+        "test_fat32",
+        "test_namespace_fat32",
+        "qemu_workload_test",
         "integration.test_namespace_boundary"
       ]
     },
@@ -726,7 +723,7 @@
       "reclaim": "回调失败不持有节点；挂载关闭回收投影；停止撤销回调能力",
       "tests": [
         "test_namespace_frontend",
-        "test_namespace_runtime",
+        "test_namespace_fat32",
         "integration.test_namespace_ownership"
       ]
     }

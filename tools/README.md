@@ -29,7 +29,7 @@
 
 - `sfpack.py`：SFMOD1/SFK1 打包、签名与检查。
 - `manifest_profile.py`：有界无重复键 JSON 源读取与 `native-source-v1` 固定作者约定。
-- `mkreadfs.py`：生成只读 SFRFS1 镜像。
+- `mkfat.py`：生成 `/disk` + `/persist` 双 FAT32 卷镜像；`mkreadfs.py`、`mkpersist.py` 是兼容包装。
 - `mkpersist.py`：生成 2 MiB 双银行事务镜像。
 - `crypto_host.c`：供 Python 通过 ctypes 调用的 C 加密/校验桥。
 

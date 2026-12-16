@@ -411,22 +411,6 @@
         "include_services": true
       },
       {
-        "name": "test_namespace_runtime",
-        "kind": "host",
-        "sources": [
-          "tests/host/test_namespace_runtime.c",
-          "services/namespace_client.c",
-          "services/namespace_handles.c",
-          "services/namespace_runtime.c",
-          "services/namespace_control.c",
-          "services/namespace.c",
-          "services/sfrw.c"
-        ],
-        "crypto": false,
-        "no_unused": false,
-        "include_services": true
-      },
-      {
         "name": "test_namespace_mutations",
         "kind": "host",
         "sources": [
@@ -434,40 +418,6 @@
           "services/namespace.c"
         ],
         "crypto": false,
-        "no_unused": false,
-        "include_services": true
-      },
-      {
-        "name": "test_namespace_rw",
-        "kind": "host",
-        "sources": [
-          "tests/host/test_namespace_rw.c",
-          "services/namespace_client.c",
-          "services/namespace_handles.c",
-          "services/namespace_runtime.c",
-          "services/namespace_control.c",
-          "services/namespace.c",
-          "services/sfrw.c"
-        ],
-        "crypto": false,
-        "no_unused": false,
-        "include_services": true
-      },
-      {
-        "name": "test_namespace_process",
-        "kind": "host",
-        "sources": [
-          "tests/host/test_namespace_process.c",
-          "services/namespace_client.c",
-          "services/namespace_handles.c",
-          "services/namespace_runtime.c",
-          "services/namespace_control.c",
-          "services/namespace.c",
-          "services/fs_format.c",
-          "services/readfs.c",
-          "services/sfrw.c"
-        ],
-        "crypto": true,
         "no_unused": false,
         "include_services": true
       },
@@ -658,78 +608,11 @@
         "include_services": false
       },
       {
-        "name": "test_resize_txn",
-        "kind": "host",
-        "sources": [
-          "tests/host/test_resize_txn.c",
-          "services/txn.c"
-        ],
-        "crypto": false,
-        "no_unused": true,
-        "include_services": false
-      },
-      {
         "name": "test_storage",
         "kind": "host",
         "sources": [
           "tests/host/test_storage.c",
           "services/namespace.c"
-        ],
-        "crypto": false,
-        "no_unused": true,
-        "include_services": false
-      },
-      {
-        "name": "test_txn",
-        "kind": "host",
-        "sources": [
-          "tests/host/test_txn.c",
-          "services/txn.c"
-        ],
-        "crypto": false,
-        "no_unused": true,
-        "include_services": false
-      },
-      {
-        "name": "test_txn_compat",
-        "kind": "host",
-        "sources": [
-          "tests/host/test_txn_compat.c",
-          "services/txn.c"
-        ],
-        "crypto": false,
-        "no_unused": true,
-        "include_services": false
-      },
-      {
-        "name": "test_sfrw",
-        "kind": "host",
-        "sources": [
-          "tests/host/test_sfrw.c",
-          "services/sfrw.c"
-        ],
-        "crypto": false,
-        "no_unused": true,
-        "include_services": false
-      },
-      {
-        "name": "test_fs_rw",
-        "kind": "host",
-        "sources": [
-          "tests/host/test_fs_rw.c",
-          "services/sfrw.c"
-        ],
-        "crypto": false,
-        "no_unused": true,
-        "include_services": true
-      },
-      {
-        "name": "test_update",
-        "kind": "host",
-        "sources": [
-          "tests/host/test_update.c",
-          "services/update.c",
-          "services/txn.c"
         ],
         "crypto": false,
         "no_unused": true,
@@ -744,9 +627,11 @@
           "tests/host/persist_volume_fixture.c",
           "services/persist_metadata.c",
           "services/namespace.c",
-          "services/txn.c",
           "services/update.c",
-          "services/version.c"
+          "services/version.c",
+          "services/fs_driver.c",
+          "services/fat32.c",
+          "services/fat_store.c"
         ],
         "crypto": true,
         "no_unused": true,
@@ -846,9 +731,11 @@
         "kind": "host",
         "sources": [
           "tests/host/test_persist_candidate_volume.c",
-          "services/txn.c",
           "services/update.c",
-          "services/version.c"
+          "services/version.c",
+          "services/fs_driver.c",
+          "services/fat32.c",
+          "services/fat_store.c"
         ],
         "crypto": true,
         "no_unused": true,
@@ -998,9 +885,11 @@
           "tests/host/persist_volume_fixture.c",
           "services/persist_metadata.c",
           "services/namespace.c",
-          "services/txn.c",
           "services/update.c",
-          "services/version.c"
+          "services/version.c",
+          "services/fs_driver.c",
+          "services/fat32.c",
+          "services/fat_store.c"
         ],
         "crypto": true,
         "no_unused": true,
@@ -1171,29 +1060,32 @@
         "include_services": false
       },
       {
-        "name": "test_sfrw2",
+        "name": "test_fat32",
         "kind": "host",
         "sources": [
-          "tests/host/test_sfrw2.c",
-          "services/sfrw2.c",
-          "services/sfrw2_ops.c",
-          "services/sfrw2_fsck.c"
-        ],
-        "crypto": false,
-        "no_unused": false,
-        "include_services": true
-      },
-      {
-        "name": "test_sfrw2_migrate",
-        "kind": "host",
-        "sources": [
-          "tests/host/test_sfrw2_migrate.c",
-          "services/sfrw.c",
-          "services/sfrw2.c",
-          "services/sfrw2_ops.c",
-          "services/sfrw2_fsck.c"
+          "tests/host/test_fat32.c",
+          "services/fat32.c",
+          "services/fs_driver.c",
+          "services/fat_store.c"
         ],
         "crypto": true,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
+        "name": "test_namespace_fat32",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_namespace_fat32.c",
+          "services/namespace_client.c",
+          "services/namespace_handles.c",
+          "services/namespace_runtime.c",
+          "services/namespace_control.c",
+          "services/namespace.c",
+          "services/fs_driver.c",
+          "services/fat32.c"
+        ],
+        "crypto": false,
         "no_unused": false,
         "include_services": true
       }
@@ -1208,11 +1100,6 @@
         "name": "integration.test_trust",
         "kind": "integration",
         "script": "tests/integration/test_trust.py"
-      },
-      {
-        "name": "integration.test_readfs",
-        "kind": "integration",
-        "script": "tests/integration/test_readfs.py"
       },
       {
         "name": "integration.test_native",
@@ -1545,13 +1432,6 @@
         "args": []
       },
       {
-        "name": "qemu_sfrwfs_test",
-        "kind": "qemu",
-        "group": "baseline",
-        "script": "tests/qemu/qemu_sfrwfs_test.py",
-        "args": []
-      },
-      {
         "name": "qemu_file_peer_test",
         "kind": "qemu",
         "group": "baseline",
@@ -1702,13 +1582,6 @@
         "kind": "qemu",
         "group": "persistence",
         "script": "tests/qemu/qemu_persist_quiescence_test.py",
-        "args": []
-      },
-      {
-        "name": "qemu_persist_chunk_test",
-        "kind": "qemu",
-        "group": "persistence",
-        "script": "tests/qemu/qemu_persist_chunk_test.py",
         "args": []
       },
       {
@@ -1962,13 +1835,6 @@
         "kind": "qemu",
         "group": "system",
         "script": "tests/qemu/qemu_trust_test.py",
-        "args": []
-      },
-      {
-        "name": "qemu_txn_compat_test",
-        "kind": "qemu",
-        "group": "system",
-        "script": "tests/qemu/qemu_txn_compat_test.py",
         "args": []
       },
       {

@@ -44,13 +44,6 @@ TARGETS = {
         'seeds': ['build/linux_hello.elf'],
         'seed_limit': 8,
     },
-    'sfrwfs': {
-        'sources': ['services/sfrw.c'],
-        'target': 'tests/fuzz/target_sfrwfs.c',
-        'max_bytes': 1024 * 1024,
-        'seeds': [],
-        'seed_limit': 1,
-    },
 }
 
 
@@ -85,38 +78,11 @@ def build_target(name, spec):
     return binary
 
 
-def build_sfrwfs_seed():
-    """用真实格式化路径生成一个合法 SFRWFS1 卷：没有合法种子时，
-    fuzz 永远过不了超级块摘要，覆盖无法推进。"""
-    out = SEEDS / 'sfrwfs' / 'volume.img'
-    if out.exists():
-        return out
-    binary = FUZZ / ('make_sfrwfs_seed' + build.EXE)
-    if not binary.exists():
-        obj = OBJECTS / 'sfrwfs' / 'make_sfrwfs_seed.o'
-        plain = OBJECTS / 'sfrwfs' / 'sfrw_plain.o'
-        obj.parent.mkdir(parents=True, exist_ok=True)
-        build.run(['-target', build.HOST, '-g0', '-O2', '-Wall', '-Wextra', '-Werror',
-                   '-DSF_HOST_TEST', '-Iinclude', '-Ibuild', '-Iservices',
-                   '-c', 'tests/fuzz/make_sfrwfs_seed.c', '-o', str(obj)])
-        build.run(['-target', build.HOST, '-g0', '-O2', '-Wall', '-Wextra', '-Werror',
-                   '-DSF_HOST_TEST', '-Iinclude', '-Ibuild', '-Iservices',
-                   '-c', 'services/sfrw.c', '-o', str(plain)])
-        build.run(['-target', build.HOST, str(plain), str(obj), build.rust_lib('host'),
-                   '-o', str(binary)])
-    out.parent.mkdir(parents=True, exist_ok=True)
-    subprocess.run([str(binary), str(out)], check=True)
-    return out
-
-
 def prepare_seeds(name, spec):
     directory = SEEDS / name
     directory.mkdir(parents=True, exist_ok=True)
     for old in directory.glob('seed-*'):
         old.unlink()
-    if name == 'sfrwfs':
-        build_sfrwfs_seed()
-        return
     total = 0
     seen = set()
     index = 0

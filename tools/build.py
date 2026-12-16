@@ -13,8 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 sys.path.insert(0, str(ROOT / 'tools' / 'package'))
 from sfpack import Crypto, pack, bundle
-from mkreadfs import create as create_readfs
-from mkpersist import create as create_persist
+from mkfat import create as create_fat32
 import trust_policy
 import build_musl
 import abi_corpus
@@ -376,7 +375,7 @@ def main(policy_path=None):
     print('Building host package verifier', flush=True)
     crypto_lib = 'build/sfcrypto.so' if LINUX else 'build/sfcrypto.dll'
     # 宿主变体 Rust 静态库随 CRYPTO 一起进入 sfcrypto 动态库（sfpack 经 ctypes 调用）。
-    run(['-target', HOST, '-shared', '-O2', *(['-fPIC'] if LINUX else []), '-Iinclude', '-Ivendor/monocypher', 'tools/package/crypto_host.c', 'services/readfs.c', 'services/fs_format.c', 'services/native_image.c', *CRYPTO, rust_lib('host'), '-o', crypto_lib])
+    run(['-target', HOST, '-shared', '-O2', *(['-fPIC'] if LINUX else []), '-Iinclude', '-Ivendor/monocypher', 'tools/package/crypto_host.c', 'services/native_image.c', *CRYPTO, rust_lib('host'), '-o', crypto_lib])
     keys = ROOT / '.keys'
     keys.mkdir(exist_ok=True)
     seedfile = keys / 'development.seed'
@@ -506,8 +505,8 @@ def main(policy_path=None):
     doom_wad = ROOT / 'build' / 'doom1.wad'
     if doom_wad.exists():
         # /etc/readme.txt 让带 SF_BOOT_SELFTEST 的启动也能通过只读挂载检查；
-        # WAD 约 4 MiB，SFRFS2 单文件 8 MiB、镜像 64 MiB；只进 doom.img，不占 bundle。
-        Path('build/doom.img').write_bytes(create_readfs({'/etc/readme.txt': b'SpiritFoxOS doom disk\n',
+        # WAD 约 4 MiB，FAT32 卷 64 MiB；只进 doom.img，不占 bundle。
+        Path('build/doom.img').write_bytes(create_fat32({'/etc/readme.txt': b'SpiritFoxOS doom disk\n',
                                                           '/games/doom.sfk': doom_package,
                                                           '/games/doom1.wad': doom_wad.read_bytes()},
                                                          image_bytes=64*1024*1024, format=2))
@@ -582,11 +581,11 @@ def main(policy_path=None):
     image = link_elf('sf-time', shared + objects('time', ['services/time_main.c', 'services/time_rtc.c']), 'services/user.ld')
     packages.append(('sf-time.sfmod', pack({'module_id': 'org.spiritfox.time', 'version': '0.1.0', 'category': 'service', 'requested_caps': ['platform.rtc.trusted'], 'resource_limits': {'memory': 131072}}, image, 1, seed)))
     # sf-persist：事务卷 + 更新状态机 + 块客户端，独立地址空间（约 296 KiB 常驻）。
-    image = link_elf('sf-persist', shared + objects('persist', ['services/persist.c', 'services/persist_terminal.c', 'services/persist_idle.c', 'services/persist_snapshot.c', 'services/persist_verify.c', 'services/persist_stage.c', 'services/persist_driver_info.c', 'services/persist_metadata.c', 'services/persistence.c', 'services/txn.c', 'services/update.c', 'services/version.c', *CRYPTO], extra=USER_SECTIONS), 'services/user.ld')
+    image = link_elf('sf-persist', shared + objects('persist', ['services/persist.c', 'services/persist_terminal.c', 'services/persist_idle.c', 'services/persist_snapshot.c', 'services/persist_verify.c', 'services/persist_stage.c', 'services/persist_driver_info.c', 'services/persist_metadata.c', 'services/persistence.c', 'services/fs_driver.c', 'services/fat32.c', 'services/fat_store.c', 'services/update.c', 'services/version.c', *CRYPTO], extra=USER_SECTIONS), 'services/user.ld')
     packages.append(('sf-persist.sfmod', pack({'module_id': 'org.spiritfox.persist', 'version': '0.1.0', 'category': 'service', 'requested_caps': [], 'resource_limits': {'memory': 524288}}, image, 1, seed)))
-    # sf-fs：通用磁盘格式层（SFRFS1/SFRFS2 探测与解析）+ 文件读取服务。
+    # sf-fs：通用文件系统驱动层（FAT32）+ 命名空间与文件读取服务。
     # 块请求由 sf-init 的 broker 转发，模块自身不持有 virtio-blk 端点。
-    image = link_elf('sf-fs', shared + objects('fs', ['services/fs_main.c', 'services/namespace_runtime.c', 'services/namespace_control.c', 'services/namespace.c', 'services/fs_format.c', 'services/readfs.c', 'services/sfrw.c', *CRYPTO], extra=USER_SECTIONS), 'services/user.ld')
+    image = link_elf('sf-fs', shared + objects('fs', ['services/fs_main.c', 'services/namespace_runtime.c', 'services/namespace_control.c', 'services/namespace.c', 'services/fs_driver.c', 'services/fat32.c', *CRYPTO], extra=USER_SECTIONS), 'services/user.ld')
     packages.append(('sf-fs.sfmod', pack({'module_id': 'org.spiritfox.fs.disk', 'version': '0.1.0', 'category': 'service', 'requested_caps': [], 'resource_limits': {'memory': 2097152}}, image, 1, seed)))
     # sf-wm：有界类 niri 平铺合成器；framebuffer 由 PID1 经 SYS_FB_GRANT 授权。
     image = link_elf('sf-wm', shared + objects('wm', ['services/sf_wm.c', 'services/tiling.c', 'services/launcher.c', 'services/sfk.c', 'services/surface.c']), 'services/user.ld')
@@ -594,11 +593,10 @@ def main(policy_path=None):
     # sf-gui-probe：演示应用注册，向 WM service 端点发送 OP_WM_REGISTER 后常驻。
     image = link_elf('sf-gui-probe', shared + objects('gui-probe', ['services/sf_gui_probe.c']), 'services/user.ld')
     packages.append(('sf-gui-probe.sfmod', pack({'module_id': 'org.spiritfox.gui-probe', 'version': '0.1.0', 'category': 'service', 'requested_caps': [], 'resource_limits': {'memory': 131072}}, image, 1, seed)))
-    Path('build/storage.img').write_bytes(create_readfs(disk_files))
-    Path('build/storage-v2.img').write_bytes(create_readfs(disk_files, format=2))
-    Path('build/persistent.img').write_bytes(create_persist(disk_files))
-    # 空白可写盘：QEMU 测试以 mkfs /disk 现场格式化 SFRWFS1（4 MiB = 1024 块）。
-    Path('build/storage-rw.img').write_bytes(bytes(4*1024*1024))
+    Path('build/storage.img').write_bytes(create_fat32(disk_files))
+    Path('build/persistent.img').write_bytes(create_fat32(disk_files,generation=8))
+    # 空白可写盘：QEMU 测试以 mkfs /disk 现场建立 FAT32 双卷（128 MiB）。
+    Path('build/storage-rw.img').write_bytes(bytes(128*1024*1024))
     for name, data in packages:
         Path('build/'+name).write_bytes(data)
     Path('build/bundle.bin').write_bytes(bundle(packages))

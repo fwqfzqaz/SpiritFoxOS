@@ -42,8 +42,8 @@
 | --- | --- | --- |
 | Core 0 | 页表与地址空间、任务/线程、调度、能力句柄与 IPC、设备/IRQ/MMIO/DMA 授权、异常与 panic | 路径解析、ELF/`.sfk` 解析、CBOR、签名、文件系统、网络协议、图形协议、策略 |
 | `sf-init` | 引导、模块生命周期、依赖代次、策略与外壳、命名空间顶层编排 | 具体文件系统实现、磁盘格式、持久化状态机 |
-| `sf-fs` | 命名空间、文件对象、SFRFS/SFRWFS 解析、可写文件系统 | 块设备协议细节、驱动寄存器操作 |
-| `sf-persist` | 事务卷、A/B 更新、健康确认、回滚、密钥撤销 | 通用文件系统、命名空间 |
+| `sf-fs` | 命名空间、文件对象、通用文件系统卷（FAT32 驱动） | 块设备协议细节、驱动寄存器操作、具体磁盘格式解析 |
+| `sf-persist` | 固定文件存储、A/B 更新、健康确认、回滚、密钥撤销 | 通用文件系统驱动实现、命名空间 |
 | 驱动模块 | virtio-blk、AHCI、NVMe、xHCI、网卡；寄存器与 DMA 操作 | 文件语义、策略、内核内存管理 |
 | `sf-libsf` | 应用运行时、有界 POSIX 子集、文件 RPC 客户端 SDK | 全局状态、TLS、多库依赖、完整 POSIX |
 | `.sfk` 应用 | 业务逻辑 | 直接操作硬件、绕过能力模型 |
@@ -71,8 +71,8 @@
 | 端点槽 `SF_ENDPOINT_SLOTS` | 64 |
 | IPC 消息上限 `SF_MSG_BYTES` | 4096 B |
 | 命名空间节点 `SF_NS_NODE_MAX` | 128 |
-| SFRWFS1 卷容量 `SF_RW_MAX_BLOCKS` | 256 MiB |
-| SFRWFS1 inode `SF_RW_MAX_INODES` | 1024 |
+| FAT32 单卷容量 `SF_FS_VOLUME_SECTORS` | 64 MiB |
+| 卷内节点槽 `SF_NS_VOL_NODE_MAX` | 128 |
 | 网络连接 `SF_NET_CONN_MAX` | 8 |
 | 网络载荷 `SF_NET_CONN_PAYLOAD_MAX` | 240 B |
 | 应用镜像上限 `SF_IMAGE_MAX` | 8 MiB |
@@ -93,8 +93,8 @@
 | 能力句柄 | 每任务 32 槽；端点上限 64 | Core 0 | 按任务预算配置，保持有界 |
 | IPC | 4168 字节消息（4096 正文字节） | Core 0 | 共享内存承载大消息，保持小消息低延迟 |
 | 存储 | 块协议固定 512 B；设备逻辑扇区 512–4096 B | 驱动 + `sf-fs` | 通用可写卷 ≥ 100 GiB、≥ 100k 文件 |
-| 只读镜像 | SFRFS2 ≤ 32 MiB、≤ 48 条目、单文件 ≤ 1 MiB | `sf-fs` | 大镜像与更多条目 |
-| 可写卷 | SFRWFS1 128–65536 块 × 4 KiB（最大 256 MiB） | `sf-fs` | 更大卷、快照、配额与恢复 |
+| 系统卷 | FAT32 64 MiB，可嵌套目录与 ASCII LFN | `sf-fs` | 更大卷、UTF-8 LFN、权限模型 |
+| 持久化卷 | FAT32 64 MiB，5 × 16 KiB 固定文件 | `sf-persist` | 原子多文件提交、配额与认证存储 |
 | 网络 | 8 个连接对象、240 B 载荷、legacy virtio-net | 网络模块 | ≥ 64 连接、IPv6/DNS、现代网卡与 MSI-X |
 | 图形 | 单一 `sf-wm` 直写 framebuffer，≤ 64 MiB | `sf-wm` | 客户端 surface 协议、多窗口、文本输入 |
 | 应用 | 8 MiB 映像、8 段、32 导入 / 64 导出、单一运行时库 | 运行时 + Core 0 | ABI 1.0、更完整导出集、SDK 与包仓库 |

@@ -1,7 +1,8 @@
 #include "libsf.h"
 #include "persistence.h"
+#include "fs_driver.h"
 #include "trust.h"
-#include "txn.h"
+#include "fat_store.h"
 #include "persist_candidate.h"
 #include "persist_snapshot.h"
 #include "trust_fingerprint.h"
@@ -11,7 +12,7 @@
 /* sf-init side of the persistence split: every volume operation is a bounded
  * RPC to sf-persist.sfmod. The block driver endpoints are derived here with
  * RIGHT_DELEGATE and transferred once, so the service needs no root-only task
- * inspection and the init keeps its own original handles for readfs. */
+ * inspection and the init keeps its own original handles for the resource disk. */
 static uint32_t persist_ep,persist_reply,persist_pid;
 static uint64_t requests=0x300000000ull;
 static int uncertain_commit;
@@ -91,7 +92,7 @@ static int pf_call(SfMessage*m){
   if(sf_storage_transaction(0)){uncertain_commit=1;return SF_BAD_FORMAT;}
  }
  if(metadata&&(m->offset||m->length||m->mode||
-    (m->status?m->handle!=0:m->handle>SF_TXN_FILE_BYTES)))return SF_BAD_FORMAT;
+    (m->status?m->handle!=0:m->handle>SF_FAT_STORE_FILE_BYTES)))return SF_BAD_FORMAT;
  if(opcode==OP_PERSIST_QUIESCENT&&(m->handle||m->offset||m->length||m->mode))return SF_BAD_FORMAT;
  return(int)m->status;
 }
@@ -327,7 +328,7 @@ int sf_persist_fence_capture(uint64_t token){
   fence_capture.phase=SF_PERSIST_CAPTURE_REFUSED;return(int)m.status;
  }
  SfPersistSnapshot snapshot;memcpy(&snapshot,m.data,sizeof(snapshot));
- if(snapshot.size!=sizeof(snapshot)||snapshot.version!=1||!snapshot.generation||snapshot.notes_bytes>SF_TXN_FILE_BYTES||
+ if(snapshot.size!=sizeof(snapshot)||snapshot.version!=1||!snapshot.generation||snapshot.notes_bytes>SF_FAT_STORE_FILE_BYTES||
     memcmp(snapshot.trust_sha256,trust_digest,32))return capture_failed(SF_BAD_FORMAT);
  r=fence_context();if(r)return capture_failed(r);
  fence_capture.snapshot=snapshot;fence_capture.phase=SF_PERSIST_CAPTURE_CAPTURED;return 0;
@@ -426,7 +427,7 @@ static int idle_exchange(unsigned opcode,uint64_t id,int expected,int64_t*sent,i
     m.mode!=(m.status==0?1u:0u))return SF_BAD_FORMAT;
  return m.status==expected?0:m.status?(int)m.status:SF_BAD_FORMAT;
 }
-static int idle_verify_volume(uint64_t token,SfTxnRead read,void*context){
+static int idle_verify_volume(uint64_t token,SfFsReadSector read,void*context){
  uint64_t now=0;int r=terminal_now(&now);if(r)return r;
  if(now>UINT64_MAX-SF_PERSIST_VERIFY_NS)return SF_BAD_FORMAT;
  idle_candidate.phase=SF_PERSIST_IDLE_VERIFYING;
@@ -454,13 +455,13 @@ static int idle_verify_volume(uint64_t token,SfTxnRead read,void*context){
    unsigned used=m.status?0u:sizeof(SfPersistSnapshot);
    for(unsigned i=used;i<sizeof(m.data);i++)if(m.data[i])return SF_BAD_FORMAT;
    if(m.status)return(int)m.status;
-   if(idle_candidate.read_frames<3+SF_TXN_BANK_SECTORS||
+   if(idle_candidate.read_frames<4||
       memcmp(m.data,&fence_capture.snapshot,sizeof(SfPersistSnapshot)))return SF_BAD_FORMAT;
    memcpy(&idle_candidate.verified_snapshot,m.data,sizeof(SfPersistSnapshot));
    idle_candidate.verified=1;return 0;
   }
   if(m.mode!=1||m.status||m.length!=512||m.handle!=idle_candidate.read_frames+1u||
-     m.offset<SF_TXN_HEADER||m.offset>=SF_TXN_BANK+2*SF_TXN_BANK_SECTORS||
+     m.offset>=SF_FS_VOLUME_SECTORS||
      idle_candidate.read_frames>=SF_PERSIST_VERIFY_READS)return SF_BAD_FORMAT;
   for(unsigned i=0;i<sizeof(m.data);i++)if(m.data[i])return SF_BAD_FORMAT;
   uint64_t lba=m.offset,sequence=m.handle;uint8_t sector[512];
@@ -518,7 +519,7 @@ static int candidate_discard_current(uint64_t token,int fresh){
  r=idle_context(token);if(r)return idle_failed(r);
  idle_candidate.phase=SF_PERSIST_IDLE_CLOSED;return 0;
 }
-static int candidate_cycle(uint64_t token,SfPersistIdleSpawn spawn,void*context,SfTxnRead read,void*read_context,int hold){
+static int candidate_cycle(uint64_t token,SfPersistIdleSpawn spawn,void*context,SfFsReadSector read,void*read_context,int hold){
  if(!spawn)return SF_INVALID;
  int r=candidate_context(token);if(r)return r;
  if(read&&(fence_capture.token!=token||fence_capture.phase!=SF_PERSIST_CAPTURE_CAPTURED||
@@ -566,11 +567,11 @@ static int candidate_cycle(uint64_t token,SfPersistIdleSpawn spawn,void*context,
 int sf_persist_candidate_cycle(uint64_t token,SfPersistIdleSpawn spawn,void*context){
  return candidate_cycle(token,spawn,context,0,0,0);
 }
-int sf_persist_candidate_verify_cycle(uint64_t token,SfPersistIdleSpawn spawn,void*context,SfTxnRead read,void*read_context){
+int sf_persist_candidate_verify_cycle(uint64_t token,SfPersistIdleSpawn spawn,void*context,SfFsReadSector read,void*read_context){
  if(!read)return SF_INVALID;
  return candidate_cycle(token,spawn,context,read,read_context,0);
 }
-int sf_persist_candidate_hold(uint64_t token,SfPersistIdleSpawn spawn,void*context,SfTxnRead read,void*read_context){
+int sf_persist_candidate_hold(uint64_t token,SfPersistIdleSpawn spawn,void*context,SfFsReadSector read,void*read_context){
  if(!read)return SF_INVALID;
  return candidate_cycle(token,spawn,context,read,read_context,1);
 }
@@ -904,7 +905,7 @@ static int notes_truncate(unsigned index,uint64_t bytes){
  if(!sf_storage_writable())return SF_DEVICE_GONE;
  SfMessage m;sf_message(&m,OP_PERSIST_TRUNCATE,0);m.offset=bytes;return pf_call(&m);
 }
-/* Capture the previous external hook (readfs disk access) once, then keep the
+/* Capture the previous external hook (resource-disk access) once, then keep the
  * persistence projection installed across unmount/mount cycles. */
 static void hooks(SfNamespace*ns){
  SfNsRead previous=sf_ns_external(ns,notes_read,notes_write,notes_truncate);
@@ -914,7 +915,7 @@ static int stage(const uint8_t*bytes,size_t n){
  /* An empty upload must not turn INSTALL/REVOKE into use of an old stage. */
  if(!n)return SF_BAD_FORMAT;
  if(!bytes)return SF_INVALID;
- if(n>SF_TXN_FILE_BYTES)return SF_NO_SPACE;
+ if(n>SF_FAT_STORE_FILE_BYTES)return SF_NO_SPACE;
  const uint64_t chunk=sizeof(((SfMessage*)0)->data);
  for(uint64_t off=0;off<n;){
   SfMessage m;sf_message(&m,OP_PERSIST_STAGE,0);m.offset=off;m.length=n-off>chunk?chunk:(uint32_t)(n-off);
@@ -958,7 +959,7 @@ static long export(void*out,size_t capacity,int preview){
   int r=pf_call(&m);if(r)return r;
   /* A slot is one transaction file. Authenticate the complete chunk shape
    * before touching output, and pin its total for this bounded export. */
-  if(m.handle>SF_TXN_FILE_BYTES||(have_total&&m.handle!=total)||m.offset!=offset||m.mode)return SF_BAD_FORMAT;
+  if(m.handle>SF_FAT_STORE_FILE_BYTES||(have_total&&m.handle!=total)||m.offset!=offset||m.mode)return SF_BAD_FORMAT;
   total=m.handle;have_total=1;if(total>capacity)return SF_NO_SPACE;
   if(offset>total)return SF_BAD_FORMAT;
   uint64_t remaining=total-offset;uint32_t chunk=remaining>sizeof(m.data)?sizeof(m.data):(uint32_t)remaining;

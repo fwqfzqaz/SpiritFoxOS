@@ -1,6 +1,8 @@
 /* E1 parser test: the snapshot producer is a mock callback; this is not volume
  * or guest evidence. The parser/reply implementation is included directly. */
 #include <stdio.h>
+#include "fs_layout.h"
+#include "fat_store.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stddef.h>
@@ -17,7 +19,7 @@ static int snapshot_mock(SfPersistSnapshot*out){
  for(unsigned i=0;i<32;i++){out->files_sha256[i]=(uint8_t)(0x40+i);out->trust_sha256[i]=(uint8_t)(0x80+i);}
  switch(callback_shape){
   case 1:out->size--;break;case 2:out->version++;break;case 3:out->generation=0;break;
-  case 4:out->notes_bytes=SF_TXN_FILE_BYTES+1u;break;
+  case 4:out->notes_bytes=SF_FAT_STORE_FILE_BYTES+1u;break;
  }
  return callback_result;
 }

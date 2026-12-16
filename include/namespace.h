@@ -2,10 +2,11 @@
 #define NAMESPACE_H
 #include "sf.h"
 enum { NODE_DIR=1,NODE_FILE,NODE_PIPE,NODE_CONSOLE,NODE_DISK,NODE_PROJECTION };
-/* SFRWFS1-backed nodes encode their inode in SfNode.external with this bit.
- * UINT32_MAX is the legacy broker-backed NODE_DISK sentinel and must never be
- * classified as a formatted-volume node. */
+/* 卷内节点在 SfNode.external 中编码槽号：高位 SF_NS_RW_BIT 表示该节点由
+ * 已挂载的通用文件系统卷支撑，低 31 位是服务进程内的路径槽。UINT32_MAX
+ * 仍是旧的 broker 投影哨兵，绝不能与卷节点混淆。 */
 #define SF_NS_RW_BIT 0x80000000u
+#define SF_NS_VOL_NODE_MAX 128
 #define SF_NS_NODE_MAX 128
 /* 句柄槽号编码在低 8 位，容量上限不能超过 255。 */
 #define SF_NS_DESCRIPTION_MAX 64

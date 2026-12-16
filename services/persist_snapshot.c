@@ -1,5 +1,5 @@
 #include "persist_snapshot.h"
-#include "txn.h"
+#include "fat_store.h"
 static uint64_t limit(uint64_t now){return now>UINT64_MAX-3000000000ull?UINT64_MAX:now+3000000000ull;}
 static int spans(uintptr_t p,size_t n,uintptr_t*end){if(n>UINTPTR_MAX-p)return 0;*end=p+n;return 1;}
 int persist_snapshot_dispatch(int64_t sender,const SfMessage*m,uint64_t now,SfPersistSnapshotGet get,SfPersistSnapshot*out){
@@ -16,7 +16,7 @@ int persist_snapshot_dispatch(int64_t sender,const SfMessage*m,uint64_t now,SfPe
  if(m->h.deadline_ns>limit(now))return SF_INVALID;
  SfPersistSnapshot local;memset(&local,0,sizeof(local));int r=get(&local);
  if(r)return r>=SF_VERSION_REJECTED&&r<0?r:SF_BAD_FORMAT;
- if(local.size!=sizeof(local)||local.version!=1||!local.generation||local.notes_bytes>SF_TXN_FILE_BYTES)return SF_BAD_FORMAT;
+ if(local.size!=sizeof(local)||local.version!=1||!local.generation||local.notes_bytes>SF_FAT_STORE_FILE_BYTES)return SF_BAD_FORMAT;
  *out=local;return 0;
 }
 void persist_snapshot_reply(SfMessage*m,int status,uint64_t now,const SfPersistSnapshot*snapshot){

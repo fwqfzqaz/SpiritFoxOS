@@ -19,7 +19,7 @@ Linux 是“内核 + 约 400 个 POSIX 系统调用 + 内核内 VFS/网络/驱�
 | 原生 ABI | SfAbi 1，系统调用号 `0..45`，消息 4096 字节，句柄/能力模型 | 约 400 个系统调用，POSIX 语义，`clone/fork/execve`、信号、`uid/gid` |
 | 进程与权限 | 能力句柄（每任务上限 32）、派生/撤销、按端点授权 | 文件描述符 + DAC/MAC（LSM）、命名空间、seccomp |
 | IPC | 端点消息、能力随消息转移、撤回级联；无内核内信号机制 | 管道、Unix socket、信号、共享内存等 POSIX 机制 |
-| 文件系统 | SFRFS1/SFRFS2 只读镜像；SFRWFS1 可写（COW + 日志）；命名空间由 `sf-init`/`sf-fs` 服务实现 | VFS 抽象，ext4/btrfs/xfs 等具体文件系统 |
+| 文件系统 | 可插拔驱动接口；FAT32 双 64 MiB 卷；命名空间由 `sf-init`/`sf-fs` 服务实现 | VFS 抽象，ext4/btrfs/xfs 等具体文件系统 |
 | 应用格式 | 签名的 `.sfk` 包、`.sfmod` 模块、native 静态/relative-v1 镜像 | ELF + 动态链接器 `ld.so` |
 | 驱动模型 | 存储/USB/网络驱动为 ring 3 可加载模块，经 MMIO/DMA 授权访问硬件 | 驱动通常为内核模块，运行在内核态 |
 | 调度 | 0–3 固定优先级 + 老化，100 Hz 滴答，最多 8 个 CPU | 多种调度类（CFS/EEVDF、实时、deadline 等） |

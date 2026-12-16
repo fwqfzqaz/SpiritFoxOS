@@ -3,6 +3,7 @@
  * protocol flow only; this is not snapshot acquisition, transaction, guest,
  * signature, or disk evidence. */
 #include <limits.h>
+#include "fs_layout.h"
 #define main terminal_baseline_main
 #define SF_TEST_IDLE_OWNER
 #include "test_persist_terminal_owner.c"
@@ -49,7 +50,7 @@ static void apply_bad(SfMessage*m,unsigned field,unsigned final){
   case BAD_CAPS:m->h.cap_count=1;m->handle=0x777;break;
   case BAD_CAPS_WIDE:m->h.cap_count=2;break;
   case BAD_PAYLOAD:m->h.payload_bytes--;break;case BAD_DEADLINE:m->h.deadline_ns++;break;
-  case BAD_MODE:m->mode=final?1u:0u;break;case BAD_LBA:m->offset=final?1u:SF_TXN_BANK+2*SF_TXN_BANK_SECTORS;break;
+  case BAD_MODE:m->mode=final?1u:0u;break;case BAD_LBA:m->offset=final?1u:SF_FS_VOLUME_SECTORS;break;
   case BAD_SEQUENCE:m->handle++;break;case BAD_LENGTH:m->length--;break;
   case BAD_STATUS:m->status=1;break;case BAD_HANDLE:m->handle=1;break;
   case BAD_TAIL:m->data[final?sizeof(SfPersistSnapshot):512]=1;break;
@@ -160,7 +161,7 @@ static int64_t verify_spawn(const SfRuntimeTrust*trust,uint32_t ep,uint32_t repl
  return spawn_result;
 }
 static int verify_sector_read(void*context,uint64_t lba,uint8_t out[512]){
- (void)context;if(lba<SF_TXN_HEADER||lba>=SF_TXN_BANK+2*SF_TXN_BANK_SECTORS)return SF_INVALID;
+ (void)context;if(lba>=SF_FS_VOLUME_SECTORS)return SF_INVALID;
  if(callback_mutate){callback_mutate=0;mutate(callback_mutate_kind);}
  if(read_error)return read_error;
  sector_pattern(lba,out);return 0;
@@ -178,7 +179,7 @@ static uint64_t start_owner(unsigned frames){
  spawn_result=13;send_error=recv_error=recv_from=clock_fault=read_error=0;clock_fault_at=clock_calls=0;
  candidate_dead_at=old_not_found_after_spawn=0;fail_send_opcode=fail_send_at=fail_recv_opcode=fail_recv_at=0;
  verify_discard_bad_field=0;
- verify_lba_start=SF_TXN_HEADER;memset(&verify_last_sent,0,sizeof(verify_last_sent));
+ verify_lba_start=0u;memset(&verify_last_sent,0,sizeof(verify_last_sent));
  capture_before=fence_capture;stop_before=report(token);
  old_send_count=sends;old_recv_count=receives;old_revoke_count=revokes;
  verify_hook_enabled=1;return token;
@@ -235,7 +236,7 @@ static void preconditions(void){
 }
 
 static void frame_mutations(void){
- uint64_t low=start_owner(259);verify_lba_start=SF_TXN_HEADER-1;
+ uint64_t low=start_owner(259);verify_lba_start=SF_FS_VOLUME_SECTORS;
  CHECK(sf_persist_candidate_verify_cycle(low,verify_spawn,(void*)0x1234,verify_sector_read,0)==SF_BAD_FORMAT);
  CHECK(!verify_report(low).read_frames&&!verify_revoke_calls);stable_after_cycle(low);verify_no_retry(low);cases++;
  const unsigned mutations[]={BAD_SIZE,BAD_MAJOR,BAD_MINOR,BAD_OPCODE,BAD_FLAGS,BAD_NONCE,BAD_CAPS,

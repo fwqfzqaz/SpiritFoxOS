@@ -30,7 +30,7 @@
 #include "launch_policy.h"
 #include "linux_image.h"
 #include "linux_blobs.h"
-#include "txn.h"
+#include "fat_store.h"
 #include "emergency_console.h"
 /* 启动自检（生命周期、对象、运行时、存储、磁盘包、Linux 兼容）属于测试构建
  * 的覆盖手段，不进入产品启动路径。测试构建由 tools/test.py 打开。 */

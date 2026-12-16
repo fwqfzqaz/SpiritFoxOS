@@ -1,30 +1,9 @@
-"""Format a new 2 MiB prototype volume; never modify an existing user disk."""
-import hashlib
-import struct
-from mkreadfs import create as readfs
+"""兼容入口：生成带持久化卷的可写盘镜像。
 
-HEADER, BANK, BANK_SECTORS = 2048, 2051, 256
-
-
-def seal(sector):
-    sector[480:] = hashlib.sha256(sector[:480]).digest()
-    return sector
+卷 1 放系统资源，卷 2 预置空版本清单（generation 8），与既有持久化测试
+期望的初始代次保持一致。旧的双银行 SFTXN 格式已删除。"""
+from mkfat import create as create_fat32
 
 
-def create(files):
-    image = bytearray(readfs(files, 4096*512))
-    for i in range(len(files)):
-        off, size = struct.unpack_from('<QQ', image, 512+i*128+64)
-        if off+size > HEADER*512:
-            raise ValueError('Immutable files overlap transaction arena')
-    volume = hashlib.sha256(image[:HEADER*512]).digest()[:16]
-    header = bytearray(512)
-    struct.pack_into('<8sII16s', header, 0, b'SFTXN1\0\0', 1, 4096, volume)
-    image[HEADER*512:(HEADER+1)*512] = seal(header)
-    bank = bytearray(BANK_SECTORS*512)
-    struct.pack_into('<8sQI', bank, 0, b'SFBANK1\0', 1, 0)
-    image[BANK*512:(BANK+BANK_SECTORS)*512] = bank
-    record = bytearray(512)
-    struct.pack_into('<8sQII16s32s', record, 0, b'SFCMT1\0\0', 1, 0, 0, volume, hashlib.sha256(bank).digest())
-    image[(HEADER+1)*512:(HEADER+2)*512] = seal(record)
-    return bytes(image)
+def create(files, generation=8):
+    return create_fat32(files, generation=generation)

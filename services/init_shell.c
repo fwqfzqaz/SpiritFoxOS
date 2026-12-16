@@ -516,7 +516,7 @@ void command(char*line){
   if(!r)sf_log("truncate: OK\n");else{sf_log("truncate: failed code=");sf_number(-r);sf_log("\n");}}
  else if(!strcmp(line,"unmount /disk")){int r=sf_storage_unmount();sf_log(!r?"disk: UNMOUNTED\n":"disk: unmount refused\n");}
  else if(!strcmp(line,"mkfs /disk")){int r=sf_storage_format();if(!r)r=sf_storage_mount();if(!r)sf_log("mkfs: OK\ndisk: MOUNTED\n");else{sf_log("mkfs: failed code=");sf_number(-r);sf_log("\n");}}
- else if(!strcmp(line,"mount /disk")){int r=sf_storage_mount();if(!r&&!sf_storage_sfrw()&&sf_storage_writable()){sf_persist_attach();r=sf_persist_mount(ns);}sf_log(!r?"disk: MOUNTED\n":"disk: mount refused\n");}
+ else if(!strcmp(line,"mount /disk")){int r=sf_storage_mount();if(!r&&sf_storage_disk_readonly()&&sf_storage_writable()){sf_persist_attach();r=sf_persist_mount(ns);}sf_log(!r?"disk: MOUNTED\n":"disk: mount refused\n");}
  else if(!strcmp(line,"stop disk")){int r=sf_storage_stop();sf_log(!r?"disk: STOPPED\n":"disk: stop refused\n");}
  else if(!strcmp(line,"start disk")){int r=sf_storage_start();if(!r)sf_persist_attach();sf_log(!r?"disk: ACTIVE\n":"disk: start refused\n");}
  else if(!strcmp(line,"native-status"))native_status();

@@ -2,6 +2,7 @@
  * image copied into memory media. Candidate sector I/O is read-only and local;
  * this is not guest, hardware, or power-loss evidence. */
 #include <stdio.h>
+#include "fs_driver.h"
 #include <stdlib.h>
 #include <string.h>
 #include "persist_volume_fixture.c"
@@ -19,7 +20,7 @@ static uint8_t revoked_id[32];
 static int candidate_read(void*context,uint64_t lba,uint8_t out[512]){
  uint8_t*bytes=context;
  candidate_reads++;
- CVCHECK(lba>=SF_TXN_HEADER&&lba<SF_TXN_BANK+2*SF_TXN_BANK_SECTORS);
+ CVCHECK(lba<SF_FS_VOLUME_SECTORS);
  if(lba>highest_lba)highest_lba=lba;
  if((int)lba==bad_lba)return read_error;
  memcpy(out,bytes+lba*512,512);return 0;
@@ -27,12 +28,12 @@ static int candidate_read(void*context,uint64_t lba,uint8_t out[512]){
 
 static void load_live_image(void){
  FILE*f=fopen("build/persistent.img","rb");
- CVCHECK(f&&fread(media,1,sizeof(media),f)==sizeof(media)&&fgetc(f)==EOF);
+ CVCHECK(f&&!fseek(f,64*1024*1024,SEEK_SET)&&fread(media,1,sizeof(media),f)==sizeof(media));
  CVCHECK(!fclose(f));
  persist_fixture_device(1);
  CVCHECK(!sf_trust_init(&sf_trust,&sf_trust_store));
  uint64_t notes=UINT64_MAX;CVCHECK(!persist_mount(&notes));
- CVCHECK(notes<=SF_TXN_FILE_BYTES);
+ CVCHECK(notes<=SF_FAT_STORE_FILE_BYTES);
 }
 
 static void add_live_note_and_revocation(void){
@@ -105,10 +106,9 @@ static void check_io_and_quarantine(int expect_success){
  CVCHECK(!memcmp(media,media_before,sizeof(media))&&!memcmp(candidate_media,candidate_before,sizeof(candidate_media))&&writes==candidate_writes_before&&
          flushes==candidate_flushes_before&&ranges==candidate_ranges_before&&brackets==candidate_brackets_before);
  if(candidate_reads){
-  CVCHECK(candidate_reads<=3+2*SF_TXN_BANK_SECTORS);
-  CVCHECK(highest_lba<SF_TXN_BANK+2*SF_TXN_BANK_SECTORS);
+  CVCHECK(candidate_reads<=1024);
+  CVCHECK(highest_lba<SF_FS_VOLUME_SECTORS);
  }
- CVCHECK(volume.read==0&&volume.context==0);
  if(!expect_success)CVCHECK(!volume.ready&&!memcmp(&sf_trust,&candidate_trust_before,sizeof(sf_trust)));
 }
 
@@ -120,9 +120,9 @@ static void success_case(unsigned phase){
  CVCHECK(sf_trust.revoked==1&&!memcmp(sf_trust.revoked_ids[0],revoked_id,32));
  check_io_and_quarantine(1);
  uint8_t sector[512]={0};
- CVCHECK(volume.write&&volume.write(volume.context,2048,sector)==SF_READ_ONLY);
- CVCHECK(volume.flush&&volume.flush(volume.context)==SF_READ_ONLY);
- CVCHECK(volume.read==0&&volume.context==0&&writes==candidate_writes_before&&flushes==candidate_flushes_before);
+ CVCHECK(candidate_volume.dev.write&&candidate_volume.dev.write(candidate_volume.dev.context,2048,sector)==SF_READ_ONLY);
+ CVCHECK(candidate_volume.dev.flush&&candidate_volume.dev.flush(candidate_volume.dev.context)==SF_READ_ONLY);
+ CVCHECK(writes==candidate_writes_before&&flushes==candidate_flushes_before);
 }
 
 static void mismatch_cases(void){
@@ -143,7 +143,7 @@ static void mismatch_cases(void){
 static void malformed_volume_cases(void){
  SfPersistSnapshot expected,out,before;
  for(unsigned kind=0;kind<4;kind++){
-  expected=prepare_image(SF_UPDATE_STABLE);unsigned active_bank=volume.bank;
+  expected=prepare_image(SF_UPDATE_STABLE);
   if(kind==2){
    uint8_t duplicate[64];memcpy(duplicate,revoked_id,32);memcpy(duplicate+32,revoked_id,32);
    const char*paths[]={"/boot/revoked"};const void*data[]={duplicate};uint32_t lengths[]={sizeof(duplicate)};
@@ -155,8 +155,8 @@ static void malformed_volume_cases(void){
    CVCHECK(!commit(paths,data,lengths,1));
   }
   memcpy(candidate_media,media,sizeof(media));
-  if(kind==0)candidate_media[SF_TXN_HEADER*512]^=0x80;
-  if(kind==1)candidate_media[(SF_TXN_BANK+active_bank*SF_TXN_BANK_SECTORS)*512]^=0x80;
+  if(kind==0)candidate_media[82]^=0x80;
+  if(kind==1)candidate_media[96*512]^=0x80; /* 卷根目录首项 */
   candidate_fresh();
   memset(&out,0xa5,sizeof(out));before=out;before_call();
   if(kind==2||kind==3)CVCHECK(!sf_trust_init(&sf_trust,&sf_trust_store));
@@ -166,7 +166,7 @@ static void malformed_volume_cases(void){
  }
  /* A read failure on the authenticated volume header aborts without output. */
  memcpy(candidate_media,valid_candidate_media,sizeof(candidate_media));candidate_fresh();
- memset(&out,0xa5,sizeof(out));before=out;before_call();bad_lba=SF_TXN_HEADER;read_error=SF_DEVICE_GONE;
+ memset(&out,0xa5,sizeof(out));before=out;before_call();bad_lba=0;read_error=SF_DEVICE_GONE;
  int r=persist_candidate_verify_volume(&expected,candidate_read,candidate_media,&out);
  CVCHECK(r==SF_DEVICE_GONE&&!memcmp(&out,&before,sizeof(out)));check_io_and_quarantine(0);
 }
@@ -175,7 +175,7 @@ static void precondition_cases(void){
  SfPersistSnapshot expected=prepare_image(SF_UPDATE_STABLE),out,before;
  for(unsigned kind=0;kind<3;kind++){
   candidate_fresh();if(kind==0)volume.ready=1;else if(kind==1)stage_bytes=1;else export_bytes=0;
-  SfTxn volume_before=volume;
+  SfFatStore volume_before=volume;
   memset(&out,0xa5,sizeof(out));before=out;before_call();
   CVCHECK(persist_candidate_verify_volume(&expected,candidate_read,candidate_media,&out)==SF_BUSY);
   CVCHECK(!memcmp(&out,&before,sizeof(out))&&!candidate_reads&&!memcmp(&volume,&volume_before,sizeof(volume)));

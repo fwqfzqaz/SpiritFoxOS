@@ -32,7 +32,8 @@ ABI 原值保留，当前 646 项。控制通道由 Root 创建且不委派给�
 持有原文件 RPC 能力，不能借私有操作号直接操作 Fs。Root 从认证应用 PID 选择 uid/gid/
 委派根，Fs 在此可信控制通道中执行同一套路径和权限规则。
 
-普通磁盘文件由 Fs 经 SFRFS1/SFRFS2 读取，每次读取（含定位 EOF）先回调 Root 检查驱动
+普通磁盘文件由 Fs 通过通用卷接口从 FAT32 卷读取；每次读取（含定位 EOF）先回调 Root
+检查驱动
 存活。只有保留索引 UINT32_MAX 的笔记读写/截断返回 Root 的持久化适配器；普通磁盘索引
 不允许通过该回调，防止重入同一 Fs。控制台、动态投影、挂载租约仍由 Root 提供。
 `/dev/console` 的写路径保持 Root 提供的单次回调；读路径新增
@@ -140,7 +141,7 @@ sf-init 在创建进程前验证目录、保留打开描述和挂载引用；包
 
 同一目录反复打开文件得到独立偏移；dup 仍共享一个打开描述。打开子目录后再相对打开，继续执行权限衰减。读取、写入与列目录在使用句柄时也检查权限，不靠隐藏路径替代授权。
 
-`OP_CREATE` 只在委派目录内创建普通文件：父句柄必须带 `OPEN_WRITE`，文件名为单层扁平名，已存在返回 `SF_BUSY`；不提供 `mkdir`、`O_CREAT` 或 `O_TRUNC` 语义。控制层把该请求翻译为命名空间 `OP_NS_CREATEAT=230`，服务端在挂载到可写卷的目录上先落盘创建 inode、再以 `OPEN_WRITE`（并按委派读位追加载位）打开新句柄；落盘失败时不写入命名空间节点，树里不会留下半成品。
+`OP_CREATE` 只在委派目录内创建普通文件：父句柄必须带 `OPEN_WRITE`，文件名为单层扁平名，已存在返回 `SF_BUSY`；不提供 `mkdir`、`O_CREAT` 或 `O_TRUNC` 语义。控制层把该请求翻译为命名空间 `OP_NS_CREATEAT=230`，服务端在挂载到可写卷的目录上先落盘创建目录项、再以 `OPEN_WRITE`（并按委派读位追加载位）打开新句柄；落盘失败时不写入命名空间节点，树里不会留下半成品。
 
 ### 所有者与模式权限
 
@@ -161,7 +162,7 @@ sf-init 在创建进程前验证目录、保留打开描述和挂载引用；包
 
 `tests/host/test_openat.c` 直接链接真实命名空间实现，108 条检查覆盖目录类型、相对路径、所有者与 generation、权限衰减、Unicode/长度边界、独立和共享偏移、父关闭、进程回收、排空拒绝、描述与退休句柄容量，以及失败时挂载引用不泄漏。
 
-`tests/host/test_namespace_mutations.c` 与 `test_namespace_control.c` 覆盖 `OP_NS_CREATEAT` 的两层路径：只读父句柄/逃逸路径/缺失父目录拒绝、成功创建后的类型与读写位、重复创建 `SF_BUSY`，以及客户端 `sf_nsc_createat` 的句柄提交；`test_file_rpc.c` 覆盖 `OP_CREATE` 的平坦名、模式与只读根拒绝；`test_launch_policy.c` 验证读/写位分别要求 `namespace.read` 与 `namespace.write`。`tests/qemu/qemu_workload_test.py` 在真实可写卷上跑完整的创建、追加与枚举。
+`tests/host/test_namespace_mutations.c` 与 `test_namespace_control.c` 覆盖 `OP_NS_CREATEAT` 的两层路径：只读父句柄/逃逸路径/缺失父目录拒绝、成功创建后的类型与读写位、重复创建 `SF_BUSY`，以及客户端 `sf_nsc_createat` 的句柄提交；`test_file_rpc.c` 覆盖 `OP_CREATE` 的平坦名、模式与只读根拒绝；`test_launch_policy.c` 验证读/写位分别要求 `namespace.read` 与 `namespace.write`。`tests/host/test_namespace_fat32.c` 在真实 FAT32 卷上跑创建、追加、重命名与枚举；`tests/qemu/qemu_workload_test.py` 在真实可写卷上跑完整流程。
 
 包测试增加签名请求能力用例，验证十种数组/类型/精确匹配情况以及错误公钥拒绝。`tests/qemu/qemu_openat_test.py` 在 legacy 和 VT-d/modern 各启动一个真实 VM：普通运行拒绝目录访问，显式运行成功，连续 40 次故意遗留文件句柄仍可卸载，页故障/超时回收后驱动可重启并重新读取。已有可写盘安全 VM 另验证 `/persist/notes` 的只读委派、盘字节不变及驱动死亡后的读失败。
 
@@ -279,23 +280,27 @@ NODE_DISK 通过 `external_truncate(index, length)` 回调处理，回调只有�
 
 ### 持久化与恢复
 
-`sf_txn_resize` 与实际用户态服务共用同一事务引擎。它保留新旧长度公共前缀，把扩展部分初始化为零，然后调用现有双银行快照提交；格式和配额不变。暂存数据在 commit 重建银行之前复制到 next 状态，不依赖旧尾部残留为零。
+`sf_fat_store_resize` 保留新旧长度公共前缀，扩展部分初始化为零，然后提交同一组
+固定文件与 `/boot/gen` 清单。卷内不存在该键时按空文件处理。
 
-已挂载卷中的同长度请求直接成功，不写盘、不 flush、不提高 generation；尚不存在的空事务键视为适配器的空文件，截断到 0 也不改盘。设备死亡或卷已关闭时仍拒绝操作，不能用幂等请求绕过失效检查。
+同长度请求直接成功，不写盘、不 flush、不提高 generation；设备死亡或卷已关闭时
+仍拒绝操作，不能用幂等请求绕过失效检查。
 
-改变长度持有真实 dirty 引用，最后一次 flush 成功后才公布内存状态和节点长度。任何写/flush 失败返回 SF_COMMIT_UNCERTAIN，并停止该卷后续读写与截断；dirty 引用仍被释放，关闭文件后可卸载。重挂载只能恢复完整旧文件或完整新文件；错误本身不保证新文件一定未落盘。失败时命名空间暂留原长度，但数据访问已被关闭，恢复时重新构造节点。
+改变长度持有真实 dirty 引用，提交成功后才公布内存状态和节点长度。任何写/flush
+失败返回 `SF_COMMIT_UNCERTAIN`，并停止该卷后续读写与截断；dirty 引用仍被释放，
+关闭文件后可卸载。与旧双银行不同，FAT32 不保留旧快照，因此崩溃后不保证恢复旧值；
+错误本身也不保证新内容未落盘。失败时命名空间暂留原长度，恢复时重新构造节点。
 
-笔记操作不会修改应用槽、更新记录或已确认版本。银行仍是整个卷的快照；旧银行可能保留旧内容，因此截断不是安全擦除。未来损坏导致回退旧的完整快照时，笔记也按该快照恢复。本轮没有改变既有回放/损坏恢复边界，也没有物理断电证明。
+笔记操作不会修改应用槽、更新记录或已确认版本。已删除的空间可能仍留在磁盘空闲簇，
+截断不是安全擦除；整盘旧镜像回放也不在防护范围内。
 
 ### 验证入口
 
-- `tests/host/test_truncate.c`：83 条命名空间检查，覆盖写权限/类型、所有者与 generation、缩短/补零/空洞、偏移与 dup、容量、后端失败和节点长度只在成功后更新。
-- `tests/host/test_resize_txn.c`：真实 resize 与事务引擎执行缩短、扩展、清空、首次扩展四种转换，每种覆盖 261 个写/flush 边界 × 三种故障模式，共 3132 个故障场景。验证恢复长度、字节、零区、同长度不改盘和三个独立保护文件。
-- `tests/qemu/qemu_truncate_test.py`：legacy 与 VT-d/modern 各八次真实 VM 启动。验证缩短、零扩展、清空、最大容量、重启、同长度与非法请求不改盘、只读应用 RPC 拒绝、应用槽和选择器不变，以及实际 OUT/FLUSH EIO 和银行中段写入时终止 VM 后恢复。
-
-完整套件继续由 `python3 tools/test.py --skip-build` 运行，增加到 95 次 VM 启动。发布门要求 `truncate_host_assertions=83`、`resize_fault_scenarios=3132`、`truncate_qemu=true` 以及全部已有标记和精确镜像摘要。
-
-最终产品源码构建后完整回归通过（386.03 秒），实际日志计数为 95 个 VM，输出 `build/truncate-final-test.txt`。新增事务测试完成 474481 条内部检查及上述 3132 个有界故障场景；缺少本轮标记的旧结果被打包门拒绝。
+- `tests/host/test_truncate.c`：命名空间层写权限/类型、所有者与 generation、缩短/
+  补零/空洞、偏移与 dup、容量、后端失败和节点长度只在成功后更新。
+- `tests/host/test_fat32.c`：真实 FAT32 卷上的缩短、扩展补零、同长度不写盘。
+- `tests/qemu/qemu_truncate_test.py`：legacy 与 VT-d/modern 下的缩短、零扩展、
+  清空、重启与只读应用 RPC 拒绝，以及实际 OUT/FLUSH EIO。
 
 ## 文件入口对附加能力的所有权（2026-11-13）
 

@@ -3,6 +3,8 @@
 #define main terminal_baseline_main
 #define SF_TEST_IDLE_OWNER
 #include "test_persist_terminal_owner.c"
+#include "fs_layout.h"
+#include "fat_store.h"
 #undef SF_TEST_IDLE_OWNER
 #undef main
 #include "../../services/persist_snapshot.h"
@@ -39,7 +41,7 @@ static void capture_fill_reply(SfMessage*m){
   case 20:((SfPersistSnapshot*)m->data)->size--;break;
   case 21:((SfPersistSnapshot*)m->data)->version++;break;
   case 22:((SfPersistSnapshot*)m->data)->generation=0;break;
-  case 23:((SfPersistSnapshot*)m->data)->notes_bytes=SF_TXN_FILE_BYTES+1u;break;
+  case 23:((SfPersistSnapshot*)m->data)->notes_bytes=SF_FAT_STORE_FILE_BYTES+1u;break;
   case 24:((SfPersistSnapshot*)m->data)->trust_sha256[0]^=1;break;
   case 25:m->data[sizeof(SfPersistSnapshot)]=1;break;
  }

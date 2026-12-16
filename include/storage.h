@@ -2,7 +2,8 @@
 #define SF_STORAGE_H
 #include "manager.h"
 #include "namespace.h"
-#include "readfs.h"
+#include "fs_driver.h"
+#include "fs_layout.h"
 typedef int (*SfModuleSpawn)(const char*,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t);
 #define SF_STORAGE_SNAPSHOT_BYTES (128u*1024u)
 void sf_storage_init(SfManager*,SfNamespace*,SfModuleSpawn);
@@ -14,10 +15,10 @@ int sf_storage_namespace_crash(void);
 int sf_storage_start(void);
 int sf_storage_restart_next(void);
 int sf_storage_mount(void);
-/* mkfs the attached writable device as SFRWFS1; only accepts a blank disk. */
+/* 在可写设备上建立 FAT32 双卷（/disk 与 /persist），只接受空白磁盘。 */
 int sf_storage_format(void);
-/* Nonzero once the mounted volume is SFRWFS1 rather than a read-only SFRFS*. */
-int sf_storage_sfrw(void);
+/* 已挂载且以只读方式使用（资源盘）时返回非零。 */
+int sf_storage_disk_readonly(void);
 int sf_storage_unmount(void);
 int sf_storage_stop(void);
 long sf_storage_load(const char*,void*,size_t);

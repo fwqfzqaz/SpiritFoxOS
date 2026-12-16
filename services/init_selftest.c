@@ -198,7 +198,7 @@ static int namespace_probe_wait(uint32_t pid){
  }return SF_TIMEOUT;
 }
 static int transaction_fingerprint(uint8_t out[96]){
- uint8_t*buffer=sf_storage_scratch();unsigned first=SF_TXN_HEADER,end=SF_TXN_BANK+2*SF_TXN_BANK_SECTORS;
+ uint8_t*buffer=sf_storage_scratch();unsigned first=SF_FS_PERSIST_LBA,end=first+SF_STORAGE_SNAPSHOT_BYTES/512;
  for(unsigned group=0;group<3;group++){
   unsigned count=end-first;if(count>SF_STORAGE_SNAPSHOT_BYTES/512)count=SF_STORAGE_SNAPSHOT_BYTES/512;
   for(unsigned i=0;i<count;i++){int r=sf_storage_sector_read(0,first+i,buffer+i*512);if(r)return r;}
@@ -628,7 +628,7 @@ static void persist_terminal_test(const char*mode){
   if(hold){
    TERMINAL_CHECK(!idle_result&&!held_candidate_token&&idle.phase==SF_PERSIST_IDLE_PREPARED&&idle.verified&&
                   idle.probe_accepted&&idle.guard_denied&&!idle.discard_accepted&&!idle.death_confirmed&&!idle.retired&&
-                  idle.read_frames>=3+SF_TXN_BANK_SECTORS&&idle.read_frames<=SF_PERSIST_VERIFY_READS&&
+                  idle.read_frames>=4&&idle.read_frames<=SF_PERSIST_VERIFY_READS&&
                   !memcmp(&idle.verified_snapshot,&capture.snapshot,sizeof(capture.snapshot))&&
                   sf_sys(SYS_TASK_STATUS,idle.pid,0,0)==SF_TASK_RUNNING&&sf_task_cap_usage(1)==caps+2);
    held_candidate_token=token;sf_log("PERSIST CANDIDATE HELD\n");
@@ -650,7 +650,7 @@ static void persist_terminal_test(const char*mode){
    TERMINAL_CHECK(!idle_result&&idle.phase==SF_PERSIST_IDLE_CLOSED&&idle.probe_accepted&&idle.guard_denied&&idle.discard_accepted&&
                   idle.death_confirmed&&idle.retired&&!idle.task_status&&!idle.revoke_ep_result&&!idle.revoke_reply_result&&sf_task_cap_usage(1)==caps);
    if(idle_delay)TERMINAL_CHECK(idle.observations>1);
-   if(verify)TERMINAL_CHECK(idle.verified&&idle.read_frames>=3+SF_TXN_BANK_SECTORS&&
+   if(verify)TERMINAL_CHECK(idle.verified&&idle.read_frames>=4&&
                            idle.read_frames<=SF_PERSIST_VERIFY_READS&&!memcmp(&idle.verified_snapshot,&capture.snapshot,sizeof(capture.snapshot)));
    sf_log("PERSIST CANDIDATE IDLE PASSED\n");
    if(verify)sf_log("PERSIST CANDIDATE VERIFY PASSED\n");

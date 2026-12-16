@@ -70,9 +70,9 @@ long sf_main(const SfBootArgs*a,size_t size){
 
  int storage=sf_storage_start();if(!storage)for(;;){storage=sf_storage_mount();if(!storage)break;int next=sf_storage_restart_next();if(next){storage=next;break;}storage=0;}
  if(storage){sf_log("STORAGE UNAVAILABLE code=");sf_number(-storage);sf_log("\n");}
- else if(!sf_storage_sfrw()){
+ else {
 #if SF_BOOT_SELFTEST
-  sf_selftest_storage();
+  if(sf_storage_disk_readonly())sf_selftest_storage();
 #endif
   if(sf_storage_writable()){int r=sf_persist_start(spawn_storage_package);if(r){sf_log("PERSIST SPAWN FAILED code=");sf_number(-r);sf_log("\n");}r=sf_persist_mount(ns);if(r){sf_log("PERSIST UNAVAILABLE code=");sf_number(-r);sf_log("\n");}
 #if SF_BOOT_SELFTEST
@@ -80,7 +80,7 @@ long sf_main(const SfBootArgs*a,size_t size){
 #endif
 }
 #if SF_BOOT_SELFTEST
-  sf_selftest_disk_packages();
+  if(sf_storage_disk_readonly())sf_selftest_disk_packages();
 #endif
  }
  {int net=net_start();if(!net)sf_log("net: READY\n");else if(net!=SF_NOT_FOUND){sf_log("NET UNAVAILABLE code=");sf_number(-net);sf_log("\n");}}
@@ -88,7 +88,7 @@ long sf_main(const SfBootArgs*a,size_t size){
  sf_assert(!sf_supervisor_init(&echo_watch,3,25,1000),"echo restart policy configured");sf_supervisor_enable(&echo_watch,sf_ticks(),1);echo_health_at=echo_after(sf_ticks(),100);
  sf_assert(!sf_supervisor_init(&native_watch,3,25,1000),"native restart policy configured");sf_supervisor_enable(&native_watch,sf_ticks(),1);native_health_at=echo_after(sf_ticks(),100);
 #if SF_BOOT_SELFTEST
- sf_selftest_linux(storage==0&&!sf_storage_sfrw());
+ sf_selftest_linux(storage==0&&sf_storage_disk_readonly());
 #endif
  boot_splash();
  sf_log("BOOT TESTS PASSED\nSpiritFoxOS ready. Type help.\n");prompt();char line[192]={0};unsigned used=0;

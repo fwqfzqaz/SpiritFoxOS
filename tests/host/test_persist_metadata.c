@@ -1,4 +1,6 @@
 #include <stdio.h>
+#include "fs_layout.h"
+#include "fat_store.h"
 #include <stdlib.h>
 #include <string.h>
 #define LIBSF_H
@@ -27,7 +29,7 @@ static uint32_t read_limit=UINT32_MAX;
 static unsigned exchanges,mutate_call,cap_sends,input_closes,reply_closes;
 static uint64_t export_size;
 static size_t staged_end;
-static uint8_t chunk_data[SF_TXN_FILE_BYTES],staged_data[SF_TXN_FILE_BYTES];
+static uint8_t chunk_data[SF_FAT_STORE_FILE_BYTES],staged_data[SF_FAT_STORE_FILE_BYTES];
 static SfMessage reply;
 static SfNamespace fresh,copy;
 #define CHECK(c) do{checks++;if(!(c)){fprintf(stderr,"PERSIST METADATA FAIL line %d: %s\n",__LINE__,#c);exit(1);}}while(0)
@@ -53,11 +55,11 @@ static long sf_send(uint32_t h,SfMessage*m){
   if(reply.length>read_limit)reply.length=read_limit;
   for(unsigned i=0;i<reply.length;i++)reply.data[i]=(uint8_t)(m->offset+i);
  }else if(m->h.opcode==OP_PERSIST_STAGE){
-  CHECK(exchanges<=SF_TXN_FILE_BYTES/SF_MSG_BYTES+1); /* Bound a stalled-progress regression. */
+  CHECK(exchanges<=SF_FAT_STORE_FILE_BYTES/SF_MSG_BYTES+1); /* Bound a stalled-progress regression. */
   CHECK(m->offset<=sizeof(staged_data)&&m->length<=sizeof(staged_data)-m->offset&&m->length<=sizeof(m->data));
   memcpy(staged_data+m->offset,m->data,m->length);staged_end=(size_t)m->offset+m->length;reply.status=0;
  }else if(m->h.opcode==OP_PERSIST_PACKAGE||m->h.opcode==OP_PERSIST_PREVIEW){
-  CHECK(exchanges<=SF_TXN_FILE_BYTES/SF_MSG_BYTES+1);
+  CHECK(exchanges<=SF_FAT_STORE_FILE_BYTES/SF_MSG_BYTES+1);
   CHECK(m->offset<=sizeof(chunk_data));uint64_t left=m->offset<export_size?export_size-m->offset:0;
   reply.handle=export_size;reply.length=left>sizeof(m->data)?sizeof(m->data):(uint32_t)left;reply.status=0;
   CHECK(reply.length<=sizeof(chunk_data)-m->offset);if(reply.length)memcpy(reply.data,chunk_data+m->offset,reply.length);
@@ -120,9 +122,9 @@ static void chunk_reply_tests(void){
  /* The preceding dirty tests intentionally changed the bracket counter.
   * Snapshot immediately before this new no-I/O/cache/trust-change scope. */
  persist_fixture_snapshot();
- uint8_t out[SF_TXN_FILE_BYTES+2],expected[sizeof(out)];
+ uint8_t out[SF_FAT_STORE_FILE_BYTES+2],expected[sizeof(out)];
  for(unsigned i=0;i<sizeof(chunk_data);i++)chunk_data[i]=(uint8_t)(i*29u+i/257u);
- const size_t sizes[]={0,1,SF_MSG_BYTES-1,SF_MSG_BYTES,SF_MSG_BYTES+1,2*SF_MSG_BYTES,SF_TXN_FILE_BYTES};
+ const size_t sizes[]={0,1,SF_MSG_BYTES-1,SF_MSG_BYTES,SF_MSG_BYTES+1,2*SF_MSG_BYTES,SF_FAT_STORE_FILE_BYTES};
  for(unsigned i=0;i<sizeof(sizes)/sizeof(*sizes);i++){
   reset();memset(staged_data,0xcc,sizeof(staged_data));CHECK(stage(chunk_data,sizes[i])==(sizes[i]?0:SF_BAD_FORMAT));CHECK(staged_end==sizes[i]);
   CHECK(!memcmp(staged_data,chunk_data,sizes[i]));CHECK(exchanges==(sizes[i]+SF_MSG_BYTES-1)/SF_MSG_BYTES);
@@ -136,7 +138,7 @@ static void chunk_reply_tests(void){
  }
  reset();send_error=SF_WOULD_BLOCK;unsigned before=recvs;CHECK(stage(chunk_data,1)==SF_WOULD_BLOCK&&recvs==before);
  reset();recv_error=SF_TIMEOUT;CHECK(stage(chunk_data,1)==SF_TIMEOUT&&exchanges==1&&!sf_persist_uncertain());
- reset();before=sends;CHECK(stage(0,0)==SF_BAD_FORMAT&&stage(0,1)==SF_INVALID&&stage(chunk_data,SF_TXN_FILE_BYTES+1)==SF_NO_SPACE&&sends==before);
+ reset();before=sends;CHECK(stage(0,0)==SF_BAD_FORMAT&&stage(0,1)==SF_INVALID&&stage(chunk_data,SF_FAT_STORE_FILE_BYTES+1)==SF_NO_SPACE&&sends==before);
  for(int e=SF_INVALID;e>=SF_VERSION_REJECTED;e--){reset();semantic=e;CHECK(stage(chunk_data,1)==e&&exchanges==1&&!sf_persist_uncertain());}
  for(unsigned preview=0;preview<2;preview++){
   for(unsigned i=0;i<sizeof(sizes)/sizeof(*sizes);i++)for(unsigned extra=0;extra<2;extra++){
@@ -147,18 +149,18 @@ static void chunk_reply_tests(void){
   const unsigned bad[]={1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,20,21,22,23,24,25,26,28,29,30,31,32};
   for(unsigned i=0;i<sizeof(bad)/sizeof(*bad);i++){
    reset();export_size=2*SF_MSG_BYTES;corrupt=bad[i];unsigned oldclose=closes;memset(out,0xcc,sizeof(out));memcpy(expected,out,sizeof(out));
-   CHECK(export(out+1,SF_TXN_FILE_BYTES,(int)preview)==(stale_case(corrupt)?SF_STALE_HANDLE:SF_BAD_FORMAT));
+   CHECK(export(out+1,SF_FAT_STORE_FILE_BYTES,(int)preview)==(stale_case(corrupt)?SF_STALE_HANDLE:SF_BAD_FORMAT));
    CHECK(!memcmp(out,expected,sizeof(out))&&exchanges==1);CHECK(closes==oldclose+(corrupt==18||corrupt==30||corrupt==31));
   }
   const unsigned later[]={1,2,18,23,25,27,28,29,30,31,34};
   for(unsigned i=0;i<sizeof(later)/sizeof(*later);i++){
    reset();export_size=2*SF_MSG_BYTES;corrupt=later[i];mutate_call=2;unsigned oldclose=closes;
    memset(out,0xcc,sizeof(out));memset(expected,0xcc,sizeof(expected));memcpy(expected+1,chunk_data,SF_MSG_BYTES);
-   CHECK(export(out+1,SF_TXN_FILE_BYTES,(int)preview)==(corrupt==34?SF_TIMEOUT:stale_case(corrupt)?SF_STALE_HANDLE:SF_BAD_FORMAT));
+   CHECK(export(out+1,SF_FAT_STORE_FILE_BYTES,(int)preview)==(corrupt==34?SF_TIMEOUT:stale_case(corrupt)?SF_STALE_HANDLE:SF_BAD_FORMAT));
    CHECK(!memcmp(out,expected,sizeof(out))&&exchanges==2);CHECK(closes==oldclose+(corrupt==18||corrupt==30||corrupt==31));CHECK(!sf_persist_uncertain());
   }
   reset();export_size=1;memset(out,0xcc,sizeof(out));memcpy(expected,out,sizeof(out));CHECK(export(out,0,(int)preview)==SF_NO_SPACE&&!memcmp(out,expected,sizeof(out)));
-  reset();export_size=SF_TXN_FILE_BYTES+1;CHECK(export(out,SF_TXN_FILE_BYTES,(int)preview)==SF_BAD_FORMAT);
+  reset();export_size=SF_FAT_STORE_FILE_BYTES+1;CHECK(export(out,SF_FAT_STORE_FILE_BYTES,(int)preview)==SF_BAD_FORMAT);
   reset();before=sends;CHECK(export(0,1,(int)preview)==SF_INVALID&&sends==before);CHECK(export(0,0,(int)preview)==0);
   for(int e=SF_INVALID;e>=SF_VERSION_REJECTED;e--){
    reset();semantic=e;export_size=1;memset(out,0xcc,sizeof(out));memcpy(expected,out,sizeof(out));

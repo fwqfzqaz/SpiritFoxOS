@@ -93,7 +93,6 @@ def main():
             problems.append('缺少足迹基线: ' + str(error))
         else:
             problems += footprint.check(current_footprint, footprint_baseline)
-            problems += footprint.sfrw2_problems()
             checked += 2
     elif args.footprint_only:
         problems.append('缺少足迹测量：先运行 tools/limits.py --footprint-only')

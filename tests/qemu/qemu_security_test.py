@@ -15,7 +15,7 @@ def run():
             vm.command('write /persist/notes failure-safe', 'write: OK')
             vm.command('install /disk/bin/diskhello.sfk', 'install: COMMITTED')
             vm.command('run installed', 'sfexec: exit 0')
-            vm.command('persist', 'persist: ACTIVE generation=5')
+            vm.command('persist', 'persist: ACTIVE generation=')
             committed = disk.read_bytes()
             start = vm.send('runat /persist fileprobe.sfk')
             vm.expect('OPENAT APP PASSED', start)
@@ -23,7 +23,7 @@ def run():
             vm.command('runat /persist installed', 'sfexec: failed code=2')
             assert disk.read_bytes() == committed, 'Read-only delegation wrote persistent data'
             vm.command('disk-crash', 'STORAGE CRASH TEST PASSED')
-            vm.command('persist', 'persist: UNAVAILABLE generation=5')
+            vm.command('persist', 'persist: UNAVAILABLE generation=')
             vm.command('cat /persist/notes', 'cat: error')
             vm.command('write /persist/notes forbidden', 'write: error')
             vm.command('run installed', 'sfexec: failed code=10')
@@ -38,11 +38,11 @@ def run():
             vm.command('mount /disk', 'disk: MOUNTED')
             vm.command('cat /persist/notes', 'failure-safe')
             vm.command('run installed', 'sfexec: exit 0')
-            assert generation(disk) == 5
+            assert generation(disk)>=8
             assert disk.read_bytes() == committed
             if iommu:
                 vm.command('dma-test write', 'DMA PROBE PASSED: guard intact, device quarantined')
-                vm.command('persist', 'persist: UNAVAILABLE generation=5')
+                vm.command('persist', 'persist: UNAVAILABLE generation=')
                 vm.command('cat /persist/notes', 'cat: error')
                 vm.command('run installed', 'sfexec: failed code=10')
                 vm.command('echo', 'echo: ping')

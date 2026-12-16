@@ -135,7 +135,7 @@ jobs:
 
 ## Fuzz nightly
 
-源文件：[fuzz-nightly.yml](../../.github/workflows/fuzz-nightly.yml)。每天定时或手动触发，矩阵并行三个目标（`package` / `linux_image` / `sfrwfs`），构建后各跑 15 分钟覆盖引导搜索，并上传 `build/fuzz/corpus/` 与 `build/fuzz/crashes/`。PR 侧只跑 `python3 tools/fuzz.py --smoke`（每目标 20 秒）与集成回归 `tests/integration/test_fuzz_corpus.py`（回放固化语料 + 每目标 2 秒）。
+源文件：[fuzz-nightly.yml](../../.github/workflows/fuzz-nightly.yml)。每天定时或手动触发，矩阵并行两个目标（`package` / `linux_image`），构建后各跑 15 分钟覆盖引导搜索，并上传 `build/fuzz/corpus/` 与 `build/fuzz/crashes/`。PR 侧只跑 `python3 tools/fuzz.py --smoke`（每目标 20 秒）与集成回归 `tests/integration/test_fuzz_corpus.py`（回放固化语料 + 每目标 2 秒）。
 
 ## 本地等价命令
 

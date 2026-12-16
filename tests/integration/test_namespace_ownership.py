@@ -50,14 +50,14 @@ class NamespaceOwnership(unittest.TestCase):
         self.assertLess(self.root['objects']['frontend'],16*1024)
         self.assertNotIn('frontend',self.fs['objects'])
 
-    def test_transaction_state_only_in_persist(self):
+    def test_store_state_only_in_persist(self):
         self.assertNotIn('volume',self.root['objects']);self.assertNotIn('volume',self.fs['objects'])
-        self.assertGreater(self.persist['objects']['volume'],256*1024)
+        self.assertGreater(self.persist['objects']['volume'],64*1024)
 
-    def test_root_has_no_parser_or_transaction_machine(self):
-        for symbol in ('sf_readfs_read','sf_fs_mount_auto','sf_txn_commit','persist_mount','sf_update_begin'):
+    def test_root_has_no_parser_or_store(self):
+        for symbol in ('sf_fat32_ops','sf_fs_mount','sf_fat_store_commit','persist_mount','sf_update_begin'):
             self.assertNotIn(symbol,self.root['functions'])
-        self.assertIn('sf_fs_mount_auto',self.fs['functions'])
+        self.assertIn('sf_fs_mount',self.fs['functions'])
         self.assertIn('sf_txn_commit',self.persist['functions'])
 
     def test_writable_budget_and_load_staging(self):

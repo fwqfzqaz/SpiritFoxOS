@@ -32,10 +32,8 @@
 - [账户与多用户会话](architecture/SESSIONS.md)：构建期账户、有界会话、身份传播与管理员命令门。
 - [管理器身份与装载策略](architecture/MANAGER_POLICY.md)：私有控制台授权、启动身份快照与独立包装载准入。
 - [有界图形切片](architecture/GRAPHICS.md)：framebuffer 授权、类 niri 平铺布局、`sf-wm` 合成器与 `gui` 命令。
-- [存储协议与磁盘格式](architecture/STORAGE.md)：SFRFS1/SFRFS2、SFRWFS1、sf-fs 文件服务、virtio-blk/AHCI/NVMe 与只读区域。
+- [存储协议与文件系统](architecture/STORAGE.md)：FAT32 双卷、可插拔驱动接口、sf-fs 文件服务、virtio-blk/AHCI/NVMe。
 - [事务持久化与应用更新](architecture/PERSISTENCE.md)：双银行事务、A/B 槽、健康确认、失败回退与密钥撤销。
-- [通用可写文件系统 SFRWFS1](architecture/WRITABLE_FS.md)：格式布局、COW 写与日志提交、权限/配额/rename、fsck 与宿主故障注入验证；Phase 1 已接入 `sf-fs` 的 `/disk`。
-- [SFRWFS2 格式决策门](specs/writable-fs-v2/spec.md)：v1→v2 兼容策略、分配组、extent 映射、哈希目录、redo 日志、卷到卷迁移、fsck 等价性与参考模型测试；编码前冻结。
 
 ### 应用、包与信任
 

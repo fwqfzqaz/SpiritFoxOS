@@ -1,5 +1,7 @@
 # 测试记录
 
+> 历史条目说明：2026-12-16 之前的记录可能描述已删除的 SFRFS/SFRWFS/SFTXN 格式，仅作历史保留；当前状态以 FAT32 迁移验证一节与 [STORAGE](../architecture/STORAGE.md) 为准。
+
 2026-11-18回复流所有权前置：Root私有ROOT/BORROWED/TAINTED门禁已接入真实块call，借用/隔离时先拒绝传输，精确seal/单调serial约束已知归还，未知/漂移保持隔离并撤销候选父权限。最终初始构建全宿主219.38秒、20次实际相关访客与三组实际门通过（批次588.77秒），ABI681保持。无候选driver RPC、真实驱动超时注入、普通后端或激活；完整新headCI/原始审计独立见PROGRESS。
 
 ## 失败语义目录与 QEMU 确定性（R8）
@@ -25,39 +27,28 @@
   该模式运行，nightly 另跑一次非确定性完整套件作为时序对照。
 
 
-## SFRWFS2 决策门原型（R7）
+## FAT32 迁移验证（2026-12-16）
 
-- `python3 tools/test.py --only test_sfrw2 --only test_sfrw2_migrate --skip-build`
-  编译并运行两个宿主原型用例，不需要 QEMU。
-- `test_sfrw2` 在 132 MiB 内存卷上执行：格式化/挂载、基础读写与目录操作、
-  单目录 1100 项分裂、300 extent 的 B+tree 与截断、1000 次固定种子随机操作。
-  随机操作同时作用于内存参考模型，每步比对内容摘要；每次块写都是一个崩溃点，
-  测试按写序撤销尾部写入重建崩溃瞬间，重启后执行 fsck 并校验元数据结构回到
-  操作前或操作后的完整前缀，另对每个点前 512 B 清零模拟撕裂写。当前统计：
-  447620 项检查、13440 个崩溃点、26880 次重启试验（13440 次撕裂），D9 十条
-  不变量全部通过。足迹测试在 33792 与 66560 块两种卷上测量
-  `sizeof(Sfrw2)=428080 B`，相等且不超过 512 KiB，结果写入
-  `build/sfrw2-footprint.json`。
-- `test_sfrw2_migrate` 构造 2048 块 v1 源卷（10 项，含空文件、10000 B、
-  65539 B 多块文件、uid 1000 与 0750/0777 权限），快照后只读遍历生成清单
-  （路径/类型/权限/uid/gid/大小/逐文件 SHA-256），再拷贝到 33792 块 v2 卷。
-  断言两卷清单逐项与整体摘要一致、目标 fsck 干净、源卷快照逐字节不变、
-  目标重挂载后清单不变；最后让目标设备在首次写时失败，丢弃目标卷并确认
-  源卷重新挂载后清单仍一致，演练回滚路径。清单证据写入
-  `build/sfrw2-migrate-manifest.json`。
-- `make footprint` 现在先运行 `test_sfrw2`，再由 `tools/limits_compare.py`
-  读取 `build/sfrw2-footprint.json`，强制 `mount_state_bytes ≤ 524288`、
-  `limit_bytes == 524288`、至少两种卷大小且 `constant=true`，因此足迹门同时
-  证明 D10。
-- 边界：两个用例都是宿主内存设备上的 E1 证据；没有覆盖 100 GiB 稀疏卷、
-  QEMU 块设备、100k 文件或真机掉电。迁移原型不保留硬链接身份，具体注记见
-  [SFRWFS2 决策门](../specs/writable-fs-v2/spec.md#17-原型实现注记非决策)。
-
+- `python3 tools/test.py --only test_fat32 --only test_namespace_fat32 --skip-build`
+  编译并运行两个宿主用例，不需要 QEMU。
+- `test_fat32`（117 项断言）在 8 MiB 内存卷上执行：格式化、根目录、嵌套目录、
+  8.3 与 ASCII LFN、跨簇读写、随机偏移读、截断收缩与补零扩展、重命名、删除、
+  只读挂载拒绝写入、重新挂载可见性；随后验证 `SfFatStore` 的目录创建、代次递增、
+  越界 resize、重挂载摘要校验与数据篡改拒绝。
+- `test_namespace_fat32`（40 项断言）经真实命名空间客户端在 FAT32 卷上创建目录与
+  文件、写入/读回、重命名、非空目录拒绝、跨目录移动、只读挂载拒绝创建与重挂载
+  后删除。
+- `tools/package/mkfat.py` 与 `services/fat32.c` 使用同一几何算法；构建脚本生成
+  `/disk`、`/persist` 两个 64 MiB 卷。`qemu_test.py` 的坏头/坏摘要/坏签名镜像
+  通过重新构建 FAT32 资源卷生成。
+- 边界：本机没有 zig 与 QEMU，因此只直接运行了上述两个 gcc 宿主用例；完整构建、
+  QEMU 启动、mkfs 与持久化重启场景需 CI 复核。FAT32 的 commit 是尽力而为顺序写，
+  不再有旧双银行的 261 个操作边界故障注入。
 
 ## S1 工作负载场景（R1）
 
 `tests/qemu/qemu_workload_test.py` 在 qemu `system` 组内运行，是 R1 工作负载骨架的
-门禁。它把空白 SFRWFS1 可写卷拷成 `build/workload.img`，以 `net=True` 启动（
+门禁。它把空白 FAT32 可写盘拷成 `build/workload.img`，以 `net=True` 启动（
 `-netdev user` + `virtio-net-pci`），依次断言：`BOOT TESTS PASSED`、`SpiritFoxOS ready`、
 `net: READY`；登出再以 root 登录；`mkfs /disk`；`runw /disk sf-edit.sfk notes.txt
 hello-workload` 得到 `EDIT: saved bytes=14`，再以 `--append` 追加 `-round2`；`cat`
@@ -122,7 +113,7 @@ Root 仍独占 pid 1 的 `SYS_CONSOLE_READ`。`test_namespace_mutations` 与
 工作区迁移到 Linux x64 后，用系统 QEMU/OVMF 与工作区 Zig 0.13.0 重新构建并运行整套测试：
 
 - 宿主：116 条基础服务、35 条存储、108 条 openat、83 条截断、908 条 IPC、42 条内存、229 条 IOMMU、4069 条版本、21 条信任撤销，以及事务/更新/截断故障场景全部通过。
-- Python：11 组包测试（含 1500 次变异）与 5 组 SFRFS1 测试（含 500 次变异）通过。
+- Python：11 组包测试（含 1500 次变异）与 2 组 FAT32 宿主测试通过。
 - QEMU：128/256/512 MiB 正常启动、六种存储故障、持久化/更新/版本/IOMMU/安全/openat/截断/信任撤销场景全部通过。
 - 结构整理后运行 `python3 tools/test.py --skip-build` 完整通过，用时 506.34 秒；`build/test-results.json` 记录精确 EFI、磁盘与公钥摘要。整理前的功能基线运行用时 488.34 秒；差异来自环境抖动，结果一致。
 
@@ -134,7 +125,7 @@ Linux 下 OVMF 文件名因发行版而异，QEMU 测试同时识别 `OVMF_CODE.
 - 35 条存储 C 断言：virtqueue 布局、块边界和片段范围、磁盘文件偏移、挂载租约、dup 生命周期、排空拒绝、目录引用、只读写入与创建拒绝、卸载后句柄失效。
 - 9 组包测试：所有构建包、SHA-256 边界向量与百万字符向量、RFC 8032 Ed25519 标准向量、头部/长度溢出/截断、段布局/W+X/保留字段/非零填充、签名篡改和未知公钥、非规范 CBOR/重复键/非法编码/嵌套深度，以及缺失/错误类型/不兼容的应用 ABI。
 - 固定种子执行 1500 次随机单比特包变异，全部被同一份 C 加载器拒绝。此项为有界变异测试，不宣称完整模糊测试覆盖；覆盖引导 fuzzing 见上方 2026-12-12 节。
-- 5 组 SFRFS1 测试：真实镜像、生成器约束、头部容量和整数边界、重算目录摘要后的非法区间/重叠/重复路径、文件内容摘要，以及 500 次元数据单比特变异；与用户态服务共用同一解析器。
+- 2 组 FAT32 宿主测试：驱动与固定文件存储、命名空间目录操作；与用户态服务共用同一驱动。
 - 事务 C 测试共用真实引擎：261 个写/flush 边界 × 三种故障模式，共 783 个失败场景；覆盖丢失、部分持久化、撕裂、持久化后报错。恢复后的关联文件必须同属完整旧版或新版。另测确认提交、银行损坏回退、双损坏拒绝、同 generation 拒绝、保留字节、非法路径、文件大小及 generation 上限。
 - 229 条 IOMMU C 检查：ACPI 校验和、RSDT/XSDT、DMAR 长度/范围/重复、DRHD segment、端点覆盖；独立页表遍历验证获授 IOVA 的每个半扇区、前后边界、其他请求者和 CPU 物理地址均不能意外获得映射。
 - 更新状态机与真实事务引擎组合测试：规范编码、截断与逐位变异、身份及槽约束、首装失败；stage/begin/confirm/rollback 四个提交点各 261 个边界 × 三种故障，共 3132 个失败场景。恢复时包摘要、状态和回退槽保持一致，未确认试运行不会升级为已确认。
@@ -158,7 +149,7 @@ Linux 下 OVMF 文件名因发行版而异，QEMU 测试同时识别 `OVMF_CODE.
 11. 用户态 virtio-blk 只读设备、拒绝越界与不对齐请求、拒绝写入；挂载依赖阻止停止驱动，打开与复制句柄阻止卸载，取消后恢复服务。
 12. 停止后的旧驱动仍存活时，禁止新实例映射同一 DMA 区；销毁旧地址空间后才能重新授权。实际空闲驱动死亡触发设备复位，旧文件访问失败，之后重启驱动与挂载成功。
 13. `disk-echo.sfmod` 和 `diskhello.sfk` 未装入 boot bundle，从真实 virtio 测试盘读取并独立验证签名后运行。磁盘包通过顺序上传交给隔离的 native 运行时。
-14. 额外六个 256 MiB VM 场景：缺盘、坏 SFRFS1 头、坏文件摘要、文件摘要正确但应用签名错误、可写介质拒绝、QEMU blkdebug EIO。均保留可用的串口、RAMFS、bundle 应用和回显服务；坏签名应用没有执行。
+14. 额外六个 256 MiB VM 场景：缺盘、坏 FAT32 头、坏包摘要、文件摘要正确但应用签名错误、可写介质拒绝、QEMU blkdebug EIO。均保留可用的串口、RAMFS、bundle 应用和回显服务；坏签名应用没有执行。
 
 M5 回归为 151 条 C 断言、14 组 Python 测试中的包/只读格式部分、2000 次固定种子变异和九个 QEMU 启动用例。只读场景运行前后磁盘 SHA-256 不变。M6 增加事务测试和九次持久化 VM 启动，总共十八次 VM 启动：
 

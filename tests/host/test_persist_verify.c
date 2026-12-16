@@ -2,6 +2,9 @@
  * volume callback. It tests protocol behavior, not transaction authentication
  * or guest IPC; the actual transaction-volume verifier has a separate fixture. */
 #include <stdio.h>
+#include "fs_layout.h"
+#include "fat_store.h"
+#include "fs_driver.h"
 #include <stdlib.h>
 #include <string.h>
 #define LIBSF_H
@@ -50,8 +53,8 @@ static int64_t transport_send(void*context,SfMessage*m){
  VCHECK(m->h.size==sizeof(SfIpcHeader)&&m->h.protocol_major==1&&!m->h.protocol_minor&&
         m->h.opcode==OP_PERSIST_CANDIDATE_VERIFY&&m->h.flags==0&&m->h.request_id&&
         m->h.cap_count==0&&m->h.payload_bytes==sizeof(*m)-sizeof(SfIpcHeader)&&
-        m->h.deadline_ns>f->now_value&&m->mode==1&&m->offset>=SF_TXN_HEADER&&
-        m->offset<SF_TXN_BANK+2*SF_TXN_BANK_SECTORS&&m->length==512&&m->handle>0);
+        m->h.deadline_ns>f->now_value&&m->mode==1&&
+        m->offset<SF_FS_VOLUME_SECTORS&&m->length==512&&m->handle>0);
  for(unsigned i=0;i<sizeof(m->data);i++)VCHECK(!m->data[i]);
  return f->send_error;
 }
@@ -79,7 +82,7 @@ static int64_t transport_receive(void*context,SfMessage*m,uint64_t deadline){
  return f->rx_mutation==RX_FROM_WRONG?2:1;
 }
 static void transport_close(void*context,uint64_t handle){Fixture*f=context;f->closes++;f->close_handle=(unsigned)handle;}
-static int volume_verify(const SfPersistSnapshot*expected,SfTxnRead read,void*context,SfPersistSnapshot*out){
+static int volume_verify(const SfPersistSnapshot*expected,SfFsReadSector read,void*context,SfPersistSnapshot*out){
  Fixture*f=active_fixture;f->volume_calls++;
  unsigned count=f->want_reads?f->want_reads:1;
  for(unsigned i=0;i<count;i++){
@@ -97,7 +100,7 @@ static SfPersistVerifyTransport transport(Fixture*f){
  SfPersistVerifyTransport t={f,transport_send,transport_receive,transport_now,transport_close};return t;
 }
 static void fixture_init(Fixture*f){
- memset(f,0,sizeof(*f));f->now_value=100;f->first_lba=SF_TXN_HEADER;f->want_reads=1;
+ memset(f,0,sizeof(*f));f->now_value=100;f->first_lba=0u;f->want_reads=1;
  expected_snapshot(&f->expected);
 }
 static int dispatch(Fixture*f,SfPersistVerify*state,int64_t sender,const SfMessage*request,
@@ -180,14 +183,14 @@ static void snapshot_and_read_limits(void){
  for(unsigned field=0;field<4;field++){
   Fixture f;fixture_init(&f);SfPersistVerify s={0};SfMessage m;request_valid(&f,&m,30,100,100+SF_PERSIST_VERIFY_NS);
   SfPersistSnapshot bad;memcpy(&bad,m.data,sizeof(bad));
-  if(field==0)bad.size--;else if(field==1)bad.version++;else if(field==2)bad.generation=0;else bad.notes_bytes=SF_TXN_FILE_BYTES+1;
+  if(field==0)bad.size--;else if(field==1)bad.version++;else if(field==2)bad.generation=0;else bad.notes_bytes=SF_FAT_STORE_FILE_BYTES+1;
   memcpy(m.data,&bad,sizeof(bad));SfPersistSnapshot out,before;out_sentinel(&out,&before);
   VCHECK(dispatch(&f,&s,1,&m,100,1,&out)==SF_INVALID&&s.attempted&&s.last_nonce==30);
   VCHECK(!f.volume_calls&&!f.sends&&!f.receives);expect_no_output(&out,&before);cases++;
  }
  for(unsigned first=0;first<2;first++){
   Fixture f;fixture_init(&f);SfPersistVerify s={0};SfMessage m;request_valid(&f,&m,31+first,100,100+SF_PERSIST_VERIFY_NS);
-  f.first_lba=first?SF_TXN_BANK+2*SF_TXN_BANK_SECTORS:SF_TXN_HEADER-1;
+  f.first_lba=first?SF_FS_VOLUME_SECTORS:SF_FS_VOLUME_SECTORS;
   SfPersistSnapshot out,before;out_sentinel(&out,&before);
   VCHECK(dispatch(&f,&s,1,&m,100,1,&out)==SF_INVALID);
   VCHECK(f.volume_calls==1&&f.reads==1&&!f.sends);expect_no_output(&out,&before);cases++;

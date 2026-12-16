@@ -2,8 +2,7 @@
 
 三类测量：
 1. 声明上限：从源码常量生成（tests/host/limits_probe.c），避免文档漂移。
-2. 宿主实测（E1）：内核 IPC 往返延迟、SFRWFS1 顺序写/读与元数据吞吐、
-   网络帧构造/解析吞吐。
+2. 宿主实测（E1）：内核 IPC 往返延迟与网络帧构造/解析吞吐。
 3. QEMU 实测（E2）：默认 256 MiB / q35 / 2 核 TCG 下，从 QEMU 启动到
    BOOT TESTS PASSED、DEPENDENCY GENERATION TESTS PASSED、SELFTEST OK 与
    shell 提示符的墙钟时间；随后在 shell 执行 `bench` 记录 guest 内 IPC 往返，
@@ -230,8 +229,6 @@ if args.footprint_only:
 else:
     metrics.update(measured('limits_probe', ['tests/host/limits_probe.c']))
     metrics.update(measured('bench_ipc', ['tests/host/bench_ipc.c'], run_args=[str(args.iterations)]))
-    metrics.update(measured('bench_sfrw', ['tests/host/bench_sfrw.c', 'services/sfrw.c'],
-                            link=[str(build.rust_lib('host'))]))
     metrics.update(measured('bench_net', ['tests/host/bench_net.c'],
                             link=[str(build.rust_lib('host'))]))
     if not args.host_only:
@@ -280,8 +277,6 @@ rows = [
     ('可用内存(实测)', metrics.get('qemu_capacity_usable_mib'), 'MiB'),
     ('IPC 正文', metrics.get('sf_msg_bytes'), 'B'),
     ('命名空间节点', metrics.get('sf_ns_node_max'), '个'),
-    ('SFRWFS1 卷容量', metrics.get('sf_rw_max_volume_bytes', 0) // (1024 * 1024), 'MiB'),
-    ('SFRWFS1 inode', metrics.get('sf_rw_max_inodes'), '个'),
     ('网络连接', metrics.get('sf_net_conn_max'), '个'),
     ('IPC 往返延迟', metrics.get('ipc_roundtrip_ns'), 'ns'),
     ('guest 内 IPC 往返', metrics.get('qemu_ipc_roundtrip_ns'), 'ns'),
@@ -290,17 +285,6 @@ rows = [
     ('工作区切换重绘', metrics.get('qemu_wm_switches_per_s'), '次/s'),
     ('点击至重绘 p50', metrics.get('qemu_wm_click_to_redraw_p50_ms'), 'ms'),
     ('点击至重绘 p95', metrics.get('qemu_wm_click_to_redraw_p95_ms'), 'ms'),
-    ('SFRWFS1 顺序写', metrics.get('sfrw_write_mib_per_s'), 'MiB/s'),
-    ('SFRWFS1 顺序读', metrics.get('sfrw_read_mib_per_s'), 'MiB/s'),
-    ('SFRWFS1 每块写入', metrics.get('sfrw_write_us_per_block'), 'us'),
-    ('SFRWFS1 写后 fsync', metrics.get('sfrw_write_fsync_ms'), 'ms'),
-    ('SFRWFS1 create', metrics.get('sfrw_create_per_s'), 'ops/s'),
-    ('SFRWFS1 rename', metrics.get('sfrw_rename_per_s'), 'ops/s'),
-    ('SFRWFS1 mkdir', metrics.get('sfrw_mkdir_per_s'), 'ops/s'),
-    ('SFRWFS1 readdir', metrics.get('sfrw_readdir_entries_per_s'), 'entry/s'),
-    ('SFRWFS1 目录改名', metrics.get('sfrw_dir_rename_per_s'), 'ops/s'),
-    ('SFRWFS1 rmdir', metrics.get('sfrw_rmdir_per_s'), 'ops/s'),
-    ('SFRWFS1 fsck', metrics.get('sfrw_fsck_ms'), 'ms'),
     ('宿主 UDP 构造', metrics.get('net_udp_build_frames_per_s'), 'frames/s'),
     ('宿主 UDP 解析', metrics.get('net_udp_parse_frames_per_s'), 'frames/s'),
     ('宿主 UDP 校验和', metrics.get('net_checksum_mib_per_s'), 'MiB/s'),

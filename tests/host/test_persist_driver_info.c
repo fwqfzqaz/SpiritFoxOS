@@ -1,5 +1,6 @@
 /* E1: the actual private INFO codec with a mocked Root/driver transport. */
 #include <stdio.h>
+#include "fs_layout.h"
 #include <stdlib.h>
 #include <string.h>
 #include "../../services/persist_driver_info.c"
@@ -67,7 +68,7 @@ static SfPersistStage ready_stage(void){
  s.phase=SF_PERSIST_STAGE_READY;s.binding.snapshot.size=sizeof(SfPersistSnapshot);
  s.binding.snapshot.version=1;s.binding.snapshot.generation=7;s.binding.snapshot.notes_bytes=3;
  s.binding.token=0xabc;s.binding.storage_instance=0x100000002ull;
- s.binding.capacity=(uint64_t)SF_TXN_SECTORS*512;s.binding.driver_pid=22;
+ s.binding.capacity=(uint64_t)SF_FS_DISK_SECTORS*512;s.binding.driver_pid=22;
  s.binding.fs_pid=21;s.binding.writable=1;s.binding.version=1;return s;
 }
 static SfMessage probe(const SfPersistStage*s,uint64_t now,uint64_t nonce){

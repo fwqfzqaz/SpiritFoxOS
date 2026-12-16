@@ -1,6 +1,6 @@
 #include "libsf.h"
 #include "persist_server.h"
-#include "txn.h"
+#include "fat_store.h"
 #include "trust.h"
 #include "block_rpc.h"
 #include "persist_terminal.h"

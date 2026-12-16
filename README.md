@@ -20,7 +20,7 @@
 | 私有池页面配额 | 根任务显式预算创建、上限/占用查询，默认4096页，计入私有页和新页表 |
 | 包格式 | 96 字节头 + 64 字节段描述符 + 确定性 CBOR + Ed25519 尾部，W^X 与段布局校验 |
 | 微内核边界 | 内核不解析路径、ELF、CBOR 或包格式；驱动与服务均为用户态模块 |
-| 存储 | legacy/modern `virtio-blk`、AHCI/SATA、NVMe 自动探测与多控制器回退、SFRFS1/SFRFS2 自动探测、独立 `sf-fs.sfmod`、双银行事务持久化、掉电故障恢复 |
+| 存储 | legacy/modern `virtio-blk`、AHCI/SATA、NVMe 自动探测与多控制器回退、可插拔文件系统驱动（FAT32）、独立 `sf-fs.sfmod`、固定文件持久化存储 |
 | 更新与信任 | 应用 A/B 试运行、健康确认与回退、用途受限公钥、持久化密钥撤销、版本下限 |
 | DMA 隔离 | Intel VT-d（单 DRHD，QEMU q35 与真机）按设备授予有界 IOVA，拒绝越界 DMA；无 IOMMU 时回退受保护的物理 DMA |
 | native 运行时 | static 与 `relative-v1` 位置无关装载、私有映像、有界 argv/env、单一认证运行时库的按名导入与有界 POSIX 子集 |
@@ -43,8 +43,8 @@
 | 端点槽 `SF_ENDPOINT_SLOTS` | 64 |
 | IPC 消息上限 `SF_MSG_BYTES` | 4096 B |
 | 命名空间节点 `SF_NS_NODE_MAX` | 128 |
-| SFRWFS1 卷容量 `SF_RW_MAX_BLOCKS` | 256 MiB |
-| SFRWFS1 inode `SF_RW_MAX_INODES` | 1024 |
+| FAT32 单卷容量 `SF_FS_VOLUME_SECTORS` | 64 MiB |
+| 卷内节点槽 `SF_NS_VOL_NODE_MAX` | 128 |
 | 网络连接 `SF_NET_CONN_MAX` | 8 |
 | 网络载荷 `SF_NET_CONN_PAYLOAD_MAX` | 240 B |
 | 应用镜像上限 `SF_IMAGE_MAX` | 8 MiB |
@@ -61,7 +61,7 @@ flowchart LR
     EFI --> CORE[Core 0 微内核<br/>内存 · IPC · 设备 · ACPI/VT-d]
     CORE <-->|能力 IPC| INIT[sf-init<br/>manager · session · process]
     INIT --> NATIVE[sf-native<br/>装载与运行]
-    INIT <-->|文件/持久化 RPC| FS[sf-fs.sfmod<br/>命名空间 · RAMFS · SFRFS]
+    INIT <-->|文件/持久化 RPC| FS[sf-fs.sfmod<br/>命名空间 · RAMFS · FAT32]
     FS --> BLK[virtio-blk · AHCI · NVMe]
     INIT --> NET[virtio-net<br/>ARP · IPv4 · ICMP · UDP · TCP]
     INIT -->|framebuffer 授权 + 串口输入| WM[sf-wm.sfmod<br/>类 niri 平铺合成器]
@@ -198,7 +198,7 @@ python3 tools/package/sfpack.py trust --policy build/trust-policy.json
 | --- | --- |
 | `boot/` | UEFI 引导桩、ELF 重定位与 payload 链接 |
 | `kernel/` | Core 0：入口、内存、IPC、设备、ACPI、VT-d |
-| `services/` | ring-3 服务与驱动：init、namespace、package、txn、storage、trust、virtio、net、SDK |
+| `services/` | ring-3 服务与驱动：init、namespace、package、fs_driver、fat32、fat_store、storage、trust、virtio、net、SDK |
 | `include/` | 内核与服务共享的 ABI、结构与常量 |
 | `tests/` | [宿主](tests/host)、[集成](tests/integration)、[QEMU](tests/qemu) 测试 |
 | `tools/` | [构建/测试/打包](tools/README.md) 入口与包格式实现 |
@@ -211,7 +211,7 @@ python3 tools/package/sfpack.py trust --policy build/trust-policy.json
 ## 验证
 
 - 宿主：内核 IPC/内存/任务边界、文件 RPC、文件客户端 SDK、openat、截断、命名空间与只读系统投影、事务与更新故障、信任撤销、IOMMU、版本策略，以及以宿主 glibc 为独立参照的 libc SDK 检查。
-- 集成：包格式、SFRFS1、变异测试与构建脚本。
+- 集成：包格式、FAT32 镜像与命名空间所有权、构建脚本。
 - QEMU：128/256/512 MiB 启动、签名验证、CPL3 服务、模块生命周期、持久化/更新/IOMMU/网络/只读系统投影场景。
 - 最近一次 `python3 tools/test.py --host-only` 在本机通过（约 50 秒）。
 
@@ -225,7 +225,7 @@ python3 tools/package/sfpack.py trust --policy build/trust-policy.json
 | --- | --- | --- |
 | M0–M2 | 包格式、CPL3、能力 IPC、模块依赖、生命周期 RPC、能力转移/派生撤销与有界监督 | ABI 语义冻结、优先健康/挂起监督、并发服务状态迁移 |
 | M3 | RAMFS、管道、poll、openat、截断、只读目录委派、只读 `/proc` `/sys` 投影 | 通用文件授权/撤销、按进程挂载视图、符号链接、事件队列 |
-| M4–M6 | native 运行时与文件 SDK、有界导入/POSIX 子集、SFRFS1/SFRFS2、独立 sf-fs/sf-persist、双银行事务、A/B 更新、VT-d | 更完整 PI、生产信任根与防回滚、通用持久文件系统、IRQ/设备隔离 |
+| M4–M6 | native 运行时与文件 SDK、有界导入/POSIX 子集、FAT32 可插拔文件系统、独立 sf-fs/sf-persist、固定文件持久化、A/B 更新、VT-d | 更完整 PI、生产信任根与防回滚、原子多文件提交、IRQ/设备隔离 |
 | M7 | 网络纵向切片、SMP/线程、账户与四会话、磁盘与网络并行授权 | 客户端 surface 的截图/输入验收、真机网络基线 |
 | v0.3 | 已收尾 | `sf-init` 按所有权拆分、帧缓冲与 `sf-time`、工作负载骨架与 R8 门禁已落地；余项为真机矩阵与 E3/E4 证据 |
 
@@ -245,8 +245,8 @@ python3 tools/package/sfpack.py trust --policy build/trust-policy.json
 | --- | --- |
 | [设计说明 v0.2](docs/design/DESIGN-v0.2.md) | 目标架构、ABI 与安全模型 |
 | [实现边界](docs/architecture/IMPLEMENTATION.md) | 当前真实行为与未完成项 |
-| [命名空间](docs/architecture/NAMESPACE.md) / [存储](docs/architecture/STORAGE.md) | 文件对象、openat、截断、SFRFS1/SFRFS2 |
-| [持久化](docs/architecture/PERSISTENCE.md) / [信任策略](docs/architecture/TRUST.md) | 双银行事务、A/B 更新、公钥用途与撤销 |
+| [命名空间](docs/architecture/NAMESPACE.md) / [存储](docs/architecture/STORAGE.md) | 文件对象、openat、截断、可插拔 FAT32 卷 |
+| [持久化](docs/architecture/PERSISTENCE.md) / [信任策略](docs/architecture/TRUST.md) | 固定文件存储、A/B 更新、公钥用途与撤销 |
 | [调度与配额](docs/architecture/SCHEDULING.md) / [IPC](docs/architecture/IPC.md) | SMP/线程、FPU 隔离、页面配额、句柄上限与撤回 |
 | [应用接口](docs/architecture/APP_SDK.md) / [native](docs/architecture/NATIVE.md) | argv/环境、文件 RPC 客户端、装载格式 |
 | [会话](docs/architecture/SESSIONS.md) / [图形切片](docs/architecture/GRAPHICS.md) | 账户与会话、framebuffer 授权、类 niri 平铺与 `gui` 命令 |

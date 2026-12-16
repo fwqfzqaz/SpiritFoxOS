@@ -34,7 +34,7 @@ RULES = [
     (re.compile(r'连接[^\n]{0,16}?(\d+)\s*B\s*载荷'), ['net_payload_bytes'], '网络载荷'),
     (re.compile(r'命名空间节点[^\d]{0,6}(\d+)'), ['ns_nodes'], '命名空间节点'),
     (re.compile(r'ABI\s*(?:快照)?\s*(\d+)\s*项'), ['abi_entries'], 'ABI 条目'),
-    (re.compile(r'SFRWFS1 卷[^\d]{0,6}(\d+)\s*MiB'), ['rw_volume_mib'], 'SFRWFS1 卷容量'),
+    (re.compile(r'FAT32 单卷[^\d]{0,6}(\d+)\s*MiB'), ['rw_volume_mib'], 'FAT32 单卷容量'),
 ]
 
 TARGET_MARKERS = ('≥', '至少', '目标', '下一档')

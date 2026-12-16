@@ -1,7 +1,7 @@
 """把 build/esp 目录打包成可启动的 MBR + FAT32 系统镜像。
 
 UEFI 固件按 MBR 分区表中的 0xEF（EFI System）类型查找 FAT 卷，然后加载
-EFI/BOOT/BOOTX64.EFI。镜像只包含启动分区，不含 SFRFS 存储盘；存储仍作为
+EFI/BOOT/BOOTX64.EFI。镜像只包含启动分区，不含文件系统存储盘；存储仍作为
 独立 virtio-blk 镜像使用。镜像内容为固定时间戳，重复构建结果一致。
 """
 import argparse

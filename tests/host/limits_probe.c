@@ -3,7 +3,8 @@
 #include <stdio.h>
 #include "../../kernel/kernel.h"
 #include "namespace.h"
-#include "sfrw.h"
+#include "fs_layout.h"
+#include "fat_store.h"
 #include "net.h"
 
 int main(void){
@@ -21,14 +22,15 @@ int main(void){
  printf("LIMIT sf_ns_node_max=%u\n",SF_NS_NODE_MAX);
  printf("LIMIT sf_ns_handle_max=%u\n",SF_NS_HANDLE_MAX);
  printf("LIMIT sf_ns_description_max=%u\n",SF_NS_DESCRIPTION_MAX);
- printf("LIMIT sf_rw_max_blocks=%u\n",SF_RW_MAX_BLOCKS);
- printf("LIMIT sf_rw_max_volume_bytes=%llu\n",(unsigned long long)SF_RW_MAX_BLOCKS*SF_RW_BLOCK_BYTES);
- printf("LIMIT sf_rw_max_inodes=%u\n",SF_RW_MAX_INODES);
- printf("LIMIT sf_rw_file_max=%u\n",SF_RW_FILE_MAX);
- printf("LIMIT sf_rw_name_max=%u\n",SF_RW_NAME_MAX);
- printf("LIMIT sf_rw_path_max=%u\n",SF_RW_PATH_MAX);
- printf("LIMIT sf_rw_journal_max=%u\n",SF_RW_JOURNAL_MAX);
- printf("LIMIT sf_rw_quota_max=%u\n",SF_RW_QUOTA_MAX);
+ /* 通用卷与持久化存储上限。 */
+ printf("LIMIT sf_rw_max_volume_bytes=%llu\n",(unsigned long long)SF_FS_VOLUME_BYTES);
+ printf("LIMIT sf_rw_max_inodes=%u\n",SF_NS_VOL_NODE_MAX);
+ printf("LIMIT sf_rw_file_max=%u\n",SF_FAT_STORE_FILE_BYTES);
+ printf("LIMIT sf_rw_name_max=%u\n",SF_FS_NAME_MAX);
+ printf("LIMIT sf_rw_path_max=%u\n",SF_FS_PATH_MAX);
+ printf("LIMIT sf_fat_store_files=%u\n",SF_FAT_STORE_FILES);
+ printf("LIMIT sf_fs_volume_sectors=%llu\n",(unsigned long long)SF_FS_VOLUME_SECTORS);
+ printf("LIMIT sf_fs_disk_bytes=%llu\n",(unsigned long long)SF_FS_DISK_BYTES);
  printf("LIMIT sf_net_conn_max=%u\n",SF_NET_CONN_MAX);
  printf("LIMIT sf_net_payload_max=%u\n",SF_NET_CONN_PAYLOAD_MAX);
  printf("LIMIT sf_dma_bytes=%u\n",(unsigned)SF_DMA_BYTES);

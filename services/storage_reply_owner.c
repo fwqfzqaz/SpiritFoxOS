@@ -8,9 +8,9 @@ int storage_reply_seal_valid(const SfStorageReplySeal*s){
  const SfPersistStageBinding*b=&s->binding;
  uint64_t instance=b->storage_instance;
  if(!b->token||!(uint32_t)(instance>>32)||!(uint32_t)instance||
-    b->writable!=1||b->version!=1||b->capacity%512u||b->capacity<(uint64_t)SF_TXN_SECTORS*512u||
+    b->writable!=1||b->version!=1||b->capacity%512u||b->capacity<(uint64_t)SF_FS_VOLUME_SECTORS*512u||
     b->snapshot.size!=sizeof(SfPersistSnapshot)||b->snapshot.version!=1||
-    !b->snapshot.generation||b->snapshot.notes_bytes>SF_TXN_FILE_BYTES||
+    !b->snapshot.generation||b->snapshot.notes_bytes>SF_FAT_STORE_FILE_BYTES||
     !pid_valid(b->driver_pid)||!pid_valid(b->fs_pid)||!pid_valid(s->candidate_pid)||
     b->driver_pid==b->fs_pid||b->driver_pid==s->candidate_pid||b->fs_pid==s->candidate_pid||
     !handle_valid(s->driver_ep)||!handle_valid(s->driver_reply)||s->driver_ep==s->driver_reply)return 0;

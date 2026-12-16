@@ -2,6 +2,7 @@
  * namespace tables. Only kernel identity, time and transport are simulated.
  * This does not terminate a guest or authorize a future candidate/start. */
 #include <stdio.h>
+#include "fs_layout.h"
 #include <stdlib.h>
 #include <string.h>
 #define LIBSF_H
@@ -163,7 +164,7 @@ static void reset(void){
  fs_service_ep=0x301;fs_service_reply=0x302;fs_broker_ep=0x303;fs_broker_reply=0x304;
  persist_pid=12;persist_ep=0x101;persist_reply=0x102;
  mounted=writable=write_grant=mount_admission=mount_driver_lease=namespace_alive=1;
- capacity=SF_TXN_SECTORS*512ull;namespace_descriptions=0;memset(&fs_transport,0,sizeof(fs_transport));
+ capacity=SF_FS_DISK_SECTORS*512ull;namespace_descriptions=0;memset(&fs_transport,0,sizeof(fs_transport));
  uncertain_commit=trust_error=0;disk_read=0;
  sends=receives=advisories=closes=revokes=yields=polls=0;variant=mutation=reenter=freeze_clock=running_polls=revoke_fail_at=0;
  send_result=recv_result=revoke_error=clock_error=semantic=0;final_status=0;pre_status=SF_TASK_RUNNING;clock_ticks=10;
@@ -185,7 +186,7 @@ static SfPersistStopStatus report(uint64_t token){
  SfPersistStopStatus result;memset(&result,0xa5,sizeof(result));
  CHECK(!sf_persist_fence_stop_status(token,&result)&&result.token==token);
  CHECK(result.pid==12&&result.ep==0x101&&result.reply==0x102&&result.fs_pid==21&&result.driver_pid==22);
- CHECK(result.driver_ep==0x201&&result.driver_reply==0x202&&result.capacity==SF_TXN_SECTORS*512ull&&result.writable==1);
+ CHECK(result.driver_ep==0x201&&result.driver_reply==0x202&&result.capacity==SF_FS_DISK_SECTORS*512ull&&result.writable==1);
  CHECK(result.storage_instance&&result.trust.revoked==1&&result.trust.revoked_ids[0][0]==0x45);
  return result;
 }

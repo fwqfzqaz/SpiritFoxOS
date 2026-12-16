@@ -9,7 +9,7 @@ typedef struct {
 } VerifyRead;
 static int verify_read(void*context,uint64_t lba,uint8_t out[512]){
  VerifyRead*r=context;const SfPersistVerifyTransport*t=r->transport;
- if(lba<SF_TXN_HEADER||lba>=SF_TXN_BANK+2*SF_TXN_BANK_SECTORS||r->sequence>=SF_PERSIST_VERIFY_READS)return SF_INVALID;
+ if(lba>=SF_FS_VOLUME_SECTORS||r->sequence>=SF_PERSIST_VERIFY_READS)return SF_INVALID;
  uint64_t now=0;int e=t->now(t->context,&now);if(e)return known_error(e);
  if(now>=r->deadline)return SF_TIMEOUT;
  SfMessage m;memset(&m,0,sizeof(m));
@@ -46,7 +46,7 @@ int persist_verify_dispatch(SfPersistVerify*s,int64_t sender,const SfMessage*m,u
  if(s->attempted)return SF_DRAINING;
  s->attempted=1;
  SfPersistSnapshot expected;memcpy(&expected,m->data,sizeof(expected));
- if(expected.size!=sizeof(expected)||expected.version!=1||!expected.generation||expected.notes_bytes>SF_TXN_FILE_BYTES)return SF_INVALID;
+ if(expected.size!=sizeof(expected)||expected.version!=1||!expected.generation||expected.notes_bytes>SF_FAT_STORE_FILE_BYTES)return SF_INVALID;
  VerifyRead reader={t,m->h.request_id,m->h.deadline_ns,0};SfPersistSnapshot staged;
  memset(&staged,0,sizeof(staged));int e=verify(&expected,verify_read,&reader,&staged);
  if(e)return known_error(e);

@@ -2,6 +2,15 @@
 
 更新日期：2026-12-15（Asia/Shanghai）。
 
+## FAT32 迁移（2026-12-16）
+
+- 删除 `readfs`、`sfrw`、`sfrw2`、`txn` 与全部 SFRFS/SFRWFS/SFTXN 代码、测试、镜像工具与规范。
+- 新增 `include/fs_driver.h` 通用驱动接口与 `services/fs_driver.c` 注册表；`services/fat32.c` 为第一个驱动，支持嵌套目录、8.3 与 ASCII LFN、跨簇读写、截断、重命名与删除。
+- 新增 `services/fat_store.c`：在任意卷上维护 5 × 16 KiB 固定文件与 `SFSTOR01` 版本清单，取代双银行事务卷。
+- `fs_main`、`namespace_runtime`、`persistence` 只依赖通用卷接口；整盘改为 `/disk`、`/persist` 两个 64 MiB FAT32 卷。
+- `tools/package/mkfat.py` 与内核驱动共用几何算法；`mkreadfs.py`/`mkpersist.py` 保留兼容入口。
+- 宿主 `test_fat32`（117 项）与 `test_namespace_fat32`（36 项）通过；Zig/QEMU 未在本机运行。
+
 ## D0.6 客户端 surface 与 DOOM 验收
 
 - `sf-doom` 通过 `guit /disk/games doom.sfk -timedemo demo1 -nosound` 连续播放
@@ -197,7 +206,7 @@
 
 - 新增 IPC `OP_FS_BLOCK_WRITE/FLUSH/FORMAT`（117/118/119）与
   `SF_FS_FORMAT_SFRWFS1=3`；ABI 快照不含这些操作码，参考 JSON 未变。
-- [fs_rw.h](../../services/fs_rw.h) 提供 4096 B↔512 B 适配；sf-fs 常驻只保存 `Sfrw`
+- `services/fs_rw.h`（已删除）提供 4096 B↔512 B 适配；sf-fs 常驻只保存 `Sfrw`
   卷状态，只读镜像的整文件校验缓冲按最大文件临时 `sf_mmap`/`sf_munmap`，进程载入
   从约 1.2 MiB 降到约 292 KiB。
 - `OP_FS_MOUNT` 探测 `SFRWFS1\0` 后挂载并以 `handle` 传递可写标志、回复 `mode=3`；
@@ -214,7 +223,7 @@
 - 新增宿主 `test_fs_rw`（适配器、格式化/挂载/读写/截断、只读设备与写失败不变）与
   `qemu_sfrwfs_test.py`（mkfs → 写 → 卸载 → 重启读回，断言镜像哈希变化）。宿主
   全量回归与 ABI 快照通过，sf-fs 载入 299,008 B / 1,280 KiB 预算内，QEMU 用例
-  `SFRWFS PASS`。详见 [WRITABLE_FS](../architecture/WRITABLE_FS.md)。
+  `SFRWFS PASS`。原始设计文档已随格式删除，现行接口见 [STORAGE](../architecture/STORAGE.md)。
 
 ## SFRWFS1 目录操作接入（Phase 2）
 
@@ -260,12 +269,12 @@
 `sf.h`/`package.h` 声明、不引入 `<string.h>`。`python3 tools/test.py --host-only`
 全量宿主回归通过（exit 0，QEMU 字段按 host-only 保持未运行）。仍未接入
 `sf-fs`/`namespace`、未新增 IPC/ABI，真实块设备与 QEMU 集成待续。详见
-[WRITABLE_FS](../architecture/WRITABLE_FS.md)。
+[STORAGE](../architecture/STORAGE.md)。
 
 ## 通用可写文件系统格式核心 v1（SFRWFS1）
 
-新增自包含的可写文件系统格式核心：[include/sfrw.h](../../include/sfrw.h)、
-[services/sfrw.c](../../services/sfrw.c)、[tests/host/test_sfrw.c](../../tests/host/test_sfrw.c)，
+新增自包含的可写文件系统格式核心（均已删除，见本文件顶部 FAT32 迁移说明）：
+`include/sfrw.h`、`services/sfrw.c`、`tests/host/test_sfrw.c`，
 并在 [tools/test.py](../../tools/test.py) 的 `test_txn_compat` 后注册
 `host_test('test_sfrw', ...)`。块 4096 B，容量 128..65536 块；主/备超级块、1024
 inode、2 块位图、64 块日志（头 + 16 payload）、数据区自块 100 起。写路径为 COW：
@@ -281,7 +290,7 @@ payload→flush→已提交头→flush→应用→flush→清头→flush，任�
 （必要时 fsck）后断言旧/新状态二选一、内容不混合。结果：`SFRW PASS: 9335
 checks`，`-Wall -Wextra -Werror` 零告警，未引入 `<string.h>`。本轮仅格式核心库，
 **未接入** `sf-fs`/`namespace` 服务，未新增 IPC 操作码或 ABI 常量；真实块设备与
-QEMU 集成待续。详见 [WRITABLE_FS](../architecture/WRITABLE_FS.md)。
+QEMU 集成待续。原始设计文档已随格式删除，现行接口见 [STORAGE](../architecture/STORAGE.md)。
 
 ## 候选查询归还后的 Root 回读
 

@@ -5,8 +5,17 @@
 | 目录 | 类型 | 说明 |
 | --- | --- | --- |
 | `host/` | C 宿主测试 | 直接编译并链接真实内核/服务实现，覆盖边界、损坏与故障注入。 |
-| `integration/` | Python 集成测试 | 包格式、CBOR、签名锚点、SFRFS1 磁盘格式与变异测试。 |
+| `integration/` | Python 集成测试 | 包格式、CBOR、签名锚点、FAT32 镜像与命名空间所有权。 |
 | `qemu/` | QEMU 端到端测试 | 真实 UEFI/ring-3 启动，按 baseline/persistence/devices/system 分组。 |
+
+## 文件系统用例
+
+- `host/test_fat32.c`：FAT32 驱动与固定文件存储（格式化、LFN、跨簇 I/O、截断、
+  重命名、清单校验）。
+- `host/test_namespace_fat32.c`：经命名空间客户端的创建、跨目录移动、只读拒绝与
+  重挂载。
+- `package/mkfat.py` 与内核驱动共用几何算法；`mkreadfs.py`/`mkpersist.py` 仅保留
+  兼容入口。
 
 ## 运行
 

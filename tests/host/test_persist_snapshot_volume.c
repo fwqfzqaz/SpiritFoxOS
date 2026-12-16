@@ -10,7 +10,7 @@ static SfTrustKey local_keys[2];
 static int filled(const void*p,size_t n,uint8_t value){const uint8_t*b=p;for(size_t i=0;i<n;i++)if(b[i]!=value)return 0;return 1;}
 
 static void set_file(unsigned slot,const char*path,const void*data,uint32_t bytes){
- SfTxnFile*f=&volume.files[slot];memset(f,0,sizeof(*f));strcpy(f->path,path);f->bytes=bytes;if(bytes)memcpy(f->data,data,bytes);
+ SfFatStoreFile*f=&volume.files[slot];memset(f,0,sizeof(*f));strcpy(f->path,path);f->bytes=bytes;if(bytes)memcpy(f->data,data,bytes);
 }
 static void setup(void){
  memset(&volume,0,sizeof(volume));volume.ready=1;volume.generation=9;
@@ -35,7 +35,7 @@ static void canonical_and_invariance(const char*expected_hex){
  for(unsigned i=0;i<16;i++)VCHECK(a.volume[i]==(uint8_t)(0x10+i));
  no_mutation_get(&b,0);VCHECK(!memcmp(&a,&b,sizeof(a)));
  /* The physical slot order changes, while the logical cached file set stays the same. */
- SfTxnFile saved[SF_TXN_FILES];memcpy(saved,volume.files,sizeof(saved));
+ SfFatStoreFile saved[SF_FAT_STORE_FILES];memcpy(saved,volume.files,sizeof(saved));
  volume.files[0]=saved[2];volume.files[2]=saved[0];no_mutation_get(&b,0);
  VCHECK(!memcmp(a.files_sha256,b.files_sha256,32));memcpy(volume.files,saved,sizeof(saved));
  if(expected_hex){
@@ -64,13 +64,13 @@ static void no_mutation_errors(void){
  persist_fixture_snapshot();VCHECK(persist_snapshot_get(&out)==SF_BUSY&&!memcmp(&out,&before,sizeof(out))&&persist_fixture_unchanged());
  memset(&volume.files[3],0,sizeof(volume.files[3]));
 
- SfTxnFile saved[SF_TXN_FILES];memcpy(saved,volume.files,sizeof(saved));
+ SfFatStoreFile saved[SF_FAT_STORE_FILES];memcpy(saved,volume.files,sizeof(saved));
  set_file(3,"/a","duplicate",9);persist_fixture_snapshot();
  VCHECK(persist_snapshot_get(&out)==SF_BAD_FORMAT&&!memcmp(&out,&before,sizeof(out))&&persist_fixture_unchanged());
  memcpy(volume.files,saved,sizeof(saved));
  memset(volume.files[3].path,'x',sizeof(volume.files[3].path));volume.files[3].bytes=1;
  persist_fixture_snapshot();VCHECK(persist_snapshot_get(&out)==SF_BAD_FORMAT&&!memcmp(&out,&before,sizeof(out))&&persist_fixture_unchanged());
- memcpy(volume.files,saved,sizeof(saved));volume.files[2].bytes=SF_TXN_FILE_BYTES+1;
+ memcpy(volume.files,saved,sizeof(saved));volume.files[2].bytes=SF_FAT_STORE_FILE_BYTES+1;
  persist_fixture_snapshot();VCHECK(persist_snapshot_get(&out)==SF_BAD_FORMAT&&!memcmp(&out,&before,sizeof(out))&&persist_fixture_unchanged());
  memcpy(volume.files,saved,sizeof(saved));uint64_t generation=volume.generation;volume.generation=0;
  persist_fixture_snapshot();VCHECK(persist_snapshot_get(&out)==SF_BAD_FORMAT&&!memcmp(&out,&before,sizeof(out))&&persist_fixture_unchanged());volume.generation=generation;

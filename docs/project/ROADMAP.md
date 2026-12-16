@@ -40,8 +40,8 @@
 | 端点槽 `SF_ENDPOINT_SLOTS` | 64 |
 | IPC 消息上限 `SF_MSG_BYTES` | 4096 B |
 | 命名空间节点 `SF_NS_NODE_MAX` | 128 |
-| SFRWFS1 卷容量 `SF_RW_MAX_BLOCKS` | 256 MiB |
-| SFRWFS1 inode `SF_RW_MAX_INODES` | 1024 |
+| FAT32 单卷容量 `SF_FS_VOLUME_SECTORS` | 64 MiB |
+| 卷内节点槽 `SF_NS_VOL_NODE_MAX` | 128 |
 | 网络连接 `SF_NET_CONN_MAX` | 8 |
 | 网络载荷 `SF_NET_CONN_PAYLOAD_MAX` | 240 B |
 | 应用镜像上限 `SF_IMAGE_MAX` | 8 MiB |
@@ -59,11 +59,11 @@
 | 物理内存 | 4 GiB QEMU 来宾管理 4022 MiB；内核页表用到 4 GiB 边界处的物理页 | 覆盖整机 RAM ≥ 4 GiB，按需分配与回收 | E2 → E3 |
 | 能力/IPC | 每任务 32 句柄、64 端点、4096 B 正文 | 按任务预算配置；大消息走共享内存 | E1/E2 |
 | 存储 | 块协议 512 B；设备扇区 512–4096 B | 通用可写卷 ≥ 100 GiB、≥ 100k 文件 | E2 → E3/E4 |
-| 可写卷 | SFRWFS1 最大 256 MiB | 更大卷、配额、快照与恢复 | E1/E2 |
+| 文件系统 | FAT32 单卷 64 MiB；持久化 5 × 16 KiB | 更大卷、配额、原子提交与恢复 | E1 |
 | 网络 | 8 连接、240 B 载荷、legacy virtio-net | ≥ 64 连接、IPv6/DNS、≥ 500 Mbps、现代网卡 | E2 → E3 |
 | 图形 | 单一 `sf-wm` 直写 framebuffer | 客户端 surface 协议、多窗口与文本输入 | E2 → E3 |
 | 应用 | 8 MiB 映像、单一运行时库、19 项 POSIX 子集 | ABI 1.0、SDK、第三方打包与分发 | E1/E2 → E3 |
-| 可靠性 | QEMU 故障注入；SFRWFS 掉电采样 | 1000 次掉电、72h soak、真机升级回滚 | E2 → E4 |
+| 可靠性 | QEMU 故障注入；持久化提交顺序采样 | 1000 次掉电、72h soak、真机升级回滚 | E2 → E4 |
 
 可重复实测入口：`python3 tools/limits.py`（`make limits`）输出声明上限、宿主 IPC/存储基准与 QEMU 启动耗时，明细见 [STATUS](STATUS.md) 第 2.1 节。产品构建默认关闭启动自检（`SF_BOOT_SELFTEST=0`），实测 5.5 s 满足 ≤ 10 s 目标；`make test` 使用测试构建保留全部启动自检。
 
@@ -164,7 +164,7 @@
 
 范围：
 
-- SFRWFS1 已把目录创建/删除/改名与目录内文件接入 `/disk`；配额、权限与 fsck 核心已实现，剩余工作是替换 5 × 16 KiB 事务卷作为主存储并补齐安装器路径。
+- FAT32 已接入 `/disk` 与 `/persist`，支持嵌套目录、文件操作与 mkfs；剩余工作是更大卷、原子多文件提交、权限/配额模型与安装器路径。
 - 卷容量 ≥ 100 GiB、≥ 100k 文件；保持原子重命名与 fsync 语义。
 - 1000 次随机掉电注入后 fsck 通过，已提交数据不丢。
 - AHCI/NVMe 真机验证；4K 逻辑扇区路径补真机证据。
@@ -283,29 +283,12 @@ U0 的“度量基础设施”已经收口：上限数字由 `tools/docs_facts.p
 - 动作：在 U1 做一次限时探针，回答三个问题：走 shim 还是自签 KEK 注册；dbx 更新与密钥轮换由谁负责；包签名与镜像签名如何分层。同期把发布物分成 development bundle 与 release bundle，release 包禁止包含开发公钥、默认账户与测试结果。
 - 验收：OVMF 开启 Secure Boot 后签名 `BOOTX64.EFI` 可启动、未签名被拒；一次密钥轮换演练通过；发布门能拒绝开发信任材料。探针结论写入 [TRUST](../architecture/TRUST.md)，U4 只做产品化。
 
-### 5.7 R7（P1）可写卷 v2 的格式决策门与模型测试
+### 5.7 R7（P1）文件系统：从自研格式迁移到可插拔驱动
 
-- 问题：SFRWFS1 上限 256 MiB / 1024 inode，目标 100 GiB / 100k 文件，是 400 倍与 100 倍的跃迁。现有测试是确定性变异与固定掉电点，不能证明任意操作序列在任意崩溃点后仍满足 fsck 不变量。
-- 动作：编码前先过格式决策门：盘上版本与兼容策略、空间分配结构（extent 或 B-tree）、inode 与目录规模、v1→v2 迁移与回滚、fsck 等价性。实现时用参考模型做基于模型的测试：随机操作序列对内存参考模型执行，在每次写入后注入崩溃，重启后校验 fsck 不变量与已提交前缀。
-- 验收：100 GiB / 100k 文件场景在 QEMU 与真机各跑通；模型测试固定种子可复现，崩溃点覆盖率有统计。E2 → E3/E4。
-- 决策门（2026-12-13）：草案已写入
-  [SFRWFS2 格式决策门](../specs/writable-fs-v2/spec.md)，冻结 D1–D11：独立
-  `SFRWFS2` magic 与 feature 位、4096 B 块与约 4 TiB 上限、32768 块分配组、
-  128 B inode + 2048 inode/组、extent + B+tree、哈希 B+tree 目录、
-  1 MiB redo 日志 + ordered 数据写、卷到卷离线迁移、fsck 十条不变量与
-  逐写崩溃注入的参考模型测试。冻结后 R7 只做格式实现与模型测试，
-  不引入新内核机制。
-- 实现（2026-12-13，E1 宿主原型）：格式核心与操作在 `services/sfrw2.c`、
-  `sfrw2_ops.c`、`sfrw2_fsck.c` 落地，宿主 `tests/host/test_sfrw2.c` 用固定种子
-  跑 1000 次随机操作（mkdir/create/overwrite/truncate/unlink/rename/link/rmdir），
-  参考模型逐操作比对，并对 13440 个块写崩溃点逐一执行重启试验（26880 次，
-  含 13440 次撕裂写），D9 十条不变量全部通过；另覆盖单目录 1100 项分裂与
-  300 extent 的 B+tree 截断。`tests/host/test_sfrw2_migrate.c` 完成 v1 → v2 卷到卷拷贝：
-  10 项清单的路径/类型/大小/权限/uid/gid/逐文件 SHA-256 与源卷一致，目标 fsck
-  干净，源卷快照逐字节不变，目标写失败时丢弃目标并继续使用源卷。`make footprint`
-  现在先生成并读取 `build/sfrw2-footprint.json`，证明挂载态 428080 B ≤ 512 KiB，
-  且 33792 与 66560 块两种卷大小下相等。尚未接入 `sf-fs`/内核，QEMU
-  100 GiB / 100k 文件与真机 E3 证据仍待实现阶段补齐。
+- 问题：自研 SFRFS1/SFRFS2/SFRWFS1/SFRWFS2/SFTXN 与上层服务深度耦合，新增格式必须改动命名空间、持久化与镜像工具。目标是用通用格式替换，并让后续格式只实现一份驱动。
+- 动作（2026-12-16，已完成）：删除全部自研格式、测试与规范；新增 `include/fs_driver.h` 卷/vtable/注册表，FAT32 为第一个驱动（`services/fat32.c`）；`sf-fs`、`sf-persist` 只依赖 `SfFsVolume` 与路径操作；整盘改为 `/disk`、`/persist` 两个 64 MiB FAT32 卷；`tools/package/mkfat.py` 与内核驱动共用几何算法。
+- 验收：宿主 `test_fat32` 与 `test_namespace_fat32` 通过；`test_namespace_ownership` 断言驱动与存储状态仍只在对应服务内；构建、QEMU mkfs、只读镜像与持久化重启场景由 CI 复核。
+- 后续：更大卷、UTF-8 LFN、POSIX 权限、原子 rename/多文件提交、fsck 与 100 GiB / 100k 文件目标仍待实现。
 
 ### 5.8 R8（P2）失败语义目录与 QEMU 确定性
 
@@ -348,7 +331,7 @@ M0–M7 是早期纵向切片，用于组织实现，不代表产品完成度。
 | M2 | 依赖代次、租约、受控重启、生命周期 RPC |
 | M3 | 命名空间、RAMFS、管道、openat、只读委派、截断 |
 | M4 | native 装载、运行时租约、argv/环境、SDK、单一认证运行时库 |
-| M5 | virtio-blk、AHCI/NVMe、SFRFS1/SFRFS2、独立 `sf-fs` |
+| M5 | virtio-blk、AHCI/NVMe、可插拔 FAT32、独立 `sf-fs` |
 | M6 | 显式写权、双银行事务、A/B、健康确认、VT-d DMA 隔离 |
 | M7 | virtio-net、DHCP、IPv4/ICMP/UDP/TCP、账户会话、图形切片 |
 

@@ -69,8 +69,7 @@ limits-pr: check-toolchain ## PR 门：宿主 limits + 与入库基线比较
 	$(PYTHON) tools/limits.py --host-only --json $(BUILD_DIR)/limits-pr.json
 	$(PYTHON) tools/limits_compare.py --current $(BUILD_DIR)/limits-pr.json
 
-footprint: build ## 足迹门：产品构建后测量内核/模块足迹并与入库基线比较（R3/R7 D10）
-	$(PYTHON) tools/test.py --only test_sfrw2 --skip-build
+footprint: build ## 足迹门：产品构建后测量内核/模块足迹并与入库基线比较（R3）
 	$(PYTHON) tools/limits.py --footprint-only --json $(BUILD_DIR)/footprint.json
 	$(PYTHON) tools/limits_compare.py --current $(BUILD_DIR)/footprint.json --footprint-only
 

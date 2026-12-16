@@ -1,5 +1,7 @@
 /* E1: exercise the real stage wire codec with capability callbacks only. */
 #include <stdio.h>
+#include "fs_layout.h"
+#include "fat_store.h"
 #include <stdlib.h>
 #include <string.h>
 #include "../../services/persist_stage.h"
@@ -34,7 +36,7 @@ static void fill_snapshot(SfPersistSnapshot*s){
 }
 static SfPersistStageBinding valid_binding(void){
  SfPersistStageBinding b;memset(&b,0,sizeof(b));fill_snapshot(&b.snapshot);
- b.token=17;b.storage_instance=29;b.capacity=(uint64_t)SF_TXN_SECTORS*512u;
+ b.token=17;b.storage_instance=29;b.capacity=(uint64_t)SF_FS_DISK_SECTORS*512u;
  b.driver_pid=31;b.fs_pid=37;b.writable=1;b.version=1;return b;
 }
 static SfMessage request(const SfPersistStageBinding*b,unsigned mode,uint64_t nonce,
@@ -130,7 +132,7 @@ static void binding_validation_and_drift(void){
    case 3:bad.capacity++;break;case 4:bad.capacity=511;break;case 5:bad.writable=0;break;
    case 6:bad.driver_pid=1;break;case 7:bad.fs_pid=1;break;
    case 8:bad.driver_pid=bad.fs_pid;break;case 9:bad.fs_pid=41;break;
-   case 10:bad.snapshot.notes_bytes=SF_TXN_FILE_BYTES+1;break;
+   case 10:bad.snapshot.notes_bytes=SF_FAT_STORE_FILE_BYTES+1;break;
    case 11:bad.snapshot.volume[0]^=1;break;case 12:bad.snapshot.size++;break;
    case 13:bad.snapshot.version++;break;case 14:bad.snapshot.generation=0;break;
   }
@@ -154,7 +156,7 @@ static void binding_validation_and_drift(void){
   fresh_failure(&m,1,now,1,&expected,41,SF_STALE_HANDLE);
  }
  {
-  SfPersistStageBinding bad=b;bad.capacity=(uint64_t)SF_TXN_SECTORS*512u-512u;
+  SfPersistStageBinding bad=b;bad.capacity=(uint64_t)SF_FS_DISK_SECTORS*512u-512u;
   SfMessage m=request(&bad,SF_PERSIST_STAGE_SEND,1,332,now);
   fresh_failure(&m,1,now,1,&expected,41,SF_STALE_HANDLE);
  }
@@ -280,7 +282,7 @@ static void deterministic_vectors_1000(void){
  const uint64_t now=70000000000ull;SfPersistSnapshot expected;fill_snapshot(&expected);
  for(uint64_t i=1;i<=1000;i++){
   SfPersistStageBinding b=valid_binding();b.token=i+10;b.storage_instance=i+100;
-  b.snapshot.generation=i;b.snapshot.notes_bytes=i&1?SF_TXN_FILE_BYTES:13;
+  b.snapshot.generation=i;b.snapshot.notes_bytes=i&1?SF_FAT_STORE_FILE_BYTES:13;
   SfPersistStage s;memset(&s,0,sizeof(s));Harness h;memset(&h,0,sizeof(h));
   h.derived[0]=(int64_t)(10000+i);SfMessage m=request(&b,SF_PERSIST_STAGE_SEND,i,(uint64_t)(20000+i),now);
   expected=b.snapshot;

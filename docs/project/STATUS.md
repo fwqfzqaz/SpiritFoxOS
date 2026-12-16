@@ -14,8 +14,8 @@ SpiritFoxOS 已是可启动、可运行模块与签名应用的 x86_64 UEFI 微�
 | --- | --- |
 | Core 0 | UEFI 启动、ring 3 隔离、抢占、SMP（最多 8 核，QEMU 2 核验证）、线程、能力 IPC、32 句柄/任务、64 端点、4096 B 消息、设备/VT-d 授权、W^X/NX、SMEP/SMAP |
 | 引导与管理 | `BOOTX64.EFI` 校验并装载内嵌内核与启动包；`sf-init` 负责引导、模块生命周期、依赖代次、账户会话与外壳 |
-| 文件与存储 | `sf-fs` 独立模块；SFRFS1/SFRFS2 只读镜像；SFRWFS1 已接入 `/disk`，支持 `mkfs`、目录创建/删除/改名、文件读写/创建、链接/权限/配额与 fsck；`runw` 显式授予可写目录（`namespace.write`）；virtio-blk、AHCI、NVMe（512–4096 B 逻辑扇区） |
-| 持久化 | `sf-persist` 双银行事务、A/B 更新、健康确认、失败回退、版本下限、密钥撤销 |
+| 文件与存储 | `sf-fs` 独立模块；可插拔文件系统驱动（FAT32 为第一个驱动）；`/disk` 与 `/persist` 各为 64 MiB FAT32 卷；支持 `mkfs`、嵌套目录、ASCII LFN、文件读写/创建/截断/重命名；`runw` 显式授予可写目录（`namespace.write`）；virtio-blk、AHCI、NVMe（512–4096 B 逻辑扇区） |
+| 持久化 | `sf-persist` 固定文件存储（FAT32 卷 + `SFSTOR01` 清单）、A/B 更新、健康确认、失败回退、版本下限、密钥撤销 |
 | 应用 | 签名 `.sfk`、native 静态/relative-v1、argv/显式环境、单一认证运行时库 `sf-libsf.sfmod`、19 项 POSIX 子集、文件 RPC SDK（含 `sf_file_create`）；工作负载骨架 `sf-edit.sfk`、`sf-files.sfk`；终端入口暂用串口 shell |
 | 网络 | ring 3 legacy virtio-net、DHCP、ARP/IPv4/ICMP、一次性 UDP/TCP、8 个连接对象、`/net` 投影 |
 | 图形与输入 | `sf-wm` 合成器直写 framebuffer、滚动平铺、PS/2 与 ring 3 `sf-usb`（xHCI HID）、串口/VNC 回退 |
@@ -36,8 +36,8 @@ SpiritFoxOS 已是可启动、可运行模块与签名应用的 x86_64 UEFI 微�
 | 端点槽 `SF_ENDPOINT_SLOTS` | 64 |
 | IPC 消息上限 `SF_MSG_BYTES` | 4096 B |
 | 命名空间节点 `SF_NS_NODE_MAX` | 128 |
-| SFRWFS1 卷容量 `SF_RW_MAX_BLOCKS` | 256 MiB |
-| SFRWFS1 inode `SF_RW_MAX_INODES` | 1024 |
+| FAT32 单卷容量 `SF_FS_VOLUME_SECTORS` | 64 MiB |
+| 卷内节点槽 `SF_NS_VOL_NODE_MAX` | 128 |
 | 网络连接 `SF_NET_CONN_MAX` | 8 |
 | 网络载荷 `SF_NET_CONN_PAYLOAD_MAX` | 240 B |
 | 应用镜像上限 `SF_IMAGE_MAX` | 8 MiB |
@@ -54,7 +54,7 @@ SpiritFoxOS 已是可启动、可运行模块与签名应用的 x86_64 UEFI 微�
 | 任务/线程 | 256 任务槽 / 1024 线程槽；进程预算按启动页框数（`frames/128`，夹在 8..256） | ≥ 256 进程 / ≥ 1024 线程，按预算配置 |
 | 物理内存 | 启动期从 EFI 内存图发现可用页框（256 MiB 机型约 193 MiB，4 GiB 来宾 4022 MiB）；低 1 GiB 身份映射，1–8 GiB 经内核共享窗口映射 | 扩大覆盖范围并实现按需分配与回收 |
 | 能力/IPC | 32 句柄/任务、64 端点、4096 B 正文 | 按任务预算配置；大消息走共享内存 |
-| 存储容量 | SFRWFS1 最大 256 MiB；SFRWFS2 宿主原型几何上限约 4 TiB（未接入 `/disk`） | ≥ 100 GiB 卷、≥ 100k 文件 |
+| 存储容量 | 单卷 64 MiB；持久化卷 5 × 16 KiB 固定文件 | ≥ 100 GiB 卷、≥ 100k 文件、原子多文件提交 |
 | 存储可靠性 | 随机掉电采样、fsck、只读降级 | 1000 次掉电注入、E4 证据 |
 | 网络 | 8 连接、240 B 载荷、legacy virtio-net | ≥ 64 连接、IPv6/DNS、≥ 500 Mbps、现代网卡 |
 | 图形 | 单一合成器直写 framebuffer | 客户端 surface 协议、多窗口、文本输入 |
@@ -74,15 +74,7 @@ SpiritFoxOS 已是可启动、可运行模块与签名应用的 x86_64 UEFI 微�
 | guest 内 IPC 往返（含系统调用、调度与跨 vCPU 唤醒） | 373.3 µs/round | E2（256 MiB / q35 / 2 核 TCG） |
 | guest UDP 回显（128 次、单请求、248 B） | 1.59 Mbit/s 接收有效载荷，平均往返 1.25 ms | E2（128 MiB / q35 / 2 核 TCG、slirp） |
 | 图形工作区切换（32 次整屏重绘） | 4.84 次/s，点击至重绘 p50 39.44 ms、p95 46.46 ms | E2（1280 × 800、256 MiB / q35 / 2 核 TCG） |
-| SFRWFS1 顺序写（4 KiB，128 块写回窗口） | 72.2 MiB/s（54 µs/块） | E1（内存设备） |
-| SFRWFS1 写后 fsync | 0.2 ms | E1（内存设备） |
-| SFRWFS1 顺序读 | 6198 MiB/s | E1（内存设备） |
-| SFRWFS1 create / rename | 4352 / 4608 ops/s | E1 |
-| SFRWFS1 mkdir / dir-rename / rmdir | 3637 / 4143 / 4208 ops/s | E1 |
-| SFRWFS1 readdir（899 项，128 目录 × 4 文件） | 1.70 M entry/s | E1 |
-| SFRWFS1 fsck（32 MiB 卷） | 0.5 ms | E1 |
-| SFRWFS2 挂载态足迹（33792 与 66560 块卷） | 428080 B，两种卷大小相等 | E1（宿主原型，≤ 512 KiB） |
-| SFRWFS2 崩溃注入（1000 次随机操作） | 13440 个块写崩溃点、26880 次重启试验、13440 次撕裂写，D9 十条全过 | E1（宿主原型） |
+| FAT32 驱动基准 | 迁移后尚未重新建立；旧的 SFRWFS1/SFRWFS2 基准已随格式删除 | 待测 |
 | 宿主 UDP 帧构造（200 B 载荷） | 1.52 M frames/s（291 MiB/s 载荷） | E1 |
 | 宿主 UDP 帧解析 | 1.54 M frames/s（294 MiB/s 载荷） | E1 |
 | 宿主 UDP 校验和 | 1045.0 MiB/s | E1 |
@@ -158,14 +150,14 @@ guest 内延迟在 shell 执行 `bench` 测得（`tools/limits.py` 自动执行�
 
 1. **上限度量**：`tools/limits.py` 已统一测量声明上限、宿主 IPC/存储/网络帧路径、guest 内 IPC 往返、UDP 吞吐与回显、图形帧率、工作区重绘与 QEMU 启动耗时。待补 TCP 流式吞吐、显示器刷新率和参考真机基线（E3）。
 2. **容量预算化**：任务/线程/端点槽已预算化并纳入启动期页框发现（`SYS_CAPACITY_INFO` 可查），进程预算随页框数伸缩；剩余缺口是超出 8 GiB 的内核共享映射、单进程 16 MiB 页配额与 x2APIC/CPU 亲和评估。
-3. **可写数据主存储**：SFRWFS1 已接入 `/disk` 并完成目录创建/删除/改名与目录内建文件；SFRWFS2 格式原型已在宿主通过 1000 次随机操作、逐写崩溃与卷到卷迁移，但尚未接入 `sf-fs`/内核，配额全流程、100 GiB 级卷与真机 1000 次掉电验证尚未完成。
+3. **可写数据主存储**：已删除自研 SFRFS1/SFRFS2/SFRWFS1/SFRWFS2/SFTXN，改用可插拔驱动框架与 FAT32；`/disk` 与 `/persist` 为独立 64 MiB 卷，支持 mkfs、嵌套目录与文件操作。剩余缺口是更大卷、原子多文件提交、权限模型与 100 GiB 级真机验证。
 4. **安装与恢复**：尚无真机安装器、分区/引导项管理与救援模式。
 5. **真机矩阵**：真机启动、NVMe/AHCI、xHCI、IOMMU 与电源管理仍以 QEMU 证据为主（E2），未达到 E3/E4。
 
 ## 4. 最近交付
 
-- **2026-12-13**：R7 宿主原型。`services/sfrw2.c`、`sfrw2_ops.c`、`sfrw2_fsck.c` 实现冻结的 SFRWFS2 格式（分配组、extent B+tree、哈希目录、redo 日志、D9 十条不变量）；`tests/host/test_sfrw2.c` 以固定种子跑 1000 次随机操作，并对 13440 个块写崩溃点逐一执行 26880 次重启试验（含 13440 次撕裂写），全部通过，另覆盖 1100 项目录分裂、300 extent 截断与两种卷大小的足迹对照（428080 B ≤ 512 KiB 且相等）；`tests/host/test_sfrw2_migrate.c` 完成 v1 → v2 拷贝，10 项清单逐文件 SHA-256 一致、目标 fsck 干净、源卷字节不变、目标写失败时回滚到源卷；`make footprint` 已接入 `build/sfrw2-footprint.json`。未接入 `sf-fs`/内核，证据等级 E1。
-- **2026-12-13**：R7 格式决策门草案。新增 [SFRWFS2 格式决策门](../specs/writable-fs-v2/spec.md)，冻结 D1–D11：独立 magic 与 feature 位、4096 B 块/约 4 TiB、32768 块分配组、extent + B+tree、哈希目录、redo 日志 + ordered 写、卷到卷迁移、fsck 十条不变量与参考模型崩溃注入；编码前冻结，不含 v2 实现。
+- **2026-12-16**：文件系统迁移完成。删除 `readfs`、`sfrw`、`sfrw2`、`txn` 及全部 SFRFS1/SFRFS2/SFRWFS1/SFRWFS2/SFTXN 代码、测试与规范；新增 `include/fs_driver.h` 通用驱动接口、`services/fs_driver.c` 注册表、`services/fat32.c` FAT32 驱动与 `services/fat_store.c` 固定文件存储。整盘改为 `/disk`、`/persist` 两个 64 MiB FAT32 卷；`fs_main`、`namespace_runtime`、`persistence` 只依赖通用卷接口。构建产物改由 `tools/package/mkfat.py` 生成。
+- **2026-12-16**：迁移验证。宿主 `test_fat32` 覆盖格式化、LFN、跨簇读写、截断、重命名、删除与持久化清单；`test_namespace_fat32` 覆盖经命名空间的创建、跨目录移动与重挂载；`tests/integration/test_namespace_ownership.py` 断言驱动与存储状态仍只在对应服务内。Zig/QEMU 未在本机运行，相关场景需 CI 复核。
 - **2026-12-13**：R8 收尾。Linux CI 的四个 QEMU 组改为 `--deterministic` 运行，nightly 保留一次非确定性完整套件作时序对照；证据聚合后执行 `tools/flake.py --history 30 --fail-on-overdue`，超期隔离项直接失败，`make flake-history` 为同一入口。
 - **2026-12-13**：R1 增量 A（应用侧有界控制台读入）。`/dev/console` 允许 `OPEN_READ`；Fs 通过新增 `OP_NS_CB_CONSOLE_READ=248` 向 Root 拉取至多请求字节，无输入返回 `SF_WOULD_BLOCK`，Root 独占 pid 1 的 `SYS_CONSOLE_READ` 不变；`test_namespace_mutations`、`test_namespace_frontend` 覆盖有无后端两种语义，ABI 追加仅 1 项、失败语义登记 193 项。
 - **2026-12-13**：路线图 R1 工作负载骨架落地（U1.5）。新增 `sf-edit.sfk` 与 `sf-files.sfk` 两个 `.sfk` 应用；新增显式 `namespace.write` 清单能力、`runw <可写目录> <应用> [参数]` 委派与文件 RPC `OP_CREATE`（16）→ 命名空间 `OP_NS_CREATEAT`（230），创建权限只来自带 `OPEN_WRITE` 的父目录句柄，普通应用对 `O_CREAT`/`O_TRUNC` 仍返回 `EACCES`。`tests/qemu/qemu_workload_test.py` 进入 qemu `system` 组并纳入聚合报告：登录 → 串口终端入口 → 编辑并保存/追加到 `/disk` → 文件管理器列表 → 运行 `hello.sfk` → TCP 拉取 `ACK:...` → 退出，并断言卷内容变化（E2）。终端模拟器暂以串口 shell 作为入口，应用侧控制台读入与 surface 协议仍是缺口。
@@ -187,9 +179,9 @@ guest 内延迟在 shell 执行 `bench` 测得（`tools/limits.py` 自动执行�
 ## 5. 验证边界
 
 - QEMU 绿色不等于真机结论；真机单次启动不等于长期可靠。
-- `SFRWFS1` 目前完成格式核心与 Phase 1/2 接入；目录变更已由宿主与 QEMU 覆盖，通用配额与大卷尚未验证。
-- `SFRWFS2` 是宿主 E1 原型，未接入 `sf-fs`、`/disk` 或内核；100 GiB / 100k 文件、QEMU 与真机证据均未产生，不能对外宣称已达到容量目标。
-- 事务卷仍是面向笔记与单应用 A/B 的有界原型，不能替代通用文件系统。
+- FAT32 驱动已接入 `/disk` 与 `/persist`，但只验证到 64 MiB 卷；大卷、配额与权限模型尚未实现。
+- 持久化卷是固定文件的尽力而为顺序提交，崩溃后不保证保留旧值；不能替代带日志的通用文件系统。
+- 磁盘镜像摘要不提供存储认证；包仍需独立通过 Ed25519 信任策略。
 - native 运行时只支持单一认证库与有界导入；没有多库动态链接、TLS、惰性绑定或完整 POSIX。
 - 设备隔离仅覆盖已测试的 Q35 范围；IOMMU、IRQ 与断电结论以实际证据等级为准。
 - Linux 兼容是可选用户态轨道，不改变内核 ABI，也不进入 v1.0 验收矩阵。

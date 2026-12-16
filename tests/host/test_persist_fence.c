@@ -2,6 +2,7 @@
  * Kernel identity and one authenticated advisory reply are simulated. No
  * provider termination, signing, durable write or guest claim is made here. */
 #include <stdio.h>
+#include "fs_layout.h"
 #include <stdlib.h>
 #include <string.h>
 #define LIBSF_H
@@ -109,7 +110,7 @@ static void reset(void){
  fs_service_ep=0x301;fs_service_reply=0x302;fs_broker_ep=0x303;fs_broker_reply=0x304;
  persist_pid=12;persist_ep=0x101;persist_reply=0x102;
  mounted=writable=write_grant=mount_admission=mount_driver_lease=1;
- capacity=SF_TXN_SECTORS*512ull;namespace_descriptions=0;memset(&fs_transport,0,sizeof(fs_transport));
+ capacity=SF_FS_DISK_SECTORS*512ull;namespace_descriptions=0;memset(&fs_transport,0,sizeof(fs_transport));
  requests=0x300000000ull;sequence=0x100000000ull;fs_requests=0x400000000ull;
  uncertain_commit=trust_error=0;namespace_alive=1;dead_pid=0;clock_ticks=0;
  candidate_count=candidate_next=0;disk_read=0;
@@ -149,8 +150,8 @@ static void guarded_calls(void){
  CHECK(sf_storage_load("/disk/file",output,sizeof(output))==SF_DRAINING);
  CHECK(sf_storage_namespace_disk_live()==SF_DRAINING&&external_read(0,0,output,1)==SF_DRAINING);
  CHECK(sf_storage_transaction(1)==SF_DRAINING);
- CHECK(sf_storage_sector_write(0,SF_TXN_BANK,bytes)==SF_DRAINING);
- CHECK(sf_storage_flush(0)==SF_DRAINING&&sf_storage_write_range(SF_TXN_BANK,SF_TXN_BANK+1)==SF_DRAINING);
+ CHECK(sf_storage_sector_write(0,2048u,bytes)==SF_DRAINING);
+ CHECK(sf_storage_flush(0)==SF_DRAINING&&sf_storage_write_range(2048u,2048u+1)==SF_DRAINING);
  const unsigned block_ops[]={OP_BLOCK_WRITE,OP_BLOCK_FLUSH,OP_BLOCK_WRITE_RANGE,OP_BLOCK_STOP,OP_BLOCK_DMA_PROBE};
  for(unsigned i=0;i<sizeof(block_ops)/sizeof(*block_ops);i++){SfMessage m;sf_message(&m,block_ops[i],0);CHECK(call(&m)==SF_DRAINING);}
  CHECK(fs_shutdown()==SF_DRAINING&&fs_attach()==SF_DRAINING&&fs_start()==SF_DRAINING);

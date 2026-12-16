@@ -1,6 +1,7 @@
 #ifndef SF_PERSIST_CANDIDATE_H
 #define SF_PERSIST_CANDIDATE_H
 #include "package.h"
+#include "fs_driver.h"
 #include "persist_snapshot.h"
 #include "persist_stage.h"
 
@@ -44,10 +45,10 @@ typedef int64_t(*SfPersistIdleSpawn)(const SfRuntimeTrust*,uint32_t ep,uint32_t 
 int sf_persist_candidate_cycle(uint64_t token,SfPersistIdleSpawn,void*);
 /* Root brokers only transaction-sector reads; success is still isolated and
  * followed by ordinary denial/discard, never service publication. */
-int sf_persist_candidate_verify_cycle(uint64_t token,SfPersistIdleSpawn,void*,SfTxnRead,void*);
+int sf_persist_candidate_verify_cycle(uint64_t token,SfPersistIdleSpawn,void*,SfFsReadSector,void*);
 /* Retain an isolated, verified live owner until an explicit later discard.
  * These private calls do not publish a service or permit activation. */
-int sf_persist_candidate_hold(uint64_t token,SfPersistIdleSpawn,void*,SfTxnRead,void*);
+int sf_persist_candidate_hold(uint64_t token,SfPersistIdleSpawn,void*,SfFsReadSector,void*);
 int sf_persist_candidate_discard(uint64_t token);
 int sf_persist_candidate_status(uint64_t token,SfPersistIdleStatus*);
 enum { SF_PERSIST_CAPS_NONE,SF_PERSIST_CAPS_ALLOCATING,SF_PERSIST_CAPS_SENDING,

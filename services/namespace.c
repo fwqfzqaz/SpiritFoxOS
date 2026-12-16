@@ -1,9 +1,7 @@
 #include "namespace_state.h"
-#include "sfrw.h"
 static SfNamespace service_namespace;
 SfNamespace*sf_ns_default(void){return &service_namespace;}
-/* Formatted-volume nodes carry SF_NS_RW_BIT in external. UINT32_MAX stays the
- * legacy broker sentinel and is never a formatted-volume index. */
+/* 卷支撑的节点在 external 高位带 SF_NS_RW_BIT；UINT32_MAX 是投影哨兵。 */
 static int rw_node(const SfNode*x){return x&&x->mount_tag&&x->external!=UINT32_MAX&&(x->external&SF_NS_RW_BIT);}
 static int rw_dir(const SfNode*x){return x&&x->type==NODE_DIR&&rw_node(x);}
 void sf_ns_dir_backend(SfNamespace*n,const SfNsDirBackend*b){
@@ -111,7 +109,7 @@ int sf_ns_create_owned(SfNamespace*n,const char*p,unsigned type,int ro,uint32_t 
   if(type!=NODE_FILE&&type!=NODE_DIR)return SF_INVALID;
   uint32_t inode=0;int r=n->dir_create(n->dir_context,p,type==NODE_DIR,uid,mode,&inode);
   if(r)return r;
-  if(!inode||inode>=SF_RW_MAX_INODES)return SF_BAD_FORMAT;
+  if(!inode||inode>=SF_NS_VOL_NODE_MAX)return SF_BAD_FORMAT;
   external=SF_NS_RW_BIT|inode;
  }
  SfNode*x=&n->nodes[slot];memset(x,0,sizeof(*x));memcpy(x->path,p,strlen(p)+1);

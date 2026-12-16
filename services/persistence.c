@@ -1,5 +1,6 @@
 #include "libsf.h"
-#include "txn.h"
+#include "fat_store.h"
+#include "fs_layout.h"
 #include "storage.h"
 #include "persist_server.h"
 #include "update.h"
@@ -7,18 +8,19 @@
 #include "trust.h"
 #include "persist_snapshot.h"
 #include "trust_fingerprint.h"
-/* This file is linked only into sf-persist.sfmod. The transaction volume and
+/* This file is linked only into sf-persist.sfmod. The persistent volume and
  * the update state machine execute in that process; sf-init reaches them
  * through the bounded persist RPC in include/persistence.h. */
-static SfTxn volume;
-static uint8_t scratch[SF_TXN_FILE_BYTES];
-static uint8_t stage[SF_TXN_FILE_BYTES];
+static SfFatStore volume;
+static SfFsVolume store_volume,candidate_volume;
+static uint8_t scratch[SF_FAT_STORE_FILE_BYTES];
+static uint8_t stage[SF_FAT_STORE_FILE_BYTES];
 static size_t stage_bytes;
-static uint8_t export[SF_TXN_FILE_BYTES];
+static uint8_t export[SF_FAT_STORE_FILE_BYTES];
 static long export_bytes=-1;
 static int export_preview=-1;
 static int commit(const char*const*paths,const void*const*data,const uint32_t*bytes,unsigned count){
- int r=sf_storage_transaction(1);if(r)return r;r=sf_txn_commit(&volume,paths,data,bytes,count);sf_storage_transaction(0);export_bytes=-1;export_preview=-1;return r;
+ int r=sf_storage_transaction(1);if(r)return r;r=sf_fat_store_commit(&volume,paths,data,bytes,count);sf_storage_transaction(0);export_bytes=-1;export_preview=-1;return r;
 }
 static const char*slot_path(char slot){return slot=='a'?"/slots/a.sfk":"/slots/b.sfk";}
 static int package_policy(const void*data,size_t bytes,char id[64],SfVersion*version,int enforce,const uint8_t**key_id){
@@ -34,15 +36,15 @@ static int package_policy(const void*data,size_t bytes,char id[64],SfVersion*ver
 /* The signed, digest-bound confirmed package is the version floor. No second
  * counter can advance before the existing health-confirmation transaction. */
 static int confirmed_version(const SfUpdate*s,SfVersion*version){
- long n=sf_txn_get(&volume,slot_path(s->good),scratch,sizeof(scratch));if(n<0)return n;uint8_t hash[32];sf_sha256(hash,scratch,n);
+ long n=sf_fat_store_get(&volume,slot_path(s->good),scratch,sizeof(scratch));if(n<0)return n;uint8_t hash[32];sf_sha256(hash,scratch,n);
  if(memcmp(hash,s->good_hash,32))return SF_BAD_SIGNATURE;char id[64];int r=package_policy(scratch,n,id,version,0,0);if(r)return r;return strcmp(id,s->app_id)?SF_DEPENDENCY:0;
 }
 static int state_read(SfUpdate*s){
- uint8_t bytes[SF_UPDATE_BYTES];long n=sf_txn_get(&volume,"/boot/current",bytes,sizeof(bytes));
+ uint8_t bytes[SF_UPDATE_BYTES];long n=sf_fat_store_get(&volume,"/boot/current",bytes,sizeof(bytes));
  if(n==SF_NOT_FOUND){memset(s,0,sizeof(*s));return 0;}
  /* Import the original selector only after authenticating its selected app. */
  if(n==1&&(bytes[0]=='a'||bytes[0]=='b')){
-  memset(s,0,sizeof(*s));s->good=bytes[0];n=sf_txn_get(&volume,slot_path(s->good),scratch,sizeof(scratch));if(n<0)return n;
+  memset(s,0,sizeof(*s));s->good=bytes[0];n=sf_fat_store_get(&volume,slot_path(s->good),scratch,sizeof(scratch));if(n<0)return n;
   SfVersion version;int r=package_policy(scratch,n,s->app_id,&version,0,0);if(r)return r;sf_sha256(s->good_hash,scratch,n);
   return sf_update_encode(s,bytes);
  }
@@ -53,47 +55,50 @@ static int state_commit(const SfUpdate*s){
  const char*paths[]={"/boot/current"};const void*data[]={encoded};uint32_t lengths[]={sizeof(encoded)};return commit(paths,data,lengths,1);
 }
 long persist_notes_read(uint64_t offset,void*out,size_t bytes){
- if(!sf_storage_writable())return SF_DEVICE_GONE;long n=sf_txn_get(&volume,"/notes/user",scratch,sizeof(scratch));if(n==SF_NOT_FOUND)return 0;if(n<0)return n;
+ if(!sf_storage_writable())return SF_DEVICE_GONE;long n=sf_fat_store_get(&volume,"/notes/user",scratch,sizeof(scratch));if(n==SF_NOT_FOUND)return 0;if(n<0)return n;
  if(offset>=(uint64_t)n)return 0;if(bytes>(uint64_t)n-offset)bytes=n-offset;memcpy(out,scratch+offset,bytes);return bytes;
 }
 long persist_notes_write(uint64_t offset,const void*data,size_t bytes){
  if(!sf_storage_writable())return SF_DEVICE_GONE;if(offset>sizeof(scratch)||bytes>sizeof(scratch)-offset)return SF_NO_SPACE;
- long old=sf_txn_get(&volume,"/notes/user",scratch,sizeof(scratch));if(old<0&&old!=SF_NOT_FOUND)return old;if(old<0)old=0;
+ long old=sf_fat_store_get(&volume,"/notes/user",scratch,sizeof(scratch));if(old<0&&old!=SF_NOT_FOUND)return old;if(old<0)old=0;
  if(offset>(uint64_t)old)memset(scratch+old,0,offset-old);memcpy(scratch+offset,data,bytes);
  uint32_t length=offset+bytes;if(length<(uint64_t)old)length=old;const char*paths[]={"/notes/user"};const void*items[]={scratch};int r=commit(paths,items,&length,1);return r?r:(long)bytes;
 }
 int persist_notes_truncate(uint64_t bytes){
  if(!sf_storage_writable()||!volume.ready)return SF_DEVICE_GONE;
- int r=sf_storage_transaction(1);if(r)return r;r=sf_txn_resize(&volume,"/notes/user",bytes);sf_storage_transaction(0);return r;
+ int r=sf_storage_transaction(1);if(r)return r;r=sf_fat_store_resize(&volume,"/notes/user",bytes);sf_storage_transaction(0);return r;
 }
+static int volume_sector_read(void*c,uint64_t lba,uint8_t out[512]){return sf_storage_sector_read(c,lba+SF_FS_PERSIST_LBA,out);}
+static int volume_sector_write(void*c,uint64_t lba,const uint8_t in[512]){return sf_storage_sector_write(c,lba+SF_FS_PERSIST_LBA,in);}
 int persist_mount(uint64_t*notes){
  volume.ready=0;export_bytes=-1;export_preview=-1;if(!sf_storage_writable())return SF_READ_ONLY;
- int r=sf_txn_mount(&volume,sf_storage_sector_read,sf_storage_sector_write,sf_storage_flush,0);if(r)return r;
- r=sf_storage_write_range(SF_TXN_HEADER+1,SF_TXN_BANK+2*SF_TXN_BANK_SECTORS);if(r){volume.ready=0;return r;}
+ SfFsDev dev=(SfFsDev){volume_sector_read,volume_sector_write,sf_storage_flush,0,SF_FS_VOLUME_SECTORS};
+ memset(&store_volume,0,sizeof(store_volume));store_volume.dev=dev;store_volume.writable=1;
+ int r=sf_fat_store_mount(&volume,&store_volume);if(r)return r;
  /* Load persisted key revocations before any package is verified again, so
   * a revocation committed before shutdown applies immediately after restart. */
- long revoked=sf_txn_get(&volume,"/boot/revoked",scratch,sizeof(scratch));
+ long revoked=sf_fat_store_get(&volume,"/boot/revoked",scratch,sizeof(scratch));
  if(revoked<0&&revoked!=SF_NOT_FOUND){volume.ready=0;return revoked;}
  if(revoked>0&&revoked%32){volume.ready=0;return SF_BAD_FORMAT;}
  for(long off=0;off<revoked;off+=32)if(sf_trust_revoke(&sf_trust,scratch+off)){volume.ready=0;return SF_NO_SPACE;}
  SfUpdate state;r=state_read(&state);if(r){volume.ready=0;return r;}
  if(state.phase==SF_UPDATE_TRYING){sf_update_finish(&state,0);r=state_commit(&state);if(r){volume.ready=0;return r;}sf_log("update: RECOVERED interrupted trial\n");}
- long n=sf_txn_get(&volume,"/notes/user",scratch,sizeof(scratch));if(n<0&&n!=SF_NOT_FOUND){volume.ready=0;return n;}
+ long n=sf_fat_store_get(&volume,"/notes/user",scratch,sizeof(scratch));if(n<0&&n!=SF_NOT_FOUND){volume.ready=0;return n;}
  if(notes)*notes=n<0?0:n;
  sf_log("PERSIST READY generation=");sf_number(volume.generation);sf_log("\n");return 0;
 }
 int persist_volume_ready(void){return volume.ready&&sf_storage_writable();}
 static void snapshot_put64(uint8_t*p,uint64_t v){for(unsigned i=0;i<8;i++)p[i]=(uint8_t)(v>>(i*8));}
-static int snapshot_cache(const SfTxn*cache,const SfRuntimeTrust*trust,SfPersistSnapshot*out){
+static int snapshot_cache(const SfFatStore*cache,const SfRuntimeTrust*trust,SfPersistSnapshot*out){
  if(!cache||!trust||!out)return SF_INVALID;
  if(!cache->ready)return SF_DEVICE_GONE;
  if(!cache->generation)return SF_BAD_FORMAT;
- unsigned order[SF_TXN_FILES],count=0;
- for(unsigned i=0;i<SF_TXN_FILES;i++)if(cache->files[i].path[0]){
+ unsigned order[SF_FAT_STORE_FILES],count=0;
+ for(unsigned i=0;i<SF_FAT_STORE_FILES;i++)if(cache->files[i].path[0]){
   unsigned n=0;while(n<sizeof(cache->files[i].path)&&cache->files[i].path[n])n++;
-  if(n==sizeof(cache->files[i].path)||cache->files[i].bytes>SF_TXN_FILE_BYTES)return SF_BAD_FORMAT;
+  if(n==sizeof(cache->files[i].path)||cache->files[i].bytes>SF_FAT_STORE_FILE_BYTES)return SF_BAD_FORMAT;
   if(!strcmp(cache->files[i].path,"/boot/current")){
-   const SfTxnFile*f=&cache->files[i];
+   const SfFatStoreFile*f=&cache->files[i];
    if(!(f->bytes==1&&(f->data[0]=='a'||f->data[0]=='b'))){
     SfUpdate state;int r=sf_update_decode(&state,f->data,f->bytes);if(r)return r;
     if(state.phase==SF_UPDATE_TRYING)return SF_BUSY;
@@ -107,11 +112,11 @@ static int snapshot_cache(const SfTxn*cache,const SfRuntimeTrust*trust,SfPersist
  }
  SfPersistSnapshot snapshot;memset(&snapshot,0,sizeof(snapshot));
  snapshot.size=sizeof(snapshot);snapshot.version=1;snapshot.generation=cache->generation;memcpy(snapshot.volume,cache->volume,16);
- uint8_t canonical[20+SF_TXN_FILES*104];memset(canonical,0,sizeof(canonical));
+ uint8_t canonical[20+SF_FAT_STORE_FILES*104];memset(canonical,0,sizeof(canonical));
  static const uint8_t tag[16]={'S','F','F','I','L','E','S','-','S','N','A','P','-','V','1',0};
  memcpy(canonical,tag,16);canonical[16]=(uint8_t)count;size_t used=20;
  for(unsigned i=0;i<count;i++){
-  const SfTxnFile*f=&cache->files[order[i]];
+  const SfFatStoreFile*f=&cache->files[order[i]];
   if(i&&!strcmp(f->path,cache->files[order[i-1]].path))return SF_BAD_FORMAT;
   memcpy(canonical+used,f->path,strlen(f->path));snapshot_put64(canonical+used+64,f->bytes);
   sf_sha256(canonical+used+72,f->data,f->bytes);used+=104;
@@ -125,28 +130,30 @@ int persist_snapshot_get(SfPersistSnapshot*out){
  if(!out)return SF_INVALID;
  int r=persist_quiescent();return r?r:snapshot_cache(&volume,&sf_trust,out);
 }
-typedef struct {SfTxnRead read;void*context;unsigned count;} CandidateRead;
+typedef struct {SfFsReadSector read;void*context;unsigned count;} CandidateRead;
 static int candidate_sector(void*context,uint64_t lba,uint8_t out[512]){
  CandidateRead*c=context;
- if(lba<SF_TXN_HEADER||lba>=SF_TXN_BANK+2*SF_TXN_BANK_SECTORS||c->count>=3+2*SF_TXN_BANK_SECTORS)return SF_INVALID;
+ if(lba>=SF_FS_VOLUME_SECTORS||c->count>=SF_FS_VOLUME_SECTORS)return SF_INVALID;
  c->count++;return c->read(c->context,lba,out);
 }
 static int candidate_no_write(void*context,uint64_t lba,const uint8_t data[512]){
  (void)context;(void)lba;(void)data;return SF_READ_ONLY;
 }
 static int candidate_no_flush(void*context){(void)context;return SF_READ_ONLY;}
-int persist_candidate_verify_volume(const SfPersistSnapshot*expected,SfTxnRead read,void*context,SfPersistSnapshot*out){
+int persist_candidate_verify_volume(const SfPersistSnapshot*expected,SfFsReadSector read,void*context,SfPersistSnapshot*out){
  if(!expected||!read||!out)return SF_INVALID;
  if(volume.ready||stage_bytes||export_bytes>=0)return SF_BUSY;
- if(expected->size!=sizeof(*expected)||expected->version!=1||!expected->generation||expected->notes_bytes>SF_TXN_FILE_BYTES)return SF_INVALID;
+ if(expected->size!=sizeof(*expected)||expected->version!=1||!expected->generation||expected->notes_bytes>SF_FAT_STORE_FILE_BYTES)return SF_INVALID;
  CandidateRead reader={read,context,0};
- int r=sf_txn_mount(&volume,candidate_sector,candidate_no_write,candidate_no_flush,&reader);
- if(r){volume.ready=0;volume.read=0;volume.context=0;return r;}
+ SfFsDev dev=(SfFsDev){candidate_sector,candidate_no_write,candidate_no_flush,&reader,SF_FS_VOLUME_SECTORS};
+ memset(&candidate_volume,0,sizeof(candidate_volume));candidate_volume.dev=dev;
+ int r=sf_fat_store_mount(&volume,&candidate_volume);
+ if(r){volume.ready=0;return r;}
  /* Recovery observes the authenticated committed table. It never invokes
   * persist_mount, whose TRYING recovery may write, or borrows global scratch. */
  SfRuntimeTrust next;r=sf_trust_init(&next,&sf_trust.policy);if(r)goto fail;
- for(unsigned i=0;i<SF_TXN_FILES;i++)if(!strcmp(volume.files[i].path,"/boot/revoked")){
-  const SfTxnFile*f=&volume.files[i];
+ for(unsigned i=0;i<SF_FAT_STORE_FILES;i++)if(!strcmp(volume.files[i].path,"/boot/revoked")){
+  const SfFatStoreFile*f=&volume.files[i];
   if(f->bytes%32||f->bytes>SF_TRUST_MAX*32u){r=SF_BAD_FORMAT;goto fail;}
   for(unsigned off=0;off<f->bytes;off+=32){
    for(unsigned prior=0;prior<off;prior+=32)if(!memcmp(f->data+off,f->data+prior,32)){r=SF_BAD_FORMAT;goto fail;}
@@ -157,16 +164,16 @@ int persist_candidate_verify_volume(const SfPersistSnapshot*expected,SfTxnRead r
  if(memcmp(&staged,expected,sizeof(staged))){r=SF_STALE_HANDLE;goto fail;}
  /* Keep the isolated cache read-only even if a future caller errs. The
   * protocol still denies ordinary RPC and grants no driver capability. */
- volume.read=0;volume.context=0;sf_trust=next;*out=staged;return 0;
+ sf_trust=next;*out=staged;return 0;
 fail:
- volume.ready=0;volume.read=0;volume.context=0;return r;
+ volume.ready=0;return r;
 }
 int persist_quiescent(void){
  if(!persist_volume_ready())return SF_DEVICE_GONE;
  /* Inspect only the already verified mounted table. state_read uses scratch;
   * MOUNT can recover a live trial. Neither belongs in an idle observation. */
- for(unsigned i=0;i<SF_TXN_FILES;i++)if(!strcmp(volume.files[i].path,"/boot/current")){
-  const SfTxnFile*f=&volume.files[i];
+ for(unsigned i=0;i<SF_FAT_STORE_FILES;i++)if(!strcmp(volume.files[i].path,"/boot/current")){
+  const SfFatStoreFile*f=&volume.files[i];
   if(f->bytes==1&&(f->data[0]=='a'||f->data[0]=='b'))return 0;
   SfUpdate state;int r=sf_update_decode(&state,f->data,f->bytes);
   return r?r:state.phase==SF_UPDATE_TRYING?SF_BUSY:0;
@@ -178,7 +185,7 @@ int persist_notes_size(uint64_t*out){
  if(!persist_volume_ready())return SF_DEVICE_GONE;
  /* The verified mounted table is authoritative. Do not remount (which may
   * roll back TRYING), touch export/staging caches, or issue block I/O. */
- for(unsigned i=0;i<SF_TXN_FILES;i++)if(!strcmp(volume.files[i].path,"/notes/user")){
+ for(unsigned i=0;i<SF_FAT_STORE_FILES;i++)if(!strcmp(volume.files[i].path,"/notes/user")){
   *out=volume.files[i].bytes;return 0;
  }
  *out=0;return 0;
@@ -219,7 +226,7 @@ int persist_revoke(void){
  if(!stage_bytes)return SF_BAD_FORMAT;
  SfPackage p;int r=sf_trust_open(&sf_trust,&p,stage,stage_bytes);if(r==SF_REVOKED)return 1;if(r)return r;
  if(sf_trust_revoked(&sf_trust,p.key_id))return 1;
- uint8_t list[SF_TRUST_MAX*32];long old=sf_txn_get(&volume,"/boot/revoked",list,sizeof(list));
+ uint8_t list[SF_TRUST_MAX*32];long old=sf_fat_store_get(&volume,"/boot/revoked",list,sizeof(list));
  if(old<0&&old!=SF_NOT_FOUND)return old;if(old<0)old=0;
  if(old%32||old+32>(long)sizeof(list))return SF_BAD_FORMAT;
  if(sf_trust_revoke(&sf_trust,p.key_id))return SF_NO_SPACE;
@@ -230,7 +237,7 @@ int persist_revoke(void){
 static long selected_package(void*out,size_t capacity,int preview){
  if(!sf_storage_writable())return SF_DEVICE_GONE;SfUpdate state;int r=state_read(&state);if(r)return r;
  if(state.phase==SF_UPDATE_PENDING&&!preview)return SF_BUSY;int candidate=state.phase!=SF_UPDATE_STABLE;char selected=candidate?state.candidate:state.good;if(!selected)return SF_NOT_FOUND;
- long n=sf_txn_get(&volume,slot_path(selected),out,capacity);if(n<0)return n;uint8_t hash[32];sf_sha256(hash,out,n);
+ long n=sf_fat_store_get(&volume,slot_path(selected),out,capacity);if(n<0)return n;uint8_t hash[32];sf_sha256(hash,out,n);
  if(memcmp(hash,candidate?state.candidate_hash:state.good_hash,32))return SF_BAD_SIGNATURE;
  char id[64];SfVersion version;r=package_policy(out,n,id,&version,1,0);if(r)return r;if(strcmp(id,state.app_id))return SF_DEPENDENCY;
  /* Recheck pending records created by an older implementation, too. */
@@ -248,7 +255,7 @@ long persist_export(int preview){
 const uint8_t* persist_export_data(void){return export;}
 long persist_revoked_list(void*out,size_t capacity){
  if(!volume.ready)return SF_DEVICE_GONE;
- long n=sf_txn_get(&volume,"/boot/revoked",out,capacity);return n==SF_NOT_FOUND?0:n;
+ long n=sf_fat_store_get(&volume,"/boot/revoked",out,capacity);return n==SF_NOT_FOUND?0:n;
 }
 void persist_status(void){
  sf_log(volume.ready&&sf_storage_writable()?"persist: ACTIVE generation=":"persist: UNAVAILABLE generation=");sf_number(volume.generation);sf_log("\n");

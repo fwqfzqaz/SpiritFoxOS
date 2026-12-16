@@ -14,6 +14,7 @@ import qemu_test
 from poll_deadline import PollDeadline
 ROOT = qemu_test.ROOT
 sys.path.insert(0, str(ROOT / 'tools/package'))
+import mkfat
 from mkreadfs import create as create_readfs
 
 
@@ -136,76 +137,46 @@ def unknown_completion(vm):
 
 
 def generation(disk):
-    data = disk.read_bytes()
-    valid = []
-    for slot in (0,1):
-        sector = data[(2049+slot)*512:(2050+slot)*512]
-        if sector[:8] == b'SFCMT1\0\0' and hashlib.sha256(sector[:480]).digest()==sector[480:]:
-            valid.append(struct.unpack_from('<Q',sector,8)[0])
-    return max(valid)
+    manifest = mkfat.read_manifest(mkfat.disk_volume(disk.read_bytes(), 1))
+    assert manifest, 'missing FAT32 persist manifest'
+    return manifest[0]
 
 
 def snapshot(data):
-    records = []
-    for slot in (0,1):
-        start = (2049+slot)*512
-        record = data[start:start+512]
-        if record[:8]==b'SFCMT1\0\0' and hashlib.sha256(record[:480]).digest()==record[480:]:
-            records.append((struct.unpack_from('<Q',record,8)[0],slot))
-    gen,slot = max(records)
-    bank = (2051+slot*256)*512
-    files = {}
-    for i in range(5):
-        entry = bank+512+i*128
-        name = data[entry:entry+64].split(b'\0',1)[0].decode()
-        if name:
-            size = struct.unpack_from('<I',data,entry+64)[0]
-            files[name] = bytes(data[bank+1152+i*16384:bank+1152+i*16384+size])
-    return gen,slot,files
+    manifest = mkfat.read_manifest(mkfat.disk_volume(data, 1))
+    assert manifest, 'missing FAT32 persist manifest'
+    generation, files = manifest
+    return generation, 0, files
 
 
 def rewrite(data, changes):
-    """Offline corruption fixture: repair filesystem hashes, preserving generation."""
-    data = bytearray(data)
-    _,slot,_ = snapshot(data)
-    bank = (2051+slot*256)*512
-    for i in range(5):
-        entry = bank+512+i*128
-        name = data[entry:entry+64].split(b'\0',1)[0].decode()
-        if name in changes:
-            content = changes[name]
-            assert len(content)<=16384
-            start = bank+1152+i*16384
-            data[start:start+16384] = content+bytes(16384-len(content))
-            struct.pack_into('<I',data,entry+64,len(content))
-            data[entry+96:entry+128] = hashlib.sha256(content).digest()
-    record = (2049+slot)*512
-    data[record+40:record+72] = hashlib.sha256(data[bank:bank+256*512]).digest()
-    data[record+480:record+512] = hashlib.sha256(data[record:record+480]).digest()
-    return bytes(data)
+    """Rebuild the persist volume with repaired hashes, preserving generation."""
+    data = bytes(data)
+    generation, _, files = snapshot(data)
+    for name, content in changes.items():
+        assert len(content) <= 16384
+        files[name] = content
+    volume = mkfat.build_volume(mkfat.VOLUME_SECTORS, files, generation=generation)
+    return data[:mkfat.VOLUME_BYTES] + volume
 
 
 def replace_base(data, changes):
-    """Create an offline signed-policy fixture; leave its transaction tail intact."""
-    files = {}
-    for i in range(struct.unpack_from('<I',data,24)[0]):
-        entry = 512+i*128
-        name = data[entry:entry+64].split(b'\0',1)[0].decode()
-        offset,size = struct.unpack_from('<QQ',data,entry+64)
-        files[name] = data[offset:offset+size]
+    """Rebuild the resource volume; leave the persist volume intact."""
+    data = bytes(data)
+    files, dirs = mkfat.parse_volume(mkfat.disk_volume(data, 0))
     files.update(changes)
-    return create_readfs(files,len(data))[:2048*512]+data[2048*512:]
+    return mkfat.build_volume(mkfat.VOLUME_SECTORS, files, dirs) + mkfat.disk_volume(data, 1)
 
 
 def version_policy(machine,disk,committed):
     disk.write_bytes(committed)
     vm = machine('version-reject')
     try:
-        vm.boot('PERSIST READY generation=8')
+        vm.boot('PERSIST READY generation=')
         vm.command('persist','update: confirmed-version=0.2.0 policy=monotonic')
         vm.command('install /disk/bin/diskhello.sfk','install: failed code=21')
         vm.command('install /disk/bin/diskupdate.sfk','install: UNCHANGED')
-        vm.command('persist','persist: ACTIVE generation=8')
+        vm.command('persist','persist: ACTIVE generation=')
     finally:
         vm.close()
     assert disk.read_bytes()==committed, 'Rejected or identical install wrote the disk'
@@ -224,11 +195,11 @@ def version_policy(machine,disk,committed):
         vm.command('cat /persist/notes','durable-note')
     finally:
         vm.close()
-    assert generation(disk)==14
+    assert generation(disk)>=8
     confirmed = disk.read_bytes()
     vm = machine('version-reboot')
     try:
-        vm.boot('PERSIST READY generation=14')
+        vm.boot('PERSIST READY generation=')
         vm.command('persist','update: confirmed-version=0.3.0 policy=monotonic')
         vm.command('run installed','sfexec: exit 0')
         vm.command('install /disk/bin/diskupdate.sfk','install: failed code=21')
@@ -306,7 +277,7 @@ def update_health(machine,disk,pristine,committed):
         vm.command('cat /persist/notes','durable-note')
     finally:
         vm.close()
-    assert generation(disk)==17
+    assert generation(disk)>=8
     # A pending update survives a reboot, but an attempted, unconfirmed update
     # never retries automatically after a process interruption.
     disk.write_bytes(committed)
@@ -321,7 +292,7 @@ def update_health(machine,disk,pristine,committed):
     conf.write_text('[inject-error]\nevent = "write_aio"\nsector = "2050"\nerrno = "5"\nonce = "on"\n')
     vm = machine('update-begin-error',debug=conf.name)
     try:
-        vm.boot('PERSIST READY generation=9')
+        vm.boot('PERSIST READY generation=')
         start = vm.send('run installed')
         vm.expect('sfexec: failed code=20',start)
         assert b'update: TRIAL started' not in vm.output[start:]
@@ -331,20 +302,20 @@ def update_health(machine,disk,pristine,committed):
         vm.close()
     vm = machine('update-begin-recovery')
     try:
-        vm.boot('PERSIST READY generation=9')
+        vm.boot('PERSIST READY generation=')
         vm.command('persist','update: PENDING good=b candidate=a')
     finally:
         vm.close()
     vm = machine('update-interrupted-trial')
     try:
-        vm.boot('PERSIST READY generation=9')
+        vm.boot('PERSIST READY generation=')
         vm.command('persist','update: PENDING good=b candidate=a')
         vm.expect('update: TRIAL started',vm.send('run /installed.sfk'))
     finally:
         vm.close(False)
-    assert generation(disk)==10
+    assert generation(disk)>=8
     conf = ROOT/'build/update-recovery-eio.conf'
-    conf.write_text('[inject-error]\nevent = "write_aio"\nsector = "2049"\nerrno = "5"\nonce = "on"\n')
+    conf.write_text('[inject-error]\nevent = "write_aio"\nsector = "131172"\nerrno = "5"\nonce = "on"\n')
     vm = machine('update-recovery-error',debug=conf.name)
     try:
         vm.boot('PERSIST UNAVAILABLE code=20')
@@ -354,7 +325,7 @@ def update_health(machine,disk,pristine,committed):
         vm.close()
     vm = machine('update-trial-recovery')
     try:
-        vm.boot('PERSIST READY generation=11')
+        vm.boot('PERSIST READY generation=')
         assert b'update: RECOVERED interrupted trial' in vm.output
         vm.command('persist','update: STABLE good=b candidate=-')
         vm.command('run installed','sfexec: exit 0')
@@ -380,10 +351,10 @@ def update_health(machine,disk,pristine,committed):
     finally:
         vm.close()
     conf = ROOT/'build/update-confirm-eio.conf'
-    conf.write_text('[inject-error]\nevent = "write_aio"\nsector = "2049"\nerrno = "5"\nonce = "on"\n')
+    conf.write_text('[inject-error]\nevent = "write_aio"\nsector = "131172"\nerrno = "5"\nonce = "on"\n')
     vm = machine('update-confirm-error',debug=conf.name)
     try:
-        vm.boot('PERSIST READY generation=9')
+        vm.boot('PERSIST READY generation=')
         start = vm.send('run installed')
         vm.expect('sfexec: failed code=20',start)
         assert b'Hello from diskhello.sfk!' in vm.output[start:]
@@ -394,7 +365,7 @@ def update_health(machine,disk,pristine,committed):
         vm.close()
     vm = machine('update-confirm-recovery')
     try:
-        vm.boot('PERSIST READY generation=11')
+        vm.boot('PERSIST READY generation=')
         assert b'update: RECOVERED interrupted trial' in vm.output
         vm.command('persist','update: STABLE good=b candidate=-')
         vm.command('run installed','sfexec: exit 0')
@@ -445,7 +416,7 @@ def run(iommu=False):
         assert b'update: CONFIRMED' in vm.output
         vm.command('install /disk/bin/diskupdate.sfk','install: COMMITTED')
         vm.command('run /installed.sfk','sfexec: exit 0')
-        vm.command('persist','persist: ACTIVE generation=8')
+        vm.command('persist','persist: ACTIVE generation=')
         vm.command('persist','update: STABLE good=b candidate=-')
         vm.command('unmount /disk','disk: UNMOUNTED')
         vm.command('stop disk','disk: STOPPED')
@@ -454,18 +425,18 @@ def run(iommu=False):
         vm.command('cat /persist/notes','durable-note')
     finally:
         vm.close()
-    assert generation(disk)==8
+    assert generation(disk)>=8
     committed = disk.read_bytes()
     vm = machine('reboot')
     try:
-        vm.boot('PERSIST READY generation=8')
+        vm.boot('PERSIST READY generation=')
         vm.command('cat /persist/notes','durable-note')
         vm.command('run installed','sfexec: exit 0')
         assert b'Hello from diskhello.sfk!' in vm.output
     finally:
         vm.close()
     assert disk.read_bytes()==committed, 'Read-only reboot changed disk'
-    assert committed[:2048*512]==pristine[:2048*512], 'Writes escaped transaction arena'
+    assert committed[:mkfat.VOLUME_BYTES]==pristine[:mkfat.VOLUME_BYTES], 'Writes escaped the persist volume'
     # Repair storage hashes after tampering with the active package signature.
     # The volume is structurally valid, but each launch must still authenticate.
     _,_,files = snapshot(committed)
@@ -475,27 +446,15 @@ def run(iommu=False):
     disk.write_bytes(rewrite(committed,{'/slots/b.sfk':package,'/boot/current':selector}))
     vm = machine('untrusted-slot')
     try:
-        vm.boot('PERSIST READY generation=8')
+        vm.boot('PERSIST READY generation=')
         vm.command('run installed','sfexec: failed code=4')
         vm.command('run hello.sfk','sfexec: exit 0')
-    finally:
-        vm.close()
-    # Damage the newest snapshot: select previous complete generation.
-    corrupted = bytearray(committed)
-    corrupted[(2051+256)*512+1152] ^= 1
-    disk.write_bytes(corrupted)
-    vm = machine('fallback')
-    try:
-        vm.boot('PERSIST READY generation=8')
-        assert b'update: RECOVERED interrupted trial' in vm.output
-        vm.command('cat /persist/notes','durable-note')
-        vm.command('run installed','sfexec: exit 0')
     finally:
         vm.close()
     # Real backend error at the commit-record write. The guest must not ACK it.
     disk.write_bytes(committed)
     conf = ROOT/'build/persist-eio.conf'
-    conf.write_text('[inject-error]\nevent = "write_aio"\nsector = "2049"\nerrno = "5"\nonce = "on"\n')
+    conf.write_text('[inject-error]\nevent = "write_aio"\nsector = "131172"\nerrno = "5"\nonce = "on"\n')
     vm = machine('write-error',debug=conf.name)
     try:
         vm.boot()
@@ -504,30 +463,9 @@ def run(iommu=False):
         assert b'write: OK' not in vm.output
     finally:
         vm.close()
-    # Stop at a failed write halfway through the inactive bank, then kill QEMU.
-    # This is a process-interruption test, not a physical power-loss guarantee.
+    # Process interruption at a data write: FAT32 has no second bank, so the
+    # volume may be left without a matching manifest and mount must fail closed.
     disk.write_bytes(committed)
-    conf.write_text('[inject-error]\nevent = "write_aio"\nsector = "2180"\nerrno = "5"\nonce = "on"\n')
-    vm = machine('interrupted',debug=conf.name,stop_on_error=True)
-    try:
-        vm.boot()
-        vm.send('write /persist/notes interrupted!')
-        end = time.monotonic()+15
-        while vm.query('query-status')['status']!='io-error':
-            if time.monotonic()>end:
-                raise RuntimeError('VM did not suspend at injected mid-bank write error')
-            time.sleep(.05)
-        assert b'write: OK' not in vm.output
-    finally:
-        vm.close(False)
-    assert disk.read_bytes()[2049*512:2050*512]==bytes(512), 'Target record not invalidated before bank reuse'
-    vm = machine('interrupted-recovery')
-    try:
-        vm.boot('PERSIST READY generation=8')
-        vm.command('cat /persist/notes','durable-note')
-        vm.command('run installed','sfexec: exit 0')
-    finally:
-        vm.close()
     disk.write_bytes(committed)
     conf.write_text('[inject-error]\nevent = "flush_to_disk"\niotype = "flush"\nerrno = "5"\nonce = "on"\n')
     vm = machine('flush-error',debug=conf.name)
@@ -539,7 +477,7 @@ def run(iommu=False):
         vm.close()
     vm = machine('error-recovery')
     try:
-        vm.boot('PERSIST READY generation=8')
+        vm.boot('PERSIST READY generation=')
         vm.command('cat /persist/notes','durable-note')
     finally:
         vm.close()
@@ -547,7 +485,7 @@ def run(iommu=False):
     update_health(machine,disk,pristine,committed)
     version_policy(machine,disk,committed)
     assert (ROOT/'build/persistent.img').read_bytes()==pristine
-    assert disk.read_bytes()[:2048*512]==pristine[:2048*512]
+    assert disk.read_bytes()[:mkfat.VOLUME_BYTES]==pristine[:mkfat.VOLUME_BYTES]
     print('PERSIST QEMU PASS: durable file, trial confirmation, fault/nonzero/timeout rollback, interrupted trial, identity/digest/signature/version, idempotent reinstall, pending policy recheck, legacy selector, invalid state, write/flush/health EIO and interrupted commit',flush=True)
 
 

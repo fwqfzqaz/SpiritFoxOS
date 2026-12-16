@@ -29,12 +29,12 @@ int persist_stage_dispatch(SfPersistStage*s,int64_t from,const SfMessage*m,uint6
  if(available!=1||!expected){r=SF_BUSY;s->phase=SF_PERSIST_STAGE_FAILED;goto done;}
  SfPersistStageBinding binding;memcpy(&binding,m->data,sizeof(binding));
  if(binding.version!=1||!binding.token||!binding.storage_instance||binding.capacity%512||
-    binding.capacity/512<SF_TXN_SECTORS||binding.writable!=1||
+    binding.capacity/512<SF_FS_VOLUME_SECTORS||binding.writable!=1||
     self<=1||self>2147483647u||binding.driver_pid<=1||binding.driver_pid>2147483647u||
     binding.fs_pid<=1||binding.fs_pid>2147483647u||binding.driver_pid==binding.fs_pid||
     binding.driver_pid==self||binding.fs_pid==self||
     binding.snapshot.size!=sizeof(SfPersistSnapshot)||binding.snapshot.version!=1||
-    !binding.snapshot.generation||binding.snapshot.notes_bytes>SF_TXN_FILE_BYTES||
+    !binding.snapshot.generation||binding.snapshot.notes_bytes>SF_FAT_STORE_FILE_BYTES||
     memcmp(&binding.snapshot,expected,sizeof(*expected))){r=SF_STALE_HANDLE;s->phase=SF_PERSIST_STAGE_FAILED;goto done;}
  if((m->mode==SF_PERSIST_STAGE_SEND&&s->phase!=SF_PERSIST_STAGE_NONE)||
     (m->mode==SF_PERSIST_STAGE_REPLY&&(s->phase!=SF_PERSIST_STAGE_SEND_HELD||

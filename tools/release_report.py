@@ -18,7 +18,7 @@ def build_report(started):
     abi_reference_sha256 = hashlib.sha256((ROOT/'abi/x86_64-current.json').read_bytes()).hexdigest()
     abi_capture_sha256 = hashlib.sha256((ROOT/'build/abi-current.json').read_bytes()).hexdigest()
     host_only = False
-    result = {'passed': True, 'elapsed_seconds': round(time.time()-started, 2), 'service_assertions': 116, 'storage_assertions': 83, 'package_tests': 'passed (11 groups, including 1500 seeded mutations)', 'readfs_tests': 'passed (5 groups, including 500 seeded metadata mutations)', 'qemu_memory_mib': [] if host_only else [128, 256, 512], 'storage_failure_cases': [] if host_only else ['missing', 'badheader', 'badhash', 'badsignature', 'writable', 'ioerror']}
+    result = {'passed': True, 'elapsed_seconds': round(time.time()-started, 2), 'service_assertions': 116, 'storage_assertions': 83, 'package_tests': 'passed (11 groups, including 1500 seeded mutations)', 'qemu_memory_mib': [] if host_only else [128, 256, 512], 'storage_failure_cases': [] if host_only else ['missing', 'badheader', 'badhash', 'badsignature', 'writable', 'ioerror']}
     if not host_only:
         result['qemu_cpu_model'] = 'max'
         result['qemu_smp'] = 2
