@@ -2,18 +2,15 @@
 import struct
 from qemu_persist_test import VM,ROOT
 from mkpersist import create
+import mkfat
 from sfpack import Crypto,seal
 
 
 def run():
     source=(ROOT/'build/persistent.img').read_bytes()
-    count=struct.unpack_from('<I',source,24)[0]
-    files={}
-    for i in range(count):
-        name,off,size=struct.unpack_from('<64sQQ',source,512+i*128)
-        path=name.rstrip(b'\0').decode()
-        if path in ('/etc/readme.txt','/modules/disk-echo.sfmod','/bin/diskhello.sfk','/bin/pieprobe.sfk'):
-            files[path]=source[off:off+size]
+    keep={'/etc/readme.txt','/modules/disk-echo.sfmod','/bin/diskhello.sfk','/bin/pieprobe.sfk'}
+    available,_=mkfat.parse_volume(mkfat.disk_volume(source,0))
+    files={k:v for k,v in available.items() if k in keep}
     good=(ROOT/'build/pieprobe.sfk').read_bytes()
     relocation=struct.unpack_from('<Q',good,96+3*64+8)[0]
     crypto=Crypto();seed=(ROOT/'.keys/application.seed').read_bytes()

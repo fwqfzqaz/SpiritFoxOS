@@ -5,8 +5,10 @@
 #include <string.h>
 #define LIBSF_H
 #include "sf.h"
-/* 测试用较小卷：只覆盖持久化固定文件，避免宿主镜像膨胀。 */
-#define SF_FS_VOLUME_SECTORS 4096ull
+/* 使用与产品镜像一致的 64 MiB 卷几何：build/persistent.img 的第二个卷
+ * 由 mkfat.py 按 131072 扇区格式化，驱动按 BPB 中的 total_sectors 校验
+ * 设备长度，覆盖成更小的值会导致挂载被拒绝。 */
+#define SF_FS_VOLUME_SECTORS 131072ull
 #define SF_FS_DISK_SECTORS (SF_FS_VOLUME_SECTORS*2ull)
 #define SF_FS_PERSIST_LBA 0ull
 static void sf_log(const char*s){(void)s;}

@@ -1,15 +1,14 @@
 """Empty RAM directories, canonical RPC, nonempty refusal and node reuse."""
-import struct
 from qemu_persist_test import VM,ROOT
 from mkpersist import create
+import mkfat
 
 
 def run():
-    source=(ROOT/'build/persistent.img').read_bytes();files={}
+    source=(ROOT/'build/persistent.img').read_bytes()
     keep={'/etc/readme.txt','/modules/disk-echo.sfmod','/bin/diskhello.sfk','/bin/pieprobe.sfk'}
-    for i in range(struct.unpack_from('<I',source,24)[0]):
-        name,off,size=struct.unpack_from('<64sQQ',source,512+i*128);name=name.rstrip(b'\0').decode()
-        if name in keep:files[name]=source[off:off+size]
+    available,_=mkfat.parse_volume(mkfat.disk_volume(source,0))
+    files={k:v for k,v in available.items() if k in keep}
     assert set(files)==keep
     for iommu in (False,True):
         label='modern' if iommu else 'legacy';disk=ROOT/'build'/('ram-rmdir-'+label+'.img');disk.write_bytes(create(files))

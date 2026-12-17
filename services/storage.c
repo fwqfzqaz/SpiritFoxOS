@@ -55,7 +55,7 @@ int sf_storage_driver(uint32_t*ep,uint32_t*reply,uint32_t*pid,uint64_t*bytes,int
  if(bytes)*bytes=capacity;if(writable)*writable=sf_storage_writable();
  return 0;
 }
-static int writable,write_grant;
+static int writable,write_grant,volume_writable;
 static int call(SfMessage*m){
  int access=sf_storage_reply_access();if(access)return access;
  if(sf_persist_fenced()&&m->h.opcode!=OP_BLOCK_READ&&m->h.opcode!=OP_BLOCK_INFO)return SF_DRAINING;
@@ -343,18 +343,18 @@ static long external_read(unsigned index,uint64_t offset,void*out,size_t bytes){
 }
 void sf_storage_init(SfManager*m,SfNamespace*n,SfModuleSpawn callback){if(sf_persist_fenced())return;manager=m;ns=n;spawn=callback;build_candidates();}
 void sf_storage_namespace_bind(SfNamespace*n){if(sf_persist_fenced())return;sf_ns_external(n,external_read,0,0);sf_ns_mount_hooks(n,mount_open,mount_close);}
-static int mount_disk_view(void){
+static int mount_disk_view(int writable_view){
  if(sf_persist_fenced())return SF_DRAINING;
  int r=fs_start();if(r)return r;r=fs_attach();if(r)return r;
  if(capacity<SF_FS_DISK_BYTES)return SF_NO_SPACE;
- SfMessage m;sf_message(&m,OP_FS_MOUNT,0);m.offset=0;m.handle=write_grant?1:0;r=fs_call(&m);if(r)return r;
+ SfMessage m;sf_message(&m,OP_FS_MOUNT,0);m.offset=0;m.handle=writable_view?1:0;r=fs_call(&m);if(r)return r;
  if(m.mode!=SF_FS_FORMAT_FAT32||m.handle){sf_ns_peer_lost();return SF_BAD_FORMAT;}
  fs_format_id=(int)m.mode;return 0;
 }
 int sf_storage_namespace_restore(void){
  if(sf_persist_fenced())return SF_DRAINING;
  if(!mounted)return 0;
- int r=mount_disk_view();if(r)return r;
+ int r=mount_disk_view(volume_writable);if(r)return r;
  mount_admission=1;return 0;
 }
 static int start_candidate(unsigned index,unsigned rights){
@@ -406,16 +406,20 @@ int sf_storage_format(void){
  if(m.mode!=SF_FS_FORMAT_FAT32||m.handle)return SF_BAD_FORMAT;
  return 0;
 }
-int sf_storage_disk_readonly(void){return mounted&&!writable;}
-int sf_storage_mount(void){
+/* 常规启动/挂载只读；mkfs 后会临时以可写视图挂载。 */
+int sf_storage_disk_readonly(void){return mounted&&!volume_writable;}
+static int storage_mount_view(int writable_view){
  if(sf_persist_fenced())return SF_DRAINING;
  if(mounted)return SF_BUSY;if(!driver_pid)return SF_DEVICE_GONE;
+ if(writable_view&&!write_grant)return SF_READ_ONLY;
  int r=sf_ns_mount_check(ns,"/disk");if(r)return r;
  r=sfmod_acquire(manager,driver_slot,RES_LEASE);if(r)return r;mount_driver_lease=1;
- r=mount_disk_view();if(r){sfmod_release(manager,driver_slot,RES_LEASE);mount_driver_lease=0;return r;}
- writable=write_grant;mounted=1;mount_admission=1;
+ r=mount_disk_view(writable_view);if(r){sfmod_release(manager,driver_slot,RES_LEASE);mount_driver_lease=0;return r;}
+ volume_writable=writable_view?write_grant:0;writable=write_grant;mounted=1;mount_admission=1;
  sf_log("[STORAGE] format ");sf_number((uint64_t)fs_format_id);sf_log("\n");return 0;
 }
+int sf_storage_mount(void){return storage_mount_view(0);}
+int sf_storage_mount_writable(void){return storage_mount_view(1);}
 int sf_storage_unmount(void){
  if(sf_persist_fenced())return SF_DRAINING;
  if(!mounted||fs_slot<0)return SF_NOT_FOUND;mount_admission=0;
@@ -423,7 +427,7 @@ int sf_storage_unmount(void){
  int r=sf_ns_unmount(ns,1);if(r){mount_admission=1;return r;}
  SfMessage m;sf_message(&m,OP_FS_STOP,0);r=fs_call(&m);if(r){sf_ns_peer_lost();return r;}
  if(mount_driver_lease){r=sfmod_release(manager,driver_slot,RES_LEASE);if(r)return r;mount_driver_lease=0;}
- mounted=0;writable=0;sf_persist_driver_down();return 0;
+ mounted=0;writable=0;volume_writable=0;sf_persist_driver_down();return 0;
 }
 int sf_storage_stop(void){
  if(sf_persist_fenced())return SF_DRAINING;

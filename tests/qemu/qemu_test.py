@@ -145,7 +145,8 @@ def run(memory=256, interactive=False, storage='normal', persistent=False, iommu
         raw = disk.read_bytes()
         data = bytearray(raw)
         if storage == 'badheader':
-            data[0] ^= 1
+            # 破坏 BPB 的扇区大小字段；FAT32 探针不依赖引导跳转字节。
+            data[11] ^= 1
         else:
             files, _ = mkfat.parse_volume(mkfat.disk_volume(raw, 0))
             image = bytearray(files['/bin/diskhello.sfk'])
@@ -209,6 +210,9 @@ def run(memory=256, interactive=False, storage='normal', persistent=False, iommu
         if storage in ('normal', 'v2'):
             if b'STORAGE READY' not in output or b'signed disk application runs through native runtime' not in output:
                 raise RuntimeError('Disk-backed module/application path not exercised')
+        elif storage == 'writable':
+            if b'[STORAGE] format' not in output or b'PERSIST READY' not in output:
+                raise RuntimeError('Writable storage did not mount both volumes')
         elif storage == 'badsignature':
             if b'DISK PACKAGE REJECTED app code=4' not in output or b'Hello from diskhello.sfk!' in output:
                 raise RuntimeError('Untrusted disk application executed or rejection missing')

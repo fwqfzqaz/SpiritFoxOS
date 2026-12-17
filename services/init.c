@@ -22,6 +22,10 @@ EchoPeer echo_peers[SF_MAX_TASKS];SfSupervisor echo_watch;uint64_t echo_health_a
 long pending_stage=-1;
 uint64_t lx_stage,lx_stage_bytes;
 uint8_t lx_data[SF_PAGE] __attribute__((aligned(4096)));
+int init_persist_ensure(void){
+ if(sf_persist_ready())return 0;
+ return sf_persist_start(spawn_storage_package);
+}
 void sf_init_namespace_lost(void){
  namespace_lost=1;for(unsigned i=0;i<SF_MAX_TASKS;i++)children[i].root=0;
 }

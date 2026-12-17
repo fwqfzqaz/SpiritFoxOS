@@ -31,7 +31,7 @@ static void mutate_seal(SfStorageReplySeal*s,unsigned field){
   case 3:s->binding.storage_instance&=0xffffffff00000000ull;break;
   case 4:s->binding.writable=0;break;case 5:s->binding.writable=2;break;
   case 6:s->binding.capacity++;break;
-  case 7:s->binding.capacity=(uint64_t)SF_FS_DISK_SECTORS*512u-512u;break;
+  case 7:s->binding.capacity=(uint64_t)SF_FS_VOLUME_SECTORS*512u-512u;break;
   case 8:s->binding.snapshot.size++;break;case 9:s->binding.snapshot.version++;break;
   case 10:s->binding.snapshot.generation=0;break;
   case 11:s->binding.snapshot.notes_bytes=SF_FAT_STORE_FILE_BYTES+1u;break;

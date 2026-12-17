@@ -1,14 +1,12 @@
 """Authenticated package kind must match launch intent, independent of suffix."""
-import struct
 from qemu_persist_test import VM, ROOT
 from mkpersist import create
+import mkfat
 
 
 def run():
-    source=(ROOT/'build/persistent.img').read_bytes(); original={}
-    for i in range(struct.unpack_from('<I',source,24)[0]):
-        name,off,size=struct.unpack_from('<64sQQ',source,512+i*128)
-        original[name.rstrip(b'\0').decode()]=source[off:off+size]
+    source=(ROOT/'build/persistent.img').read_bytes()
+    original,_=mkfat.parse_volume(mkfat.disk_volume(source,0))
     hello=(ROOT/'build/hello.sfk').read_bytes()
     echo=(ROOT/'build/echo.sfmod').read_bytes()
     files={key:original[key] for key in ['/etc/readme.txt','/bin/diskhello.sfk','/bin/pieprobe.sfk']}

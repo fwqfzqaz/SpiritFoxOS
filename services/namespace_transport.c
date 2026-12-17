@@ -1,9 +1,9 @@
 #include "namespace_transport.h"
-static int64_t wait_reply(SfNsTransport*t,SfMessage*m,uint64_t id,unsigned op){
+static int64_t wait_reply(SfNsTransport*t,SfMessage*m,uint64_t id,unsigned op,unsigned timeout_ms){
  uint64_t start=t->ops.ticks(t->context);
- if(start>UINT64_MAX-3000)return SF_INVALID;
- uint64_t end=start+3000,previous=start;
- for(unsigned waits=0;waits<6000;waits++){
+ if(start>UINT64_MAX-timeout_ms)return SF_INVALID;
+ uint64_t end=start+timeout_ms,previous=start;
+ for(unsigned waits=0;waits<timeout_ms*2u+100u;waits++){
   uint64_t now=t->ops.ticks(t->context);if(now<previous)return SF_BAD_FORMAT;previous=now;
   if(now>=end)return SF_TIMEOUT;
   int64_t from=t->ops.receive(t->context,t->reply,m,1);
@@ -27,6 +27,8 @@ int64_t sf_nst_exchange(SfNsTransport*t,SfMessage*m){
  if(!t->ops.alive(t->context,t->peer))return SF_DEVICE_GONE;
  t->inflight=1;uint64_t id=m->h.request_id;unsigned op=m->h.opcode;
  int64_t r=t->ops.send(t->context,t->service,m);
- if(!r)r=wait_reply(t,m,id,op);else if(r>0)r=SF_BAD_FORMAT;
+ /* 格式化 64 MiB 卷要经 broker 写数千个扇区，远超声明的 3 s 交互预算。 */
+ unsigned timeout=op==OP_FS_FORMAT?30000u:3000u;
+ if(!r)r=wait_reply(t,m,id,op,timeout);else if(r>0)r=SF_BAD_FORMAT;
  t->inflight=0;return r;
 }

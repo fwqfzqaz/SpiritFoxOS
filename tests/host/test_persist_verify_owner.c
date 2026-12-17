@@ -263,10 +263,12 @@ static void final_mutations_and_counts(void){
   CHECK(closes==(mutations[i]==BAD_CAPS?1u:0u));
   CHECK(verify_revoke_calls==0);stable_after_cycle(token);verify_no_retry(token);cases++;
  }
- uint64_t token=start_owner(258);CHECK(sf_persist_candidate_verify_cycle(token,verify_spawn,(void*)0x1234,verify_sector_read,0)==SF_BAD_FORMAT);
- CHECK(verify_report(token).read_frames==258&&!verify_report(token).verified&&!verify_revoke_calls);stable_after_cycle(token);cases++;
- token=start_owner(516);CHECK(sf_persist_candidate_verify_cycle(token,verify_spawn,(void*)0x1234,verify_sector_read,0)==SF_BAD_FORMAT);
- CHECK(verify_report(token).read_frames==515&&!verify_report(token).verified&&!verify_revoke_calls);stable_after_cycle(token);cases++;
+ /* 读帧下限为 4，上限为 SF_PERSIST_VERIFY_READS；越界在收到该帧时拒绝，
+  * 并保留已成功处理的帧数。 */
+ uint64_t token=start_owner(3);CHECK(sf_persist_candidate_verify_cycle(token,verify_spawn,(void*)0x1234,verify_sector_read,0)==SF_BAD_FORMAT);
+ CHECK(verify_report(token).read_frames==3&&!verify_report(token).verified&&!verify_revoke_calls);stable_after_cycle(token);cases++;
+ token=start_owner(SF_PERSIST_VERIFY_READS+1);CHECK(sf_persist_candidate_verify_cycle(token,verify_spawn,(void*)0x1234,verify_sector_read,0)==SF_BAD_FORMAT);
+ CHECK(verify_report(token).read_frames==SF_PERSIST_VERIFY_READS&&!verify_report(token).verified&&!verify_revoke_calls);stable_after_cycle(token);cases++;
 }
 
 static void callback_and_transport_failures(void){

@@ -42,6 +42,13 @@ static long callback_read(unsigned op,unsigned index,uint64_t offset,void*out,si
  if(bytes>SF_MSG_BYTES)return SF_INVALID;SfMessage m={0};m.mode=index;m.offset=offset;m.length=(uint32_t)bytes;
  int64_t r=broker(&m,op);if(r>=0)memcpy(out,m.data,(size_t)r);return(long)r;
 }
+/* /persist/notes 等投影节点不占卷槽（external=UINT32_MAX），I/O 必须回调
+ * 到持有投影的客户端；否则卷槽查找会把它当成越界索引。 */
+static long callback_write(unsigned op,uint64_t offset,const void*data,size_t bytes){
+ if(bytes>SF_MSG_BYTES)return SF_INVALID;SfMessage m={0};m.mode=UINT32_MAX;m.offset=offset;m.length=(uint32_t)bytes;
+ if(data)memcpy(m.data,data,bytes);
+ return(long)broker(&m,op);
+}
 /* ---------- 槽表 ---------- */
 static int slot_alloc(void){
  for(unsigned i=1;i<SF_NS_VOL_NODE_MAX;i++)if(!service.used[i])return(int)i;
@@ -62,12 +69,15 @@ static int beneath(const char*root,const char*path){
 /* ---------- 本地 I/O 回调 ---------- */
 static long volume_read(unsigned index,uint64_t offset,void*out,size_t bytes){
  if(!service.volume.mounted)return SF_DEVICE_GONE;
+ if(index==UINT32_MAX)return callback_read(OP_NS_CB_READ,index,offset,out,bytes);
  unsigned slot=VOL_SLOT(index);
  if(!slot_ok(slot))return SF_INVALID;
  return sf_fs_read(&service.volume,service.paths[slot],offset,out,bytes);
 }
 static long volume_write(unsigned index,uint64_t offset,const void*data,size_t bytes){
  if(!service.volume.mounted)return SF_DEVICE_GONE;
+ /* 投影节点属于客户端卷视图，不受 /disk 只读挂载限制。 */
+ if(index==UINT32_MAX)return callback_write(OP_NS_CB_WRITE,offset,data,bytes);
  if(!service.writable)return SF_READ_ONLY;
  unsigned slot=VOL_SLOT(index);
  if(!slot_ok(slot))return SF_INVALID;
@@ -75,6 +85,7 @@ static long volume_write(unsigned index,uint64_t offset,const void*data,size_t b
 }
 static int volume_truncate(unsigned index,uint64_t bytes){
  if(!service.volume.mounted)return SF_DEVICE_GONE;
+ if(index==UINT32_MAX)return (int)callback_write(OP_NS_CB_TRUNCATE,bytes,0,0);
  if(!service.writable)return SF_READ_ONLY;
  unsigned slot=VOL_SLOT(index);
  if(!slot_ok(slot))return SF_INVALID;
@@ -209,7 +220,7 @@ int sf_nsv_format(SfFsDev*dev){
  r=sf_fs_create(&volume,"/etc",1);
  if(!r)r=sf_fs_create(&volume,"/etc/readme.txt",0);
  static const char seed[]="SpiritFoxOS FAT32 volume\n";
- if(!r)r=(int)sf_fs_write(&volume,"/etc/readme.txt",0,seed,sizeof(seed)-1);
+ if(!r){long n=sf_fs_write(&volume,"/etc/readme.txt",0,seed,sizeof(seed)-1);if(n<0)r=(int)n;}
  if(!r)r=sf_fs_flush(&volume);
  volume.mounted=0;
  return r;

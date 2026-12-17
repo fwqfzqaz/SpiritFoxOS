@@ -3,6 +3,7 @@
  * this is not guest, hardware, or power-loss evidence. */
 #include <stdio.h>
 #include "fs_driver.h"
+#include "fat32.h"
 #include <stdlib.h>
 #include <string.h>
 #include "persist_volume_fixture.c"
@@ -156,7 +157,10 @@ static void malformed_volume_cases(void){
   }
   memcpy(candidate_media,media,sizeof(media));
   if(kind==0)candidate_media[82]^=0x80;
-  if(kind==1)candidate_media[96*512]^=0x80; /* 卷根目录首项 */
+  if(kind==1){/* 卷根目录首项：FAT32 的数据区从 BPB 计算，不能用旧格式的固定偏移。
+                    破坏首项 LFN 名字的首字符，使 /boot 无法解析。 */
+   SfFat32Geometry g;CVCHECK(!sf_fat32_geometry(SF_FS_VOLUME_SECTORS,&g));
+   candidate_media[(uint64_t)g.first_data_sector*512+1]^=0x01;}
   candidate_fresh();
   memset(&out,0xa5,sizeof(out));before=out;before_call();
   if(kind==2||kind==3)CVCHECK(!sf_trust_init(&sf_trust,&sf_trust_store));

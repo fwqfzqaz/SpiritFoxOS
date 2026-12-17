@@ -112,10 +112,12 @@ long sf_main(const SfBootArgs*a,size_t size){
   else if(m.h.opcode==OP_BLOCK_INFO){SfBlockInfo info={capacity,512,!writable};memcpy(m.data,&info,sizeof(info));m.length=sizeof(info);}
   else if(m.h.opcode==OP_BLOCK_DMA_PROBE){if(!(boot->device_rights&SF_DEVICE_ISOLATED)||!m.offset||(m.offset&4095)||m.mode>1)result=SF_DENIED;else{sf_log("[VIRTIO] deliberate out-of-domain DMA probe\n");result=request_at(0,0,m.offset,m.mode);}}
   else if(m.h.opcode==OP_BLOCK_WRITE_RANGE){if(!writable)result=SF_READ_ONLY;else if((write_end&&(write_first!=m.offset||write_end!=m.handle))||m.offset>=m.handle||m.handle>capacity)result=SF_INVALID;else{write_first=m.offset;write_end=m.handle;}}
-  else if(m.h.opcode==OP_BLOCK_FLUSH){pending_sector=UINT64_MAX;result=writable&&write_end?request(4,0):SF_READ_ONLY;}
+  else if(m.h.opcode==OP_BLOCK_FLUSH){pending_sector=UINT64_MAX;result=writable?request(4,0):SF_READ_ONLY;}
   else if(m.h.opcode==OP_BLOCK_WRITE){
-   if(!writable||!write_end)result=SF_READ_ONLY;
-   else if(!sf_block_range(capacity,m.offset,m.mode,m.length)||m.offset/512<write_first||m.offset/512>=write_end){pending_sector=UINT64_MAX;result=SF_INVALID;}
+   /* FAT32 双卷布局不再预置写范围；仅在旧版显式设置了范围时额外校验，
+    * 否则仅依赖设备写权与调用方卷视图。 */
+   if(!writable)result=SF_READ_ONLY;
+   else if(!sf_block_range(capacity,m.offset,m.mode,m.length)||(write_end&&(m.offset/512<write_first||m.offset/512>=write_end))){pending_sector=UINT64_MAX;result=SF_INVALID;}
    else if(!m.mode){memcpy(pending,m.data,256);pending_sector=m.offset/512;}
    else if(pending_sector!=m.offset/512){pending_sector=UINT64_MAX;result=SF_INVALID;}
    else{memcpy(pending+256,m.data,256);pending_sector=UINT64_MAX;result=request(1,m.offset/512);}

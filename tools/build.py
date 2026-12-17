@@ -593,7 +593,9 @@ def main(policy_path=None):
     # sf-gui-probe：演示应用注册，向 WM service 端点发送 OP_WM_REGISTER 后常驻。
     image = link_elf('sf-gui-probe', shared + objects('gui-probe', ['services/sf_gui_probe.c']), 'services/user.ld')
     packages.append(('sf-gui-probe.sfmod', pack({'module_id': 'org.spiritfox.gui-probe', 'version': '0.1.0', 'category': 'service', 'requested_caps': [], 'resource_limits': {'memory': 131072}}, image, 1, seed)))
-    Path('build/storage.img').write_bytes(create_fat32(disk_files))
+    # 可写存储用例也会挂载第二卷；预置版本清单避免启动期初始化写入，
+    # 从而保持“只读用例不改镜像”的断言。
+    Path('build/storage.img').write_bytes(create_fat32(disk_files,generation=8))
     Path('build/persistent.img').write_bytes(create_fat32(disk_files,generation=8))
     # 空白可写盘：QEMU 测试以 mkfs /disk 现场建立 FAT32 双卷（128 MiB）。
     Path('build/storage-rw.img').write_bytes(bytes(128*1024*1024))

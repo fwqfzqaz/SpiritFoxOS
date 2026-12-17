@@ -15,6 +15,8 @@ int sf_storage_namespace_crash(void);
 int sf_storage_start(void);
 int sf_storage_restart_next(void);
 int sf_storage_mount(void);
+/* mkfs 后临时以可写视图挂载 /disk，用于初始化用户数据。 */
+int sf_storage_mount_writable(void);
 /* 在可写设备上建立 FAT32 双卷（/disk 与 /persist），只接受空白磁盘。 */
 int sf_storage_format(void);
 /* 已挂载且以只读方式使用（资源盘）时返回非零。 */

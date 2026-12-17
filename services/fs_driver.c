@@ -31,7 +31,11 @@ int sf_fs_probe(SfFsDev*dev,unsigned*format){
  if(!dev||!dev->read||dev->sectors<2)return SF_INVALID;
  for(unsigned i=0;i<driver_count;i++){
   if(!drivers[i]->probe)continue;
-  if(!drivers[i]->probe(dev)){if(format)*format=drivers[i]->id;return 0;}
+  int r=drivers[i]->probe(dev);
+  if(!r){if(format)*format=drivers[i]->id;return 0;}
+  /* probe 只应把“不是本格式”报告为 SF_BAD_FORMAT；设备读取失败等应原样
+   * 上抛，否则传输错误会被误判成卷损坏。 */
+  if(r!=SF_BAD_FORMAT)return r;
  }
  return SF_BAD_FORMAT;
 }
@@ -42,10 +46,12 @@ int sf_fs_mount(SfFsVolume*volume,const char*name,SfFsDev*dev,int writable,unsig
  if(name&&name[0]){
   ops=sf_fs_driver_find(name);
   if(!ops)return SF_NOT_FOUND;
-  if(ops->probe&&ops->probe(dev))return SF_BAD_FORMAT;
+  if(ops->probe){int r=ops->probe(dev);if(r)return r;}
  }else{
   for(unsigned i=0;i<driver_count;i++){
-   if(!drivers[i]->probe||drivers[i]->probe(dev))continue;
+   if(!drivers[i]->probe)continue;
+   int r=drivers[i]->probe(dev);
+   if(r){if(r!=SF_BAD_FORMAT)return r;continue;}
    ops=drivers[i];break;
   }
   if(!ops)return SF_BAD_FORMAT;

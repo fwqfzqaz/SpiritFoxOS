@@ -82,6 +82,8 @@ extern int wm_slot;extern uint32_t wm_pid,wm_ep,probe_pid;
 
 /* init.c */
 void sf_init_namespace_lost(void);
+/* 启动或在磁盘恢复后重新拉起持久化服务；已运行则返回 0。 */
+int init_persist_ensure(void);
 long console_write(const void*p,size_t n);
 uint64_t echo_after(uint64_t now,uint64_t delay);
 int serve_once(unsigned timeout_ms);

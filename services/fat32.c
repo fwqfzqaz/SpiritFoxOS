@@ -239,11 +239,14 @@ static uint8_t short_sum(const uint8_t e[32]){
  for(unsigned i=0;i<11;i++)sum=(uint8_t)(((sum&1u)<<7)+(sum>>1)+e[i]);
  return sum;
 }
+static int ascii_lower(int c){return c>='A'&&c<='Z'?c-'A'+'a':c;}
 static void short_name(const uint8_t e[32],char out[SF_FS_NAME_MAX+1]){
  unsigned n=0;
- for(unsigned i=0;i<8&&e[i]!=' ';i++)out[n++]=(char)((e[12]&0x08)?e[i]:e[i]|0x20);
+ /* NTRes 低位决定基础名/扩展名是否小写；只能转换 A-Z，直接 OR 0x20 会把
+  * '_' 等合法短名字符变成其它字符，导致无 LFN 的目录项无法按名查找。 */
+ for(unsigned i=0;i<8&&e[i]!=' ';i++)out[n++]=(char)((e[12]&0x08)?e[i]:ascii_lower(e[i]));
  unsigned ext=0;char tail[4];
- for(unsigned i=8;i<11&&e[i]!=' ';i++)tail[ext++]=(char)((e[12]&0x10)?e[i]:e[i]|0x20);
+ for(unsigned i=8;i<11&&e[i]!=' ';i++)tail[ext++]=(char)((e[12]&0x10)?e[i]:ascii_lower(e[i]));
  if(ext){out[n++]='.';memcpy(out+n,tail,ext);n+=ext;}
  out[n]=0;
 }

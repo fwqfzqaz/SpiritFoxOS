@@ -107,10 +107,10 @@ long sf_main(const SfBootArgs*a,size_t size){
   else if(m.h.opcode==OP_BLOCK_INFO){SfBlockInfo info={capacity,512,!writable};memcpy(m.data,&info,sizeof(info));m.length=sizeof(info);}
   else if(m.h.opcode==OP_BLOCK_DMA_PROBE)result=SF_DENIED;
   else if(m.h.opcode==OP_BLOCK_WRITE_RANGE){if(!writable)result=SF_READ_ONLY;else if((write_end&&(write_first!=m.offset||write_end!=m.handle))||m.offset>=m.handle||m.handle>capacity)result=SF_INVALID;else{write_first=m.offset;write_end=m.handle;}}
-  else if(m.h.opcode==OP_BLOCK_FLUSH){result=writable&&write_end?flush():SF_READ_ONLY;}
+  else if(m.h.opcode==OP_BLOCK_FLUSH){result=writable?flush():SF_READ_ONLY;}
   else if(m.h.opcode==OP_BLOCK_WRITE){
-   if(!writable||!write_end)result=SF_READ_ONLY;
-   else if(!sf_block_range(capacity,m.offset,m.mode,m.length)||m.offset/512<write_first||m.offset/512>=write_end){sf_bridge_flush(&bridge);result=SF_INVALID;}
+   if(!writable)result=SF_READ_ONLY;
+   else if(!sf_block_range(capacity,m.offset,m.mode,m.length)||(write_end&&(m.offset/512<write_first||m.offset/512>=write_end))){sf_bridge_flush(&bridge);result=SF_INVALID;}
    else result=sf_bridge_write(&bridge,m.offset,capacity,m.mode,m.data);
   }
   else if(m.h.opcode==OP_BLOCK_READ)result=sf_block_range(capacity,m.offset,m.mode,m.length)?sf_bridge_read(&bridge,m.offset,capacity,m.mode,m.data):SF_INVALID;
