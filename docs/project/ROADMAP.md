@@ -289,6 +289,7 @@ U0 的“度量基础设施”已经收口：上限数字由 `tools/docs_facts.p
 - 动作（2026-12-16，已完成）：删除全部自研格式、测试与规范；新增 `include/fs_driver.h` 卷/vtable/注册表，FAT32 为第一个驱动（`services/fat32.c`）；`sf-fs`、`sf-persist` 只依赖 `SfFsVolume` 与路径操作；整盘改为 `/disk`、`/persist` 两个 64 MiB FAT32 卷；`tools/package/mkfat.py` 与内核驱动共用几何算法。
 - 验收：宿主 `test_fat32` 与 `test_namespace_fat32` 通过；`test_namespace_ownership` 断言驱动与存储状态仍只在对应服务内；构建、QEMU mkfs、只读镜像与持久化重启场景由 CI 复核。
 - 后续：更大卷、UTF-8 LFN、POSIX 权限、原子 rename/多文件提交、fsck 与 100 GiB / 100k 文件目标仍待实现。
+- 重新规划（2026-12-17）：不再按“再加一种格式”推进，改为**上限优先**——先按生产级天花板搭 VFS v2、64 位对象/偏移、动态挂载表、GPT 分区与 1 MiB 级块 I/O，再按阶段填充 ext2 数据卷、只读系统镜像、journal/fsck、overlay 与 exFAT。上限分档、磁盘布局与 F0–F7 验收见[多文件系统框架规划](../design/MULTIFS.md)。
 
 ### 5.8 R8（P2）失败语义目录与 QEMU 确定性
 

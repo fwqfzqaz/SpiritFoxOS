@@ -11,6 +11,7 @@
 ## 设计规范
 
 - [设计说明 v0.2](design/DESIGN-v0.2.md)：目标架构、模块、ABI 与安全模型的原始规范。
+- [多文件系统框架与上限优先实施规划](design/MULTIFS.md)：从单一 FAT32 演进到多文件系统；先按生产级天花板搭 VFS/挂载/分区/块 I/O 框架，再逐层填充 ext2、只读系统卷、overlay 与 exFAT。
 - [Linux 应用兼容模块规划](specs/linux-compat/spec.md)：兼容等级、装载与系统调用架构、S0–S5 已交付；属于可选用户态轨道，不进入 v1.0 验收矩阵。
 
 ## 架构与协议
