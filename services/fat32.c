@@ -60,16 +60,14 @@ static uint32_t cluster_bytes(SfFat32*f){return(uint32_t)f->sectors_per_cluster*
 static uint32_t cluster_lba(SfFat32*f,uint32_t cluster){
  return f->first_data_sector+(cluster-2u)*(uint32_t)f->sectors_per_cluster;
 }
+/* 卷内扇区号一律经设备视图换算：base 是分区起始 LBA，驱动看不到整盘。 */
 static int read_sector(SfFsVolume*v,uint64_t lba,uint8_t out[512]){
- if(lba>=v->dev.sectors)return SF_INVALID;
- return v->dev.read(v->dev.context,lba,out);
+ return sf_fs_dev_read(&v->dev,lba,out);
 }
 static int write_sector(SfFsVolume*v,uint64_t lba,const uint8_t in[512]){
- if(!v->dev.write)return SF_READ_ONLY;
- if(lba>=v->dev.sectors)return SF_INVALID;
- return v->dev.write(v->dev.context,lba,in);
+ return sf_fs_dev_write(&v->dev,lba,in);
 }
-static int flush_dev(SfFsVolume*v){return v->dev.flush?v->dev.flush(v->dev.context):0;}
+static int flush_dev(SfFsVolume*v){return sf_fs_dev_flush(&v->dev);}
 
 /* ---------- 路径 ---------- */
 static int component_ok(const char*s,size_t n){
@@ -540,7 +538,7 @@ static long fat_write(SfFsVolume*v,FatNode*n,uint64_t offset,const void*data,siz
 /* ---------- vtable ---------- */
 static int parse_bpb(SfFat32*f,SfFsDev*dev){
  if(!dev||!dev->read||dev->sectors<32)return SF_INVALID;
- uint8_t s[512];int r=dev->read(dev->context,0,s);if(r)return r;
+ uint8_t s[512];int r=sf_fs_dev_read(dev,0,s);if(r)return r;
  if(s[510]!=0x55||s[511]!=0xAA)return SF_BAD_FORMAT;
  if(memcmp(s+82,"FAT32   ",8))return SF_BAD_FORMAT;
  uint32_t bps=u16(s+11),spc=s[13],rsvd=u16(s+14),fats=s[16];

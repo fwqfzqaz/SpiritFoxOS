@@ -1,7 +1,8 @@
 # 存储服务与通用文件系统
 
-2026-12-16。本项目不再使用自研磁盘格式。整盘由两个 64 MiB FAT32 卷组成，文件系统
-实现为可插拔驱动，`sf-fs.sfmod` 只依赖通用卷接口。真正的块请求仍由独立 CPL3 驱动
+2026-12-19。本项目不再使用自研磁盘格式。legacy 档位的整盘由两个 64 MiB FAT32 卷
+组成，新布局可用 GPT 把磁盘切成多个按角色分配的分区；文件系统实现为可插拔驱动，
+`sf-fs.sfmod` 只依赖通用卷接口。真正的块请求仍由独立 CPL3 驱动
 `sf-virtio-blk.sfmod` 完成；`sf-init` 保留块代理与 `/disk` 投影。
 
 ## 硬件与授权
@@ -76,6 +77,31 @@ Q35 VT-d 模式使用 modern ACCESS_PLATFORM 和仅覆盖 arena 的设备页表�
 python3 tools/package/mkfat.py --out build/custom.img \
   /bin/demo.sfk=build/hello.sfk
 ```
+
+### GPT 分区视图（F1）
+
+`include/gpt.h` + `services/gpt.c` 提供只读 GPT 解析：校验 PMBR 保护分区、头部 CRC
+与条目数组 CRC，拒绝重叠、越界和非法条目宽度；没有 0xEE 保护分区时返回
+`SF_NOT_FOUND`，由调用方回退 legacy 固定双卷布局。分区上限 16
+（`SF_GPT_ENTRY_MAX`），条目数超限返回 `SF_NO_SPACE`；底层设备没有写回调时每个
+分区带 `SF_PART_FLAG_READ_ONLY`。
+
+驱动只拿到 `SfFsDev{base,sectors}`：FAT32 的 BPB 解析与全部扇区读写都经
+`sf_fs_dev_read/write/flush`，卷内 LBA 0 对应分区起始扇区；跨分区访问在
+`sf_fs_dev_partition`/`sf_fs_dev_read` 处返回 `SF_INVALID`，驱动无法看到其它分区。
+
+镜像由 `tools/package/mkdisk.py` 生成（PMBR + 主/备 GPT + 多个 FAT32 分区，分区
+内容复用 `mkfat.build_volume`）：
+
+```bash
+python3 tools/package/mkdisk.py --out build/disk.img \
+  --layout fat32:64M,fat32:64M \
+  --file 1:/etc/readme.txt=README.md
+```
+
+`sf-fs` 挂载时先解析 GPT：有分区表就按第一个 FAT32 分区的 `base+length` 建立
+`/disk`；没有分区表的 legacy 镜像继续使用固定偏移。`/persist` 仍由 `sf-persist`
+以固定偏移挂载，随 F2 数据卷迁移切换到 GPT 分区。
 
 ## 可插拔文件系统接口（VFS v2）
 
@@ -167,8 +193,10 @@ FAT32 是第一个驱动（`SF_FS_FORMAT_FAT32=4`，`services/fat32.c`，`state_
 
 宿主 `test_fat32` 覆盖格式化、嵌套目录、LFN、跨簇读写、截断补零、重命名、删除、
 只读挂载与固定文件存储的代次/摘要校验；`test_namespace_fat32` 覆盖经命名空间的
-创建、跨目录移动、非空目录拒绝与重挂载。QEMU 用例继续断言只读镜像运行前后摘要
-一致，以及可写盘格式化、写入、重启恢复。
+创建、跨目录移动、非空目录拒绝与重挂载；`test_gpt` 覆盖 CRC/GUID 向量、正常与
+损坏 GPT、重叠/越界/条目超限、只读标志、分区视图隔离，以及 `mkdisk.py` 生成的
+镜像能被驱动解析并挂载。QEMU 用例继续断言只读镜像运行前后摘要一致，以及可写盘
+格式化、写入、重启恢复。
 
 `tests/qemu/qemu_test.py` 的 `--storage badheader|badhash|badsignature` 通过重建
 FAT32 资源卷构造损坏镜像。`tools/package/mkfat.py` 同时供构建与测试使用，避免

@@ -2,6 +2,28 @@
 
 更新日期：2026-12-19（Asia/Shanghai）。
 
+## 多文件系统框架 F1（2026-12-19）
+
+- 分区层：新增 `include/gpt.h`/`services/gpt.c`。只读解析 PMBR、GPT 头与条目数组，
+  校验两级 CRC；无 0xEE 保护分区返回 `SF_NOT_FOUND`（legacy 回退），头/条目损坏、
+  分区重叠或越界返回 `SF_BAD_FORMAT`，条目数超过 `SF_GPT_ENTRY_MAX=16` 返回
+  `SF_NO_SPACE`；设备无写回调时每个分区带 `SF_PART_FLAG_READ_ONLY`。
+- 块设备视图：FAT32 的 BPB 解析（原先绕过视图直接读 LBA 0）与全部扇区读写改为经
+  `sf_fs_dev_read/write/flush`，`SfFsDev.base` 统一承担分区偏移；`sf_fs_dev_partition`
+  建立 `[base,base+sectors)` 的卷视图，跨分区访问返回 `SF_INVALID`。
+- 镜像工具：新增 `tools/package/mkdisk.py`，生成 PMBR + 主/备 GPT + 多个 FAT32 分区，
+  分区内容复用 `mkfat.build_volume`；支持 `--out`、`--layout fat32:<size>,...` 与
+  可重复的 `--file <分区>:<路径>=<本地文件>`。
+- 挂载：`sf-fs` 的 `OP_FS_MOUNT` 先解析 GPT，命中第一个 FAT32 分区时按
+  `base+length` 建立 `/disk`；无分区表的 legacy 镜像保持固定偏移。`/persist` 仍由
+  `sf-persist` 使用固定偏移，切换到 GPT 分区随 F2 数据卷迁移。
+- 测试：新增宿主 `test_gpt`（67 项）：CRC/GUID 标准向量、正常 GPT、无 GPT、坏 PMBR
+  签名、坏头 CRC、分区重叠/越界、条目超限、只读标志、两个分区的独立格式化与
+  越界访问拒绝，以及 `mkdisk.py` 生成镜像的解析与挂载。`test_vfs` 137 项、
+  `test_fat32` 132 项、`test_namespace_fat32` 36 项保持通过。
+- 仍待完成：`OP_BLOCK_WRITE_RUN` 与 1 MiB 共享缓冲、每卷缓存与并发锁、命名空间
+  4096 路径与动态节点表、`/persist` 的 GPT 分区切换。
+
 ## 多文件系统框架 F0（2026-12-19）
 
 - VFS v2：`include/fs_driver.h` 改为带能力与可变状态的驱动类。上限为路径 4096 B、

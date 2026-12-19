@@ -291,6 +291,7 @@ U0 的“度量基础设施”已经收口：上限数字由 `tools/docs_facts.p
 - 后续：更大卷、UTF-8 LFN、POSIX 权限、原子 rename/多文件提交、fsck 与 100 GiB / 100k 文件目标仍待实现。
 - 重新规划（2026-12-17）：不再按“再加一种格式”推进，改为**上限优先**——先按生产级天花板搭 VFS v2、64 位对象/偏移、动态挂载表、GPT 分区与 1 MiB 级块 I/O，再按阶段填充 ext2 数据卷、只读系统镜像、journal/fsck、overlay 与 exFAT。上限分档、磁盘布局与 F0–F7 验收见[多文件系统框架规划](../design/MULTIFS.md)。
 - F0 进展（2026-12-19，已完成）：VFS v2 类型与能力位落地（4096 B 路径、255 B 名称、64 位偏移/目录游标、64 个驱动、8 个挂载点、`state_size` + `SfFsPool` 状态分配、`statfs/getattr/setattr/fsync`、带标志 rename）；新增挂载表骨架并实现最长前缀与跨挂载 `SF_EXDEV`；FAT32 驱动适配 v2 且 LFN 上限提到 255 码元；命名空间节点 128→256、路径 96→256，移除 v1 的静态上限外部依赖。新增宿主 `test_vfs`，`test_fat32`/`test_namespace_fat32` 全量回归通过。剩余：命名空间路径扩到 4096（动态节点表 + 协议分块）、同进程多挂载点在 `sf-fs` 内启用、F1 GPT/分区与 1 MiB 块 I/O。
+- F1 进展（2026-12-19）：分区层与块设备视图落地。新增 `include/gpt.h`/`services/gpt.c`（PMBR 保护分区、头与条目 CRC、重叠/越界/条目超限/只读诊断，16 分区上限）与 `tools/package/mkdisk.py`（PMBR + 主/备 GPT + 多 FAT32 分区，复用 `mkfat` 几何）；FAT32 的 BPB 解析与扇区读写统一经 `sf_fs_dev_*`，驱动只看到 `base+sectors` 的卷内视图；`sf-fs` 挂载时优先按 GPT 第一个 FAT32 分区建立 `/disk`，无 GPT 时回退固定双卷。新增宿主 `test_gpt`（67 项，含工具生成镜像的解析与挂载）。剩余：`OP_BLOCK_WRITE_RUN`、1 MiB 共享缓冲、每卷缓存与并发锁、`/persist` 切换到 GPT 分区（随 F2 数据卷迁移）。
 
 ### 5.8 R8（P2）失败语义目录与 QEMU 确定性
 

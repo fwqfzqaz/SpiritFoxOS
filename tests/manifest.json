@@ -1099,6 +1099,19 @@
         "include_services": false
       },
       {
+        "name": "test_gpt",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_gpt.c",
+          "services/gpt.c",
+          "services/fat32.c",
+          "services/fs_driver.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
         "name": "test_namespace_fat32",
         "kind": "host",
         "sources": [

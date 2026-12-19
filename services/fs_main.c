@@ -6,6 +6,7 @@
 #include "virtio.h"
 #include "fs_driver.h"
 #include "fs_layout.h"
+#include "gpt.h"
 #include "namespace_runtime.h"
 static uint32_t broker_ep,broker_reply;
 static uint64_t capacity,sequence=0x500000000ull;
@@ -34,30 +35,29 @@ static int broker_call(SfMessage*m){
  if(m->status>0||m->status<SF_VERSION_REJECTED)return SF_BAD_FORMAT;
  return(int)m->status;
 }
-/* 卷视图：把卷内扇区号换算成整盘扇区号。两个卷共用同一块设备。 */
-typedef struct { uint64_t base; } DevView;
-static DevView volume1={0},volume2={SF_FS_PERSIST_LBA};
+/* 块设备视图：扇区回调只认整盘 LBA，分区基址由 SfFsDev.base 换算。
+ * legacy 镜像没有分区表，两个固定卷仍以 base 表达自己的区域。 */
 static int sector_read(void*context,uint64_t lba,uint8_t out[512]){
- DevView*view=context;uint64_t abs=view->base+lba;
- if(!capacity||abs>=capacity/512)return SF_INVALID;
- if(block_count&&abs>=block_base&&abs<block_base+block_count){memcpy(out,block_cache+(abs-block_base)*512,512);return 0;}
- uint64_t base=abs/FS_BLOCK_SECTORS*FS_BLOCK_SECTORS,total=capacity/512;
+ (void)context;
+ if(!capacity||lba>=capacity/512)return SF_INVALID;
+ if(block_count&&lba>=block_base&&lba<block_base+block_count){memcpy(out,block_cache+(lba-block_base)*512,512);return 0;}
+ uint64_t base=lba/FS_BLOCK_SECTORS*FS_BLOCK_SECTORS,total=capacity/512;
  unsigned want=(unsigned)(total-base);if(want>FS_BLOCK_SECTORS)want=FS_BLOCK_SECTORS;
  SfMessage m;sf_message(&m,OP_FS_BLOCK_READ,0);m.offset=base*512;m.mode=0;m.length=want*512;
  int r=broker_call(&m);if(r)return r;
  if(m.offset!=base*512||m.mode||m.length!=want*512)return SF_BAD_FORMAT;
  memcpy(block_cache,m.data,want*512);block_base=base;block_count=want;
- memcpy(out,block_cache+(abs-base)*512,512);return 0;
+ memcpy(out,block_cache+(lba-base)*512,512);return 0;
 }
 static int sector_write(void*context,uint64_t lba,const uint8_t in[512]){
- DevView*view=context;uint64_t abs=view->base+lba;
- if(!capacity||abs>=capacity/512)return SF_INVALID;
+ (void)context;
+ if(!capacity||lba>=capacity/512)return SF_INVALID;
  block_invalidate();
  for(unsigned half=0;half<512;half+=256){
-  SfMessage m;sf_message(&m,OP_FS_BLOCK_WRITE,0);m.offset=abs*512;m.mode=half;m.length=256;
+  SfMessage m;sf_message(&m,OP_FS_BLOCK_WRITE,0);m.offset=lba*512;m.mode=half;m.length=256;
   memcpy(m.data,in+half,256);
   int r=broker_call(&m);if(r)return r;
-  if(m.offset!=abs*512||m.mode!=half||m.length)return SF_BAD_FORMAT;
+  if(m.offset!=lba*512||m.mode!=half||m.length)return SF_BAD_FORMAT;
  }return 0;
 }
 static int sector_flush(void*context){
@@ -65,9 +65,27 @@ static int sector_flush(void*context){
  int r=broker_call(&m);if(r)return r;
  return (m.offset||m.mode||m.length)?SF_BAD_FORMAT:0;
 }
-static SfFsDev volume_dev(DevView*view){
+static SfFsDev disk_dev(void){
  SfFsDev dev;dev.read=sector_read;dev.write=sector_write;dev.flush=sector_flush;
- dev.context=view;dev.sectors=SF_FS_VOLUME_SECTORS;return dev;
+ dev.context=0;dev.sectors=capacity/512;dev.base=0;dev.logical_bytes=512;return dev;
+}
+static SfFsDev volume_dev(uint64_t base,uint64_t sectors){
+ SfFsDev dev=disk_dev();dev.base=base;dev.sectors=sectors;return dev;
+}
+/* 有 GPT 时按第一个 FAT32 分区挂载 /disk；legacy 镜像没有 0xEE 保护分区，
+ * 沿用固定偏移。GPT 存在但分区不可用时明确失败，不回退到裸盘。 */
+static uint64_t system_base,system_sectors=SF_FS_VOLUME_SECTORS;
+static int using_gpt;
+static int select_volume(void){
+ system_base=0;system_sectors=SF_FS_VOLUME_SECTORS;using_gpt=0;
+ SfFsDev disk=disk_dev();SfGpt gpt;int r=sf_gpt_parse(&disk,&gpt);
+ if(r==SF_NOT_FOUND)return 0;
+ if(r)return r;
+ uint8_t type[16];r=sf_gpt_guid(SF_GPT_GUID_BASIC_DATA,type);if(r)return r;
+ unsigned index=0;r=sf_gpt_find(&gpt,type,0,&index);if(r)return SF_NOT_FOUND;
+ const SfPartition*part=sf_gpt_at(&gpt,index);if(!part)return SF_BAD_FORMAT;
+ system_base=part->base;system_sectors=part->length;using_gpt=1;
+ return 0;
 }
 static int64_t disk_dispatch(SfMessage*m){
  switch(m->h.opcode){
@@ -81,20 +99,22 @@ static int64_t disk_dispatch(SfMessage*m){
   broker_reply=(uint32_t)m->handle;return 0;
  case OP_FS_MOUNT:{
   if(mounted)return SF_BUSY;
-  if(capacity<SF_FS_DISK_BYTES)return SF_NO_SPACE;
+  if(!capacity)return SF_NO_SPACE;
   block_invalidate();
-  SfFsDev dev=volume_dev(&volume1);unsigned format=0;
-  int r=sf_nsv_mount(&dev,m->handle!=0,&format);if(r)return r;
+  int r=select_volume();if(r)return r;
+  if(!using_gpt&&capacity<SF_FS_DISK_BYTES)return SF_NO_SPACE;
+  SfFsDev dev=volume_dev(system_base,system_sectors);unsigned format=0;
+  r=sf_nsv_mount(&dev,m->handle!=0,&format);if(r)return r;
   mounted=1;m->handle=0;m->mode=format;m->length=0;return 0;}
  case OP_FS_FORMAT:{
   if(mounted)return SF_BUSY;
   if(!capacity||capacity<SF_FS_DISK_BYTES)return SF_NO_SPACE;
-  uint8_t head[512];int r=sector_read(&volume1,0,head);if(r)return r;
+  uint8_t head[512];int r=sector_read(0,0,head);if(r)return r;
   for(unsigned i=0;i<sizeof(head);i++)if(head[i])return SF_INVALID;
-  SfFsDev dev=volume_dev(&volume1);
+  SfFsDev dev=volume_dev(0,SF_FS_VOLUME_SECTORS);
   r=sf_nsv_format(&dev);if(r)return r;
   /* 第二个卷在 mkfs 时一并建立，之后由 sf-persist 独占挂载。 */
-  SfFsVolume persist;SfFsDev pdev=volume_dev(&volume2);
+  SfFsVolume persist;SfFsDev pdev=volume_dev(SF_FS_PERSIST_LBA,SF_FS_VOLUME_SECTORS);
   static uint8_t format_pool_memory[512];SfFsPool format_pool;
   sf_fs_pool_init(&format_pool,format_pool_memory,sizeof(format_pool_memory));
   r=sf_fs_format(&persist,"fat32",&pdev,&format_pool);if(r)return r;
