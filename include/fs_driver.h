@@ -51,11 +51,22 @@ typedef int (*SfFsReadSector)(void*,uint64_t,uint8_t[512]);
 typedef int (*SfFsWriteSector)(void*,uint64_t,const uint8_t[512]);
 typedef int (*SfFsFlushDev)(void*);
 
-/* 卷所在的块设备视图：驱动只见卷内相对扇区号，基址换算由调用方完成。 */
+/* 卷所在的块设备视图：驱动只见卷内相对扇区号，基址换算由 sf_fs_dev_* 完成。
+ * base 是分区起始 LBA（0 表示整盘视图）；logical_bytes 为逻辑扇区大小，
+ * 目前只支持 512（0 等价 512），其它值在挂载前拒绝。 */
 typedef struct {
  SfFsReadSector read; SfFsWriteSector write; SfFsFlushDev flush; void*context;
  uint64_t sectors;   /* 卷长度，单位 512 字节扇区 */
+ uint64_t base;      /* 卷在底层设备中的起始扇区 */
+ uint32_t logical_bytes;
 } SfFsDev;
+int sf_fs_dev_ok(const SfFsDev*);
+int sf_fs_dev_read(const SfFsDev*,uint64_t lba,uint8_t out[512]);
+int sf_fs_dev_write(const SfFsDev*,uint64_t lba,const uint8_t in[512]);
+int sf_fs_dev_flush(const SfFsDev*);
+/* 分区视图：把整盘设备裁剪成 [base,base+sectors)，越界或重叠在建立时就拒绝。
+ * 返回的视图保留底层回调，驱动只会看到 0..sectors-1。 */
+int sf_fs_dev_partition(SfFsDev*out,const SfFsDev*disk,uint64_t base,uint64_t sectors);
 
 /* 旧版 stat：容量统计只需要字节数与类型，保持 ABI 不变。 */
 typedef struct { uint64_t bytes; uint32_t kind,reserved; } SfFsStat;

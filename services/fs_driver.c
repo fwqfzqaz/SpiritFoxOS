@@ -81,6 +81,41 @@ size_t sf_fs_pool_free_bytes(SfFsPool*pool){
  return total;
 }
 
+/* ---------- 设备视图 ---------- */
+int sf_fs_dev_ok(const SfFsDev*dev){
+ if(!dev||!dev->read||!dev->sectors)return 0;
+ if(dev->logical_bytes&&dev->logical_bytes!=512u)return 0;
+ return 1;
+}
+static int dev_lba(const SfFsDev*dev,uint64_t lba,uint64_t*out){
+ if(!sf_fs_dev_ok(dev)||lba>=dev->sectors)return SF_INVALID;
+ if(dev->base>UINT64_MAX-lba)return SF_INVALID;
+ *out=dev->base+lba;
+ return 0;
+}
+int sf_fs_dev_read(const SfFsDev*dev,uint64_t lba,uint8_t out[512]){
+ uint64_t abs=0;int r=dev_lba(dev,lba,&abs);if(r)return r;
+ return dev->read(dev->context,abs,out);
+}
+int sf_fs_dev_write(const SfFsDev*dev,uint64_t lba,const uint8_t in[512]){
+ uint64_t abs=0;int r=dev_lba(dev,lba,&abs);if(r)return r;
+ if(!dev->write)return SF_READ_ONLY;
+ return dev->write(dev->context,abs,in);
+}
+int sf_fs_dev_flush(const SfFsDev*dev){
+ if(!sf_fs_dev_ok(dev))return SF_INVALID;
+ return dev->flush?dev->flush(dev->context):0;
+}
+int sf_fs_dev_partition(SfFsDev*out,const SfFsDev*disk,uint64_t base,uint64_t sectors){
+ if(!out||!sf_fs_dev_ok(disk)||!sectors)return SF_INVALID;
+ if(base>=disk->sectors||sectors>disk->sectors-base)return SF_INVALID;
+ if(disk->base>UINT64_MAX-base)return SF_INVALID;
+ *out=*disk;
+ out->base=disk->base+base;
+ out->sectors=sectors;
+ return 0;
+}
+
 /* ---------- 挂载与探测 ---------- */
 int sf_fs_probe(SfFsDev*dev,unsigned*format){
  builtin();
