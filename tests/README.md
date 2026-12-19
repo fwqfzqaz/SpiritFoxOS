@@ -1,6 +1,6 @@
 # 测试
 
-测试按运行方式分为三类，统一入口是 `python3 tools/test.py`。清单是数据：`tests/manifest.json`。
+测试按运行方式分为三类，统一入口是 `fox test`（等价于 `python3 tools/test.py`）。清单是数据：`tests/manifest.json`。
 
 | 目录 | 类型 | 说明 |
 | --- | --- | --- |
@@ -20,15 +20,14 @@
 ## 运行
 
 ```bash
-python3 tools/test.py                         # 构建 + 宿主 + 全部 QEMU
-python3 tools/test.py --host-only             # 仅构建与宿主/集成测试
-python3 tools/test.py --group baseline        # 一个 QEMU 分组（可并行 CI）
-python3 tools/test.py --only qemu_trust_test  # 单个用例，便于复现
-python3 tools/test.py --skip-build            # 复用已有构建镜像
-python3 tools/test.py --aggregate-only        # 只聚合已有 build/results/
+./fox test                                   # 构建 + 宿主 + 全部 QEMU
+./fox test --host-only                       # 仅构建与宿主/集成测试
+./fox test --group baseline                  # 一个 QEMU 分组（可并行 CI）
+./fox test --only qemu_trust_test            # 单个用例，便于复现
+./fox test --skip-build                      # 复用已有构建镜像
+./fox test --aggregate-only                  # 只聚合已有 build/results/
+./fox test --list                            # 列出全部用例与分组
 ```
-
-对应的 Make 目标为 `make test`、`make test-host`、`make test-group GROUP=...`、`make test-reuse`。
 
 每个用例写自己的 `build/results/<name>.json`（含退出码、耗时、命令、日志路径与证据文件摘要），编排器只负责聚合。新增用例改 `tests/manifest.json`，不需要修改 `tools/test.py`。
 
@@ -41,13 +40,14 @@ python3 tools/test.py --aggregate-only        # 只聚合已有 build/results/
 单独运行某个 QEMU 场景：
 
 ```bash
-python3 tests/qemu/qemu_test.py --interactive
-python3 tests/qemu/qemu_persist_test.py
-python3 tests/qemu/qemu_net_test.py
-python3 tests/qemu/qemu_trust_test.py
+./fox run                    # 交互启动
+./fox run --persist          # 可写持久盘
+./fox qemu persist           # 单个场景：持久化
+./fox qemu net               # 单个场景：网络
+./fox qemu trust             # 单个场景：信任策略
 ```
 
-也可以用 `make run`、`make run-persist`、`make qemu-persist`、`make qemu-trust`；`make qemu-list` 列出全部单场景目标。
+`fox qemu list` 列出全部场景；也可以直接 `python3 tests/qemu/qemu_<场景>_test.py`。
 
 QEMU 场景共享 `tests/qemu/qemu_test.py` 中的固件探测、启动参数和工作区临时目录。Windows 使用工作区 `.tools/qemu`，Linux 使用系统 `qemu-system-x86_64` 与 OVMF。测试产物和串口日志写入被忽略提交的 `build/`。
 

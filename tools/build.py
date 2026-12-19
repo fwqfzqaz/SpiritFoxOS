@@ -371,6 +371,45 @@ def link_elf(name, objs, script):
     return Path(out).read_bytes()
 
 
+def build_declared_packages(shared, seed, application_seed, packages, disk_files):
+    """构建 apps/<name>/ 与 services/<name>/ 中被 sf-package.json 声明的补充包。
+
+    清单字段与 sfpack 一致，另加两个构建键：kind（app/module）与 sources
+    （相对包目录的源文件列表）。目录名即产物名；由 `fox new` 生成骨架。
+    """
+    taken = {name for name, _ in packages}
+    taken_names = {PurePath(name).stem for name, _ in packages}
+    for base in (ROOT / 'apps', ROOT / 'services'):
+        for spec_path in sorted(base.glob('*/sf-package.json')):
+            folder = spec_path.parent
+            spec = json.loads(spec_path.read_text(encoding='utf-8'))
+            kind = spec.pop('kind', None)
+            sources = spec.pop('sources', None)
+            if kind not in ('app', 'module'):
+                raise ValueError(str(spec_path) + ': kind 必须是 app 或 module')
+            if not isinstance(sources, list) or not sources:
+                raise ValueError(str(spec_path) + ': sources 必须是非空数组')
+            if folder.name in taken_names:
+                raise ValueError(str(spec_path) + ': 名称与既有产物重复 ' + folder.name)
+            taken_names.add(folder.name)
+            paths = []
+            for source in sources:
+                path = folder / source
+                if not path.is_file():
+                    raise ValueError(str(spec_path) + ': 缺少源文件 ' + str(source))
+                paths.append(path.relative_to(ROOT).as_posix())
+            package_name = folder.name + ('.sfk' if kind == 'app' else '.sfmod')
+            if package_name in taken:
+                raise ValueError(str(spec_path) + ': 包名重复 ' + package_name)
+            taken.add(package_name)
+            image = link_elf(folder.name, shared + objects(folder.name, paths, extra=USER_SECTIONS), 'services/user.ld')
+            data = pack(spec, image, 2 if kind == 'app' else 1,
+                        application_seed if kind == 'app' else seed)
+            packages.append((package_name, data))
+            disk_files[('/bin/' if kind == 'app' else '/modules/') + package_name] = data
+            print('Declared package', package_name, 'from', spec_path.relative_to(ROOT).as_posix(), flush=True)
+
+
 def main(policy_path=None):
     print('Building host package verifier', flush=True)
     crypto_lib = 'build/sfcrypto.so' if LINUX else 'build/sfcrypto.dll'
@@ -593,6 +632,8 @@ def main(policy_path=None):
     # sf-gui-probe：演示应用注册，向 WM service 端点发送 OP_WM_REGISTER 后常驻。
     image = link_elf('sf-gui-probe', shared + objects('gui-probe', ['services/sf_gui_probe.c']), 'services/user.ld')
     packages.append(('sf-gui-probe.sfmod', pack({'module_id': 'org.spiritfox.gui-probe', 'version': '0.1.0', 'category': 'service', 'requested_caps': [], 'resource_limits': {'memory': 131072}}, image, 1, seed)))
+    # 用户补充包：apps/<name>/ 与 services/<name>/ 下由 sf-package.json 声明。
+    build_declared_packages(shared, seed, application_seed, packages, disk_files)
     Path('build/storage.img').write_bytes(create_fat32(disk_files))
     Path('build/persistent.img').write_bytes(create_fat32(disk_files,generation=8))
     # 空白可写盘：QEMU 测试以 mkfs /disk 现场建立 FAT32 双卷（128 MiB）。

@@ -1,0 +1,6 @@
+#!/usr/bin/env sh
+# SpiritFoxOS 统一入口：./fox build
+# 真正的实现在 fox.py 与 tools/fox/，这里只负责找到仓库根目录。
+set -e
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+exec python3 "$here/fox.py" "$@"

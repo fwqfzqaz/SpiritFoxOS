@@ -64,7 +64,7 @@ SpiritFoxOS 已是可启动、可运行模块与签名应用的 x86_64 UEFI 微�
 
 ### 2.1 本机实测基线（2026-11-29）
 
-`python3 tools/limits.py`（或 `make limits`）一次生成声明上限、宿主基准与 QEMU 启动耗时，
+`python3 tools/limits.py`（或 `fox limits`）一次生成声明上限、宿主基准与 QEMU 启动耗时，
 原始结果写入 `build/limits-baseline.json`，串口输出写入 `build/qemu-baseline.log`。
 数字随宿主与 QEMU 配置变化，仅用于同机回归对比，不作跨机承诺。
 
@@ -87,9 +87,9 @@ SpiritFoxOS 已是可启动、可运行模块与签名应用的 x86_64 UEFI 微�
 | 容量上限快照（256 MiB QEMU） | 页框 49442（193 MiB）、进程预算 256、线程 1024、端点 64 | E2 |
 | 容量压测（4 KiB 阻塞映像） | 250 个进程后返回 `SF_NO_SPACE`，回收至基线 547 页 | E2 |
 
-产品构建（`make build`）不编译启动自检，`make test` 以测试构建打开
+产品构建（`fox build`）不编译启动自检，`fox test` 以测试构建打开
 `SF_BOOT_SELFTEST=1` 运行同一批自检，因此启动数字不含测试开销，测试覆盖不丢失。
-启动数字对当前 `build/` 镜像生效：先 `make build` 再 `make limits` 得到产品口径。
+启动数字对当前 `build/` 镜像生效：先 `fox build` 再 `fox limits` 得到产品口径。
 4 KiB 小块顺序写从 18.7 MiB/s 提升到 71.9 MiB/s，代价是崩溃最多丢失最近
 128 块未提交写入（元数据操作与 `fsync` 仍立即提交）。
 

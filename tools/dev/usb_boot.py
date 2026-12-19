@@ -184,7 +184,7 @@ def cmd_status(_args):
 def cmd_deploy(args):
     if not EFI_SOURCE.exists():
         if not args.build:
-            raise RuntimeError('缺少 {0}；先运行 make build，或加 --build'.format(EFI_SOURCE))
+            raise RuntimeError('缺少 {0}；先运行 fox build，或加 --build'.format(EFI_SOURCE))
     if args.build:
         print('构建系统镜像...', flush=True)
         run([sys.executable, str(ROOT / 'tools' / 'build.py')])

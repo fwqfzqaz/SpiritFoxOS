@@ -71,13 +71,13 @@ Windows/Linux CI 的完整 YAML、依赖和本地等价命令见 [GitHub Actions
 
 ```bash
 git diff --check                 # 空白与冲突标记
-python3 tools/test.py --host-only
+./fox test --host-only           # 等价于 python3 tools/test.py --host-only
 ```
 
 涉及下列任一内容时，必须运行完整测试：
 
 ```bash
-python3 tools/test.py            # 构建 + 宿主 + 集成 + QEMU
+./fox test                       # 构建 + 宿主 + 集成 + QEMU
 ```
 
 触发完整测试的条件：

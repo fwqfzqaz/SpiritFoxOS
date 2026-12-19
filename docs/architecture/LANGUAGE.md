@@ -44,15 +44,15 @@ Rust 实现位于 [`rust/sfcore/`](../../rust/sfcore/)（crate `sfcore`，`#![no
 要点：
 
 - `rust_lib(kind)` **始终调用 cargo**（未变更时增量构建近乎零开销），避免
-  源码更新被陈旧产物掩盖；产物位于 `build/rust/<target>/release/`，随 `make clean` 清理。
+  源码更新被陈旧产物掩盖；产物位于 `build/rust/<target>/release/`，随 `fox clean` 清理。
 - Cargo profile 仅设 `opt-level = "z"`；**禁止 `lto = true` 与 `codegen-units = 1`**——
   它们会把整个 crate 合并为单个目标文件，破坏归档成员粒度（拉取任一符号
   即拖入全部代码，并在宿主动态库中引入对 C 侧符号的依赖）。
 - panic 策略为 abort（`.cargo/config.toml` 按目标设定）；宿主/efi 变体额外启用
   `relocation-model = "pic"` 以并入共享库。
 - 工具链要求：rustup + `x86_64-unknown-none`、`x86_64-pc-windows-gnu`，Linux 另加
-  `x86_64-unknown-linux-gnu`。`make check-toolchain` 只检查 Cargo 入口是否存在，
-  不检查已安装目标；完整 CI 配置与目标命令见 [CI 配置](../quality/CI.md)。
+  `x86_64-unknown-linux-gnu`。`fox doctor` 只检查 Cargo 入口与目标是否存在，
+  不自动下载；完整 CI 配置与目标命令见 [CI 配置](../quality/CI.md)。
 - Windows GNU 归档在链接前复制为 `libsfcore-zig.a`，仅移除与 Zig compiler-rt
   冲突的 Rust 栈探测成员，保留 Cargo 原件及其他内建函数。按归档索引识别成员，
   不依赖 rustc 的哈希/编号；不关闭栈探测，不全局允许重复符号。
@@ -89,7 +89,7 @@ Rust 实现位于 [`rust/sfcore/`](../../rust/sfcore/)（crate `sfcore`，`#![no
    （链接无需改动：`link_elf` 已统一追加 `none` 变体归档）。
 4. 在 `tools/test.py` 的对应 `host_test(...)` 行移除该 `.c` 并确认
    `rust_lib('host')`（`host_test` 已统一追加）。
-5. 运行 `make build && make test-host && make test` 全量回归；
+5. 运行 `fox build && fox test --host-only && fox test` 全量回归；
    更新本页的组件表格与受影响的架构文档。
 
 ## 6. 当前边界与已知取舍
