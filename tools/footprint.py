@@ -207,7 +207,7 @@ def check(current, baseline):
             problems.append(f'{label} 增长超限: 基线={expected} 当前={actual} 上限={allowed}')
 
     if not current:
-        return ['缺少足迹测量：先运行 make build 或 tools/limits.py --footprint-only']
+        return ['缺少足迹测量：先运行 fox build 或 tools/limits.py --footprint-only']
     kernel = current.get('kernel') or {}
     base_kernel = baseline.get('kernel') or {}
     for key, label in [('text_bytes', '内核 text'), ('rodata_bytes', '内核 rodata'),

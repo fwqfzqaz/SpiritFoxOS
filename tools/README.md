@@ -6,6 +6,7 @@
 
 | 脚本 | 作用 |
 | --- | --- |
+| `fox/`（根入口 `fox`） | 统一 CLI：把下列入口收拢为 `fox build`、`fox test`、`fox qemu <场景>` 等子命令，并提供 `fox doctor` 环境诊断与 `fox new` 应用/模块生成器。 |
 | `bootstrap.py` | 下载并校验固定版本 Zig、检查系统 QEMU/OVMF，准备 Monocypher。 |
 | `build.py` | 构建内核、UEFI 镜像、sfmod、应用与测试盘。 |
 | `test.py` | 按 `tests/manifest.json` 运行宿主/集成/QEMU 用例；每个用例写 `build/results/<name>.json`，完整套件再聚合 `build/test-results.json`。 |
@@ -17,9 +18,13 @@
 | `doc_lint.py` | 校验事实块与文档数字声明，检出“32 任务”“15 项 POSIX”一类漂移。 |
 | `package_release.py` | 校验测试结果与镜像摘要后生成发布包。 |
 | `abi.py` | 实际编译共享头文件目录，采集固定宽度 ABI 数值，并离线检查或比较报告。 |
-| `dev/usb_boot.py` | 真机 U 盘部署与信息回收：`deploy` 写入 `\EFI\BOOT`，`collect` 归档 `BUILDINFO.TXT`（对应 `make usb-deploy` / `make usb-collect`）。 |
+| `dev/usb_boot.py` | 真机 U 盘部署与信息回收：`deploy` 写入 `\EFI\BOOT`，`collect` 归档 `BUILDINFO.TXT`（对应 `fox usb deploy` / `fox usb collect`）。 |
 
-根目录 `Makefile` 把上述入口映射为 `make bootstrap`、`make build`、`make test`、`make release` 等目标，并透传相同参数。
+根目录 `fox`（`fox.py` + `tools/fox/`）把上述入口映射为 `fox build`、`fox test`、`fox release` 等子命令，并透传相同参数；`fox <命令> --help` 查看选项。
+
+## 脚手架生成
+
+`fox new app <名称>` 在 `apps/<名称>/` 生成 `main.c` 与 `sf-package.json`；`fox new module <名称>` 在 `services/<名称>/` 生成同样结构。`tools/build.py` 会自动发现 `sf-package.json`，把目录名作为产物名打包进启动 bundle 与测试盘，无需改动构建脚本。清单字段与 sfpack 一致，额外使用 `kind`（app/module）与 `sources`（相对包目录的源文件）两个构建键。
 
 `python3 tools/abi.py capture` 生成当前头文件快照，`python3 tools/abi.py check build/abi-current.json` 对照审阅参考；`diff <before> <after>` 离线报告增删改。离线比较不依赖编译器，范围见 [ABI 快照说明](../docs/architecture/ABI_SNAPSHOT.md)。
 

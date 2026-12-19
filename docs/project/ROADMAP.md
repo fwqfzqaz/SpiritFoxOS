@@ -65,7 +65,7 @@
 | 应用 | 8 MiB 映像、单一运行时库、19 项 POSIX 子集 | ABI 1.0、SDK、第三方打包与分发 | E1/E2 → E3 |
 | 可靠性 | QEMU 故障注入；持久化提交顺序采样 | 1000 次掉电、72h soak、真机升级回滚 | E2 → E4 |
 
-可重复实测入口：`python3 tools/limits.py`（`make limits`）输出声明上限、宿主 IPC/存储基准与 QEMU 启动耗时，明细见 [STATUS](STATUS.md) 第 2.1 节。产品构建默认关闭启动自检（`SF_BOOT_SELFTEST=0`），实测 5.5 s 满足 ≤ 10 s 目标；`make test` 使用测试构建保留全部启动自检。
+可重复实测入口：`python3 tools/limits.py`（`fox limits`）输出声明上限、宿主 IPC/存储基准与 QEMU 启动耗时，明细见 [STATUS](STATUS.md) 第 2.1 节。产品构建默认关闭启动自检（`SF_BOOT_SELFTEST=0`），实测 5.5 s 满足 ≤ 10 s 目标；`fox test` 使用测试构建保留全部启动自检。
 
 ### 2.1 足迹基线（R3）
 
@@ -74,7 +74,7 @@
 清单中的 `resource_limits.memory` 声明。`python3 tools/limits_compare.py --footprint-only`
 以 `tests/footprint-baseline.json` 为基线：内核 text/rodata/data/BSS、模块代码段与常驻页
 增长超过 5% 即失败；`sf-init` 映像不得超过清单声明；新增或消失的模块必须显式更新基线。
-`make footprint` 是同一门禁的本地入口，Linux CI 在宿主测试后执行。
+`fox footprint` 是同一门禁的本地入口，Linux CI 在宿主测试后执行。
 
 <!-- BEGIN GENERATED:footprint -->
 <!-- 由 `python3 tools/docs_facts.py --write` 生成；来源：tests/footprint-baseline.json。请勿手改；更新基线需显式提交 `python3 tools/footprint.py --write-baseline` 的产物。 -->
@@ -259,7 +259,7 @@ U0 的“度量基础设施”已经收口：上限数字由 `tools/docs_facts.p
 - 问题：`limits` 量化了容量与延迟，但没有量化“极简”：内核 text/data/BSS、`sf-init` 的清单内存预算（2 MiB）与实际映像体积、各 `.sfmod` 代码段与常驻页、启动包大小都没有门禁，功能提交可以静默把内核养大。
 - 动作：`tools/limits.py` 增加 `footprint` 一节，从构建产物直接测量；设三档预算：内核镜像不超过当前基线 + 5%、`sf-init` 映像不超过清单声明、模块代码段与常驻页各自成表；超出必须在 PR 中说明理由并显式更新基线。
 - 验收：足迹表与容量表一起进入 ROADMAP/STATUS 的生成块；CI 对超阈值增长失败。E1。
-- 现状（2026-12-13）：已落地。新增 `tools/footprint.py` 解析 `build/kernel.elf` PT_LOAD 段与 `build/sf-*.sfmod` 段描述符，`tools/limits.py --footprint-only` 输出足迹，`tools/limits_compare.py --footprint-only` 以 `tests/footprint-baseline.json` 执行 5% 增长门与 `sf-init` 声明预算门；`make footprint` 与 Linux CI 的 Footprint gate 使用同一入口，生成块已进入 ROADMAP/STATUS 第 2 节。
+- 现状（2026-12-13）：已落地。新增 `tools/footprint.py` 解析 `build/kernel.elf` PT_LOAD 段与 `build/sf-*.sfmod` 段描述符，`tools/limits.py --footprint-only` 输出足迹，`tools/limits_compare.py --footprint-only` 以 `tests/footprint-baseline.json` 执行 5% 增长门与 `sf-init` 声明预算门；`fox footprint` 与 Linux CI 的 Footprint gate 使用同一入口，生成块已进入 ROADMAP/STATUS 第 2 节。
 
 ### 5.4 R4（P1）统一块设备与中断模型，补齐 USB 存储
 
@@ -303,7 +303,7 @@ U0 的“度量基础设施”已经收口：上限数字由 `tools/docs_facts.p
   要求 `tests/failure-semantics.json` 为每个接口登记上限、错误码、回收路径与
   测试，并核对 `tools/package/sfpack.py` 的包清单导入/导出上限；缺项、重复、
   未知符号、未定义错误码/常量/测试或包上限漂移均失败。生成表进入
-  [实现边界与 ABI](../architecture/IMPLEMENTATION.md)，`make failure-semantics`
+  [实现边界与 ABI](../architecture/IMPLEMENTATION.md)，`fox lint failure`
   与 Linux CI 使用同一入口，`doc_lint --check-generated` 同时校验表的新鲜度。
   QEMU 增加 `--deterministic`（单 vCPU、`-icount`、固定时钟基准与种子）；
   `tests/flake-quarantine.json` 记录负责人与到期日，未到期用例跳过并留证，
@@ -315,7 +315,7 @@ U0 的“度量基础设施”已经收口：上限数字由 `tools/docs_facts.p
 - 收尾（2026-12-13）：CI 的四个 QEMU 组改为 `--deterministic` 运行，nightly 保留
   一次非确定性完整套件作时序对照；证据聚合后执行
   `tools/flake.py --history 30 --fail-on-overdue`，超期隔离项直接阻断门禁，
-  `make flake-history` 为同一入口。至此 R8 关闭。
+  `fox lint flake` 为同一入口。至此 R8 关闭。
 
 ### 5.9 执行顺序与明确不做
 

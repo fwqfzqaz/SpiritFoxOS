@@ -79,34 +79,38 @@ Windows/Linux 两个 GitHub Actions 的完整 YAML、依赖、手动命令与排
 包作者可使用独立 `native-source-v1` schema 和无需密钥的离线清单检查；源文件界限与 `--strict-manifest` 用法见[清单说明](docs/architecture/MANIFESTS.md)。
 
 ```bash
-python3 tools/bootstrap.py     # 下载并校验 Zig 0.13.0 与 Monocypher
-rustup target add x86_64-unknown-none x86_64-pc-windows-gnu   # Rust 组件所需
-python3 tools/test.py          # 构建 + 宿主/集成/QEMU 全量测试
+./fox setup                    # 下载并校验 Zig 0.13.0 与 Monocypher，检查 QEMU/OVMF
+./fox setup --rust             # 另外安装 x86_64-unknown-none 等 Rust 目标
+./fox test                     # 构建 + 宿主/集成/QEMU 全量测试
 ```
 
 常用变体：
 
 ```bash
-python3 tools/build.py                 # 只构建
-python3 tools/test.py --host-only      # 只跑宿主测试
-python3 tools/test.py --skip-build     # 复用已有镜像
+./fox doctor                   # 环境诊断：Python、Zig、Cargo 目标、QEMU/OVMF
+./fox build                    # 只构建
+./fox test --host-only         # 只跑宿主与集成测试
+./fox test --skip-build        # 复用已有镜像
 ```
 
-根目录 [Makefile](Makefile) 是同一套 Python 命令的薄封装：
+[fox](fox.py) 是统一入口（实现位于 [tools/fox](tools/fox/cli.py)），把原有 `tools/*.py` 收拢成一致的子命令；`fox --help` 或 `fox <命令> --help` 查看全部选项，`-v` 回显实际命令，`--no-color` 关闭颜色。Windows 使用 `fox.cmd build` 或 `python fox.py build`。
 
 ```bash
-make build          # 构建 EFI、模块、应用与测试盘
-make image          # 构建并生成可启动系统镜像 build/spiritfoxos.img
-make test           # 完整测试
-make limits         # 测量系统上限基线（宿主 + QEMU 启动）
-make run            # 交互启动
-make run-persist    # 可写持久盘
-make run-iommu      # 启用 VT-d
-make qemu-list      # 列出单场景
-make dist           # 全量测试后打包发布 ZIP
+./fox build            # 构建 EFI、模块、应用与测试盘
+./fox image            # 构建并生成可启动系统镜像 build/spiritfoxos.img
+./fox test             # 完整测试
+./fox limits           # 测量系统上限基线（宿主 + QEMU 启动）
+./fox run              # 交互启动
+./fox run --persist    # 可写持久盘
+./fox run --iommu      # 启用 VT-d
+./fox qemu list        # 列出全部单场景入口
+./fox qemu trust       # 运行单个 QEMU 场景
+./fox new app hello2   # 生成应用骨架并自动纳入构建
+./fox new module demo  # 生成 ring-3 模块骨架
+./fox dist             # 全量测试后打包发布 ZIP
 ```
 
-`make`、`make help` 会列出全部目标；`QEMU_ARGS`、`TEST_ARGS`、`PACKAGE`、`PYTHON` 可覆盖默认参数。
+原有 `python3 tools/*.py` 命令保持可用，`fox` 只是更顺手的入口。
 
 ## 交互
 
@@ -196,12 +200,14 @@ python3 tools/package/sfpack.py trust --policy build/trust-policy.json
 
 | 路径 | 内容 |
 | --- | --- |
+| `apps/` | 应用源码；含 `sf-package.json` 的目录由构建自动发现 |
 | `boot/` | UEFI 引导桩、ELF 重定位与 payload 链接 |
 | `kernel/` | Core 0：入口、内存、IPC、设备、ACPI、VT-d |
 | `services/` | ring-3 服务与驱动：init、namespace、package、fs_driver、fat32、fat_store、storage、trust、virtio、net、SDK |
 | `include/` | 内核与服务共享的 ABI、结构与常量 |
 | `tests/` | [宿主](tests/host)、[集成](tests/integration)、[QEMU](tests/qemu) 测试 |
-| `tools/` | [构建/测试/打包](tools/README.md) 入口与包格式实现 |
+| `tools/` | [构建/测试/打包](tools/README.md) 入口与包格式实现；`tools/fox/` 是统一 CLI |
+| `fox` / `fox.py` | 统一开发者入口：`fox build`、`fox test`、`fox new` 等 |
 | `docs/` | [设计、架构、质量与项目文档](docs/README.md) |
 | `vendor/` | 固定版本 Monocypher 4.0.3 |
 | `build/` | 忽略提交的镜像、日志与测试结果 |

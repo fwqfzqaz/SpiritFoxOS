@@ -6,11 +6,11 @@
 
 ## 失败语义目录与 QEMU 确定性（R8）
 
-- `make failure-semantics`（`python3 tools/failure_semantics.py --check`）校验
+- `fox lint failure`（`python3 tools/failure_semantics.py --check`）校验
   `SYS_*`/`OP_*` 是否全部在 `tests/failure-semantics.json` 登记，并核对错误码、
   常量、测试名与包清单导入/导出上限；生成表位于
   [实现边界与 ABI](../architecture/IMPLEMENTATION.md)。
-- `make flake-check`（`python3 tools/flake.py --check`）校验
+- `fox lint flake`（`python3 tools/flake.py --check`）校验
   `tests/flake-quarantine.json` 的负责人、到期日与用例名。未到期条目在
   `tools/test.py` 中跳过并写入 `quarantined` 证据；到期后自动重新执行。
   `python3 tools/flake.py --report` 生成 `build/flake-report.json`，包含当前
@@ -19,9 +19,9 @@
   `build/flake-history.jsonl`；`python3 tools/flake.py --history 30` 输出 30 天窗口内的
   运行次数、缺失日期、峰值/均值/最新 flake 率与隔离项，Linux CI 上传该账本，连续
   30 天的 flake 率与隔离项可查。
-- `make flake-history`（`python3 tools/flake.py --history 30 --fail-on-overdue`）是同一
+- `python3 tools/flake.py --history 30 --fail-on-overdue` 是同一
   窗口的阻断门：存在超期隔离项时返回非零，Linux CI 在证据聚合后执行。
-- `make test-deterministic`（`python3 tools/test.py --deterministic`）强制
+- `fox test --deterministic`（`python3 tools/test.py --deterministic`）强制
   QEMU 单 vCPU、`-icount shift=0,align=off,sleep=off`、固定 RTC 基准与固定
   随机种子；需要多 vCPU 的用例不应在此模式下运行。Linux CI 的四个 QEMU 组均以
   该模式运行，nightly 另跑一次非确定性完整套件作为时序对照。
