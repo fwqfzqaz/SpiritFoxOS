@@ -22,7 +22,7 @@ int main(void){
  int sub=sf_ns_openat(&ns,42,root,"sub",OPEN_READ|OPEN_DIRECTORY);CHECK(sub>0);CHECK(sf_ns_openat(&ns,42,sub,"../sub/data",OPEN_READ)==SF_INVALID);CHECK(sf_ns_openat(&ns,42,sub,"data",OPEN_READ)>0);
  CHECK(!sf_ns_create(&ns,"/cap/\xe7\x8b\x90",NODE_FILE,0));CHECK(sf_ns_openat(&ns,42,root,"\xe7\x8b\x90",OPEN_READ)>0);
  CHECK(!sf_ns_create(&ns,"/cap/..x",NODE_FILE,0));CHECK(sf_ns_openat(&ns,42,root,"..x",OPEN_READ)>0);CHECK(sf_ns_create(&ns,"/cap/alias/",NODE_DIR,0)==SF_INVALID);
- char path[97]="/cap/",relative[92];memset(relative,'a',90);relative[90]=0;memcpy(path+5,relative,91);CHECK(!sf_ns_create(&ns,path,NODE_FILE,0));CHECK(sf_ns_openat(&ns,42,root,relative,OPEN_READ)>0);relative[90]='b';relative[91]=0;CHECK(sf_ns_openat(&ns,42,root,relative,OPEN_READ)==SF_INVALID);
+ char path[SF_NS_PATH_MAX+1]="/cap/",relative[SF_NS_PATH_MAX];unsigned keep=SF_NS_PATH_MAX-6;memset(relative,'a',keep);relative[keep]=0;memcpy(path+5,relative,keep+1);CHECK(!sf_ns_create(&ns,path,NODE_FILE,0));CHECK(sf_ns_openat(&ns,42,root,relative,OPEN_READ)>0);relative[keep]='b';relative[keep+1]=0;CHECK(sf_ns_openat(&ns,42,root,relative,OPEN_READ)==SF_INVALID);
  int global=sf_ns_open(&ns,7,"/","/",OPEN_READ|OPEN_DIRECTORY);CHECK(global>0);CHECK(sf_ns_openat(&ns,7,global,"outside",OPEN_READ)>0);
  CHECK(!sf_ns_close(&ns,42,root));CHECK(sf_ns_read(&ns,42,file,out,2)==2&&!memcmp(out,"ef",2));CHECK(sf_ns_openat(&ns,42,root,"sub/data",OPEN_READ)==SF_STALE_HANDLE);
  sf_ns_reap(&ns,42);CHECK(sf_ns_read(&ns,42,file,out,1)==SF_STALE_HANDLE);CHECK(sf_ns_openat(&ns,42,sub,"data",OPEN_READ)==SF_STALE_HANDLE);

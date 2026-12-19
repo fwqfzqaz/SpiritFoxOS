@@ -77,33 +77,55 @@ python3 tools/package/mkfat.py --out build/custom.img \
   /bin/demo.sfk=build/hello.sfk
 ```
 
-## 可插拔文件系统接口
+## 可插拔文件系统接口（VFS v2）
 
-`include/fs_driver.h` 定义卷、块设备视图与 vtable。上层不出现 BPB、FAT 或目录项：
+`include/fs_driver.h` 定义卷、块设备视图与带能力的 vtable。上层不出现 BPB、FAT 或
+目录项。上限按生产级天花板定义：路径 4096 字节、名称 255 字节、64 个已注册驱动、
+8 个同时挂载点、64 位偏移与目录游标。
 
 ```c
 typedef struct {
  const SfFsOps*ops; SfFsDev dev; uint64_t bytes; uint8_t volume_id[16];
- unsigned mounted,writable; union { uint64_t align; uint8_t bytes[4096]; } state;
+ unsigned mounted,writable;
+ void*state; size_t state_bytes; SfFsPool*pool;   /* 驱动状态由挂载器从池分配 */
 } SfFsVolume;
 ```
 
-驱动实现 `probe / mount / format / stat / readdir / read / write / truncate /
-create / unlink / rmdir / rename / flush`，通过格式名注册。`sf_fs_mount` 在名称为空时
+驱动声明 `caps`（原子 rename、POSIX 元数据、符号链接、硬链接、日志、稀疏文件、
+只读、目录索引）与 `state_size`；`SfFsMountOptions{writable,flags}` 表达只读、
+NOEXEC、OVERLAY。vtable 为 `name / id / caps / state_size / probe / mount / unmount /
+format / statfs / getattr / setattr / stat / readdir / read / write / truncate /
+create / unlink / rmdir / rename(flags) / flush / fsync`。
+
+- `state_size` 替代内联的 4 KiB 状态数组：`sf_fs_mount` 在挂载时从调用方提供的
+  `SfFsPool` 按卷分配，`sf_fs_unmount` 归还并调用驱动的 `unmount`。
+- `sf_fs_pool_init/alloc/free` 是首次适配 + 相邻空闲块合并的固定内存池，块头内联在
+  池内存里；服务不因此依赖通用堆分配器。
+- 能力协商取代格式名分支：上层根据 `caps` 决定能否宣称原子 rename 或 POSIX 元数据。
+- `statfs` 报告总/空闲字节（FAT32 扫描 FAT 统计空闲簇）、块大小；`getattr` 返回
+  64 位大小与类型，没有 POSIX 元数据的格式把 mode/uid/gid 置 0，由命名空间 sidecar
+  维护；FAT32 的 `setattr` 明确返回 `SF_READ_ONLY`。
+- `rename` 带 `SF_FS_RENAME_NOREPLACE / EXCHANGE` 标志；驱动不支持时必须拒绝。
+
+`include/fs_mount.h` + `services/fs_mount.c` 提供挂载表骨架：挂载点按最长前缀匹配，
+驱动只看到挂载点内的相对路径；跨挂载 rename 返回 `SF_EXDEV`。`sf-fs` 目前发布一个
+`/disk` 挂载，`sf-persist` 直接持有自己的卷对象。
+
+驱动通过格式名注册，内置表上限 64（`SF_FS_DRIVER_MAX`）。`sf_fs_mount` 在名称为空时
 依次调用已注册驱动的 `probe` 自动探测；`sf_fs_probe` 返回格式号。新增格式只需实现
 一份 `SfFsOps` 并加入 `services/fs_driver.c` 的内置表，命名空间、持久化存储与镜像
 工具均无需改动。
 
-FAT32 是第一个驱动（`SF_FS_FORMAT_FAT32=4`，`services/fat32.c`）：
+FAT32 是第一个驱动（`SF_FS_FORMAT_FAT32=4`，`services/fat32.c`，`state_size=36`）：
 
-- 支持 8.3 短名与 ASCII 长文件名（LFN），目录可嵌套；
+- 支持 8.3 短名与 ASCII 长文件名（LFN，最长 255 个码元），目录可嵌套；
 - 两份 FAT 同步写入；簇分配带线性扫描提示；
 - 卷根为簇 2，FAT[0..2] 按规范初始化；
-- 不提供 POSIX 权限、时间戳或原子 rename；单文件上限 4 GiB−1；
+- `caps=0`：不提供 POSIX 权限、时间戳或原子 rename；单文件上限 4 GiB−1；
 - 驱动内部只在 `services/fat32.c` 出现格式细节。
 
-`services/fs_driver.c` 是注册表与统一入口；`services/namespace_runtime.c` 只用
-`sf_fs_*` 封装；`services/fat_store.c` 只在持久化进程中使用同一接口。
+`services/fs_driver.c` 是注册表、状态池与统一入口；`services/namespace_runtime.c` 只用
+`sf_fs_*` 封装；`services/fat_store.c` 只在持久化进程中使用同一接口，并自带状态池。
 
 ## 文件系统服务（sf-fs.sfmod）
 

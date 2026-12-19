@@ -7,6 +7,8 @@
 #include "namespace_client.h"
 #define SECTORS 4096u
 static uint8_t store[SECTORS*512];
+static uint8_t pool_memory[256];
+static SfFsPool pool;
 static SfFsVolume volume;
 static SfNsClient client;
 static unsigned checks,leases;
@@ -43,8 +45,9 @@ static int mount_rw(int writable){
 }
 int main(void){
  memset(store,0,sizeof(store));
+ sf_fs_pool_init(&pool,pool_memory,sizeof(pool_memory));
  SfFsDev dev=device();
- CHECK(!sf_fs_format(&volume,"fat32",&dev));
+ CHECK(!sf_fs_format(&volume,"fat32",&dev,&pool));
  sf_nsv_init(root_reply,0);
  CHECK(!sf_nsc_connect(&client,77,exchange,0,0,SF_NS_B_ALL));
  CHECK(!mount_rw(1));

@@ -57,7 +57,9 @@ static void format_media(void){
  dev.read=sf_storage_sector_read;dev.write=sf_storage_sector_write;dev.flush=sf_storage_flush;
  dev.sectors=SF_FS_VOLUME_SECTORS;
  SfFsVolume v;memset(&v,0,sizeof(v));v.dev=dev;
- CHECK(!sf_fs_format(&v,"fat32",&dev));
+ static uint8_t pool_memory[256];SfFsPool pool;
+ sf_fs_pool_init(&pool,pool_memory,sizeof(pool_memory));
+ CHECK(!sf_fs_format(&v,"fat32",&dev,&pool));
 }
 unsigned persist_volume_tests(void){
  uint64_t n=UINT64_MAX;CHECK(persist_notes_size(&n)==SF_DEVICE_GONE&&n==UINT64_MAX);CHECK(persist_notes_size(0)==SF_INVALID);

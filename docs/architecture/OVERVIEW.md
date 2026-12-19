@@ -70,9 +70,9 @@
 | 每任务能力句柄 `SF_CAP_LIMIT_MAX` | 32 |
 | 端点槽 `SF_ENDPOINT_SLOTS` | 64 |
 | IPC 消息上限 `SF_MSG_BYTES` | 4096 B |
-| 命名空间节点 `SF_NS_NODE_MAX` | 128 |
+| 命名空间节点 `SF_NS_NODE_MAX` | 256 |
 | FAT32 单卷容量 `SF_FS_VOLUME_SECTORS` | 64 MiB |
-| 卷内节点槽 `SF_NS_VOL_NODE_MAX` | 128 |
+| 卷内节点槽 `SF_NS_VOL_NODE_MAX` | 256 |
 | 网络连接 `SF_NET_CONN_MAX` | 8 |
 | 网络载荷 `SF_NET_CONN_PAYLOAD_MAX` | 240 B |
 | 应用镜像上限 `SF_IMAGE_MAX` | 8 MiB |

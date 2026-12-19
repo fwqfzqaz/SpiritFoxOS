@@ -95,11 +95,14 @@ static int64_t disk_dispatch(SfMessage*m){
   r=sf_nsv_format(&dev);if(r)return r;
   /* 第二个卷在 mkfs 时一并建立，之后由 sf-persist 独占挂载。 */
   SfFsVolume persist;SfFsDev pdev=volume_dev(&volume2);
-  r=sf_fs_format(&persist,"fat32",&pdev);if(r)return r;
+  static uint8_t format_pool_memory[512];SfFsPool format_pool;
+  sf_fs_pool_init(&format_pool,format_pool_memory,sizeof(format_pool_memory));
+  r=sf_fs_format(&persist,"fat32",&pdev,&format_pool);if(r)return r;
+  sf_fs_unmount(&persist);
   m->handle=0;m->mode=SF_FS_FORMAT_FAT32;m->length=0;return 0;}
  case OP_FS_ENTRY:{
   if(!mounted)return SF_INVALID;
-  char path[SF_FS_PATH_MAX];uint64_t bytes=0;
+  char path[SF_NS_PATH_MAX];uint64_t bytes=0;
   int r=sf_nsv_slot_info((unsigned)m->offset,path,sizeof(path),&bytes);if(r)return r;
   size_t n=strlen(path);if(n>sizeof(m->data))return SF_BAD_FORMAT;
   memcpy(m->data,path,n);m->length=(uint32_t)n;m->handle=bytes;return 0;}
@@ -107,7 +110,7 @@ static int64_t disk_dispatch(SfMessage*m){
   if(!mounted||!m->length||m->length>sizeof(m->data)||m->data[m->length-1])return SF_INVALID;
   for(unsigned j=0;j+1<m->length;j++)if(!m->data[j])return SF_INVALID;
   int slot=sf_nsv_find((const char*)m->data);if(slot<0)return slot;
-  char path[SF_FS_PATH_MAX];uint64_t bytes=0;
+  char path[SF_NS_PATH_MAX];uint64_t bytes=0;
   int r=sf_nsv_slot_info((unsigned)slot,path,sizeof(path),&bytes);if(r)return r;
   m->offset=(uint64_t)slot;m->handle=bytes;return 0;}
  case OP_FS_READ:{

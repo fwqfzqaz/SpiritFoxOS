@@ -4,14 +4,14 @@ static const uint8_t*nul(const uint8_t*p,size_t n){for(size_t i=0;i<n;i++)if(!p[
 static int zero(const SfMessage*m){return !m->handle&&!m->offset&&!m->length;}
 static int handle(const SfMessage*m){return m->handle&&m->handle<=UINT32_MAX;}
 static int path(const SfMessage*m,unsigned paths,uint32_t v[4],const char**a,const char**b){
- if(m->length<17||m->length>16+paths*96)return SF_INVALID;
+ if(m->length<17||m->length>16+paths*SF_NS_PATH_MAX)return SF_INVALID;
  for(unsigned i=0;i<4;i++)v[i]=get32(m->data+i*4);
  const uint8_t*p=m->data+16;size_t remaining=m->length-16;
- const uint8_t*end=nul(p,remaining);if(!end||end==p||end-p>95)return SF_INVALID;
+ const uint8_t*end=nul(p,remaining);if(!end||end==p||end-p>SF_NS_PATH_MAX-1)return SF_INVALID;
  *a=(const char*)p;size_t used=(size_t)(end-p)+1;
  if(paths==1)return used==remaining?0:SF_INVALID;
  p+=used;remaining-=used;if(!remaining)return SF_INVALID;
- end=nul(p,remaining);if(!end||end==p||end-p>95||(size_t)(end-p)+1!=remaining)return SF_INVALID;
+ end=nul(p,remaining);if(!end||end==p||end-p>SF_NS_PATH_MAX-1||(size_t)(end-p)+1!=remaining)return SF_INVALID;
  *b=(const char*)p;return 0;
 }
 static int backend(SfNsControl*s,uint32_t mask){
@@ -89,7 +89,7 @@ static int64_t dispatch(SfNsControl*s,SfMessage*m){
  case OP_NS_MOUNT_ENTRY:{
   if(!s->count||m->offset!=s->token)return SF_STALE_HANDLE;
   r=SF_INVALID;
-  if(!m->handle&&!m->mode&&m->length>=21&&m->length<=116){
+  if(!m->handle&&!m->mode&&m->length>=21&&m->length<=20+SF_NS_PATH_MAX){
    unsigned length=m->length-20;const uint8_t*p=m->data+20;
    if(!p[length-1]&&strlen((const char*)p)+1==length&&get32(m->data)==s->next&&s->next<s->count){
     SfMountEntry*e=&s->entries[s->next];memset(e,0,sizeof(*e));

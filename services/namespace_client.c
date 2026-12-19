@@ -44,8 +44,8 @@ int sf_nsc_connect(SfNsClient*c,uint32_t peer,SfNsExchange exchange,void*context
 }
 static int path(SfMessage*m,uint32_t owner,uint32_t uid,uint32_t gid,uint32_t value,const char*a,const char*b){
  if(!a)return SF_INVALID;
- size_t an=0;while(an<96&&a[an])an++;if(!an||an==96)return SF_INVALID;
- size_t bn=0;if(b){while(bn<96&&b[bn])bn++;if(!bn||bn==96)return SF_INVALID;}
+ size_t an=0;while(an<SF_NS_PATH_MAX&&a[an])an++;if(!an||an==SF_NS_PATH_MAX)return SF_INVALID;
+ size_t bn=0;if(b){while(bn<SF_NS_PATH_MAX&&b[bn])bn++;if(!bn||bn==SF_NS_PATH_MAX)return SF_INVALID;}
  put32(m->data,owner);put32(m->data+4,uid);put32(m->data+8,gid);put32(m->data+12,value);
  memcpy(m->data+16,a,an+1);m->length=(uint32_t)(17+an);
  if(b){memcpy(m->data+m->length,b,bn+1);m->length+=(uint32_t)(bn+1);}return 0;

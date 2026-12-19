@@ -1,6 +1,36 @@
 # SpiritFoxOS 实施进度
 
-更新日期：2026-12-15（Asia/Shanghai）。
+更新日期：2026-12-19（Asia/Shanghai）。
+
+## 多文件系统框架 F0（2026-12-19）
+
+- VFS v2：`include/fs_driver.h` 改为带能力与可变状态的驱动类。上限为路径 4096 B、
+  名称 255 B、64 个驱动、8 个挂载点、64 位偏移/目录游标；`SfFsOps` 增加 `caps`、
+  `state_size`、`unmount`、`statfs`、`getattr`、`setattr`、`fsync`，`rename` 带
+  `NOREPLACE/EXCHANGE` 标志，`readdir` 游标为 `uint64_t`。
+- `SfFsVolume.state` 的 4 KiB 内联数组改为 `state + state_bytes + pool`：挂载器从
+  调用方 `SfFsPool` 按 `state_size` 分配，卸载时归还。新增 `sf_fs_pool_init/alloc/
+  free`（块头内联、地址有序、相邻合并），服务不依赖通用堆。
+- 注册表上限 4→64；`services/fat32.c` 的 `state_size=36`，`caps=0`，新增 `statfs`
+  （扫描 FAT 统计空闲簇）、`getattr`（64 位大小/类型）、`setattr`→`SF_READ_ONLY`、
+  `fsync`=flush，LFN 上限提到 255 个码元。
+- 新增 `include/fs_mount.h` + `services/fs_mount.c` 挂载表骨架：最长前缀路由、
+  挂载点内相对路径、跨挂载 rename 返回 `SF_EXDEV`，`sf_fs.h` 追加 `SF_EXDEV=-22`。
+- 命名空间：`SF_NS_PATH_MAX=256`、节点/卷节点上限 128→256；`SfMountEntry`、
+  `SfNode.path`、控制协议、客户端与 `namespace_runtime` 的槽表同步扩宽；发布改为
+  “entries 即 BFS 队列”，去掉 96 B 路径与 128 节点硬编码。
+- 修复 FAT 目录项句柄跨簇错误：目录游标新增 `base` 记录簇首绝对槽号，`dir_find`
+  返回绝对序号，255 字节长名（20 个 LFN 项跨越簇边界）不再写到错误槽位。
+- 新增宿主 `test_vfs`（137 项）：池分配/合并/错误路径、注册表 64 与重复注册、
+  经池挂载、4095 B 路径接受/4096 B 拒绝、255 B 组件、64 位幅度、statfs/getattr、
+  双挂载最长前缀、跨挂载 `EXDEV`、卸载归还池内存；`test_fat32` 扩到 132 项。
+- 宿主全量回归中，除既有环境缺口（缺 `x86_64-unknown-none` Rust target 与
+  `build/*.sfk` 夹具，无法构建 `build/sf-fs.elf`）与两处与本次改动无关的既有失败
+  （`test_persist_stage`、`test_storage_reply_owner`）外全部通过。`sf-fs` 常驻页会
+  因命名空间节点 128→256 增长，`tests/footprint-baseline.json` 需在能完整构建的环境
+  用 `python3 tools/footprint.py --write-baseline` 重新生成后审阅。
+- 仍待完成：命名空间路径扩到 4096（需动态节点表与协议分块）、持久化 6 个固定文件
+  迁移、F1 GPT/分区与 1 MiB 块 I/O。
 
 ## FAT32 迁移（2026-12-16）
 

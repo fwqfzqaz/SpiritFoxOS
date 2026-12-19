@@ -39,9 +39,9 @@
 | 每任务能力句柄 `SF_CAP_LIMIT_MAX` | 32 |
 | 端点槽 `SF_ENDPOINT_SLOTS` | 64 |
 | IPC 消息上限 `SF_MSG_BYTES` | 4096 B |
-| 命名空间节点 `SF_NS_NODE_MAX` | 128 |
+| 命名空间节点 `SF_NS_NODE_MAX` | 256 |
 | FAT32 单卷容量 `SF_FS_VOLUME_SECTORS` | 64 MiB |
-| 卷内节点槽 `SF_NS_VOL_NODE_MAX` | 128 |
+| 卷内节点槽 `SF_NS_VOL_NODE_MAX` | 256 |
 | 网络连接 `SF_NET_CONN_MAX` | 8 |
 | 网络载荷 `SF_NET_CONN_PAYLOAD_MAX` | 240 B |
 | 应用镜像上限 `SF_IMAGE_MAX` | 8 MiB |
@@ -290,6 +290,7 @@ U0 的“度量基础设施”已经收口：上限数字由 `tools/docs_facts.p
 - 验收：宿主 `test_fat32` 与 `test_namespace_fat32` 通过；`test_namespace_ownership` 断言驱动与存储状态仍只在对应服务内；构建、QEMU mkfs、只读镜像与持久化重启场景由 CI 复核。
 - 后续：更大卷、UTF-8 LFN、POSIX 权限、原子 rename/多文件提交、fsck 与 100 GiB / 100k 文件目标仍待实现。
 - 重新规划（2026-12-17）：不再按“再加一种格式”推进，改为**上限优先**——先按生产级天花板搭 VFS v2、64 位对象/偏移、动态挂载表、GPT 分区与 1 MiB 级块 I/O，再按阶段填充 ext2 数据卷、只读系统镜像、journal/fsck、overlay 与 exFAT。上限分档、磁盘布局与 F0–F7 验收见[多文件系统框架规划](../design/MULTIFS.md)。
+- F0 进展（2026-12-19，已完成）：VFS v2 类型与能力位落地（4096 B 路径、255 B 名称、64 位偏移/目录游标、64 个驱动、8 个挂载点、`state_size` + `SfFsPool` 状态分配、`statfs/getattr/setattr/fsync`、带标志 rename）；新增挂载表骨架并实现最长前缀与跨挂载 `SF_EXDEV`；FAT32 驱动适配 v2 且 LFN 上限提到 255 码元；命名空间节点 128→256、路径 96→256，移除 v1 的静态上限外部依赖。新增宿主 `test_vfs`，`test_fat32`/`test_namespace_fat32` 全量回归通过。剩余：命名空间路径扩到 4096（动态节点表 + 协议分块）、同进程多挂载点在 `sf-fs` 内启用、F1 GPT/分区与 1 MiB 块 I/O。
 
 ### 5.8 R8（P2）失败语义目录与 QEMU 确定性
 

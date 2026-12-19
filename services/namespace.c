@@ -10,10 +10,10 @@ void sf_ns_dir_backend(SfNamespace*n,const SfNsDirBackend*b){
  n->dir_context=b?b->context:0;
 }
 static int path_utf8(const uint8_t*p){while(*p){uint32_t c=*p++;if(c<32)return 0;if(c<128)continue;unsigned k;uint32_t min;if(c>=0xc2&&c<=0xdf){k=1;c&=31;min=128;}else if(c>=0xe0&&c<=0xef){k=2;c&=15;min=2048;}else if(c>=0xf0&&c<=0xf4){k=3;c&=7;min=65536;}else return 0;while(k--){if((*p&192)!=128)return 0;c=(c<<6)|(*p++&63);}if(c<min||c>0x10ffff||(c>=0xd800&&c<=0xdfff))return 0;}return 1;}
-static int path_ok(const char*p){size_t len=strlen(p);if(*p!='/'||len>95||(len>1&&p[len-1]=='/')||!path_utf8((const uint8_t*)p))return 0;for(const char*s=p;*s;){if(*s++=='/'){const char*b=s;while(*s&&*s!='/')s++;size_t n=s-b;if((!n&&*s)||(n==1&&*b=='.')||(n==2&&b[0]=='.'&&b[1]=='.'))return 0;}}return 1;}
+static int path_ok(const char*p){size_t len=strlen(p);if(*p!='/'||len>SF_NS_PATH_MAX-1||(len>1&&p[len-1]=='/')||!path_utf8((const uint8_t*)p))return 0;for(const char*s=p;*s;){if(*s++=='/'){const char*b=s;while(*s&&*s!='/')s++;size_t n=s-b;if((!n&&*s)||(n==1&&*b=='.')||(n==2&&b[0]=='.'&&b[1]=='.'))return 0;}}return 1;}
 static int node_find(SfNamespace*n,const char*path){for(unsigned i=0;i<SF_NS_NODE_MAX;i++)if(n->nodes[i].type&&!strcmp(n->nodes[i].path,path))return i;return SF_NOT_FOUND;}
 static unsigned default_mode(unsigned type){return type==NODE_DIR?0755:0644;}
-static int parent_path(const char*path,char out[96]){
+static int parent_path(const char*path,char out[SF_NS_PATH_MAX]){
  if(strcmp(path,"/")==0)return SF_INVALID;size_t len=strlen(path),cut=len;
  while(cut>1&&path[cut-1]!='/')cut--;size_t plen=cut==1?1:cut-1;memcpy(out,path,plen);out[plen]=0;return 0;
 }
@@ -29,12 +29,12 @@ static int dirs_ok(SfNamespace*n,const char*root,const char*path,uint32_t uid,ui
  if(!uid)return 0;int base=node_find(n,root);if(base<0)return base;if(n->nodes[base].type!=NODE_DIR)return SF_INVALID;
  if(!access_ok(&n->nodes[base],uid,gid,1))return SF_DENIED;
  size_t start=strlen(root)==1?1:strlen(root)+1,len=strlen(path);
- for(size_t cut=start;cut<len;cut++){if(path[cut]!='/')continue;char prefix[96];memcpy(prefix,path,cut);prefix[cut]=0;
+ for(size_t cut=start;cut<len;cut++){if(path[cut]!='/')continue;char prefix[SF_NS_PATH_MAX];memcpy(prefix,path,cut);prefix[cut]=0;
   int i=node_find(n,prefix);if(i<0||n->nodes[i].type!=NODE_DIR)return SF_NOT_FOUND;if(!access_ok(&n->nodes[i],uid,gid,1))return SF_DENIED;}
  return 0;
 }
 static int parent_write_ok(SfNamespace*n,const char*path,uint32_t uid,uint32_t gid){
- if(!uid)return 0;char parent[96];int r=parent_path(path,parent);if(r)return r;
+ if(!uid)return 0;char parent[SF_NS_PATH_MAX];int r=parent_path(path,parent);if(r)return r;
  int i=node_find(n,parent);if(i<0)return i;if(n->nodes[i].type!=NODE_DIR)return SF_NOT_FOUND;
  return access_ok(&n->nodes[i],uid,gid,3)?0:SF_DENIED;
 }
@@ -51,7 +51,7 @@ int sf_ns_mount_check(SfNamespace*n,const char*root){
  int base=node_find(n,root);if(base>=0&&(n->nodes[base].type!=NODE_DIR||n->nodes[base].mount_tag))return SF_BUSY;
  for(unsigned i=0;i<SF_NS_NODE_MAX;i++)if(n->nodes[i].type&&beneath(root,n->nodes[i].path)&&strcmp(root,n->nodes[i].path))return SF_BUSY;
  for(unsigned i=0;i<SF_NS_DESCRIPTION_MAX;i++)if(n->descriptions[i].refs&&beneath(root,n->nodes[n->descriptions[i].node].path))return SF_BUSY;
- if(base<0){char parent[96];parent_path(root,parent);int i=node_find(n,parent);if(i<0||n->nodes[i].type!=NODE_DIR)return SF_NOT_FOUND;if(n->nodes[i].readonly)return SF_READ_ONLY;}
+ if(base<0){char parent[SF_NS_PATH_MAX];parent_path(root,parent);int i=node_find(n,parent);if(i<0||n->nodes[i].type!=NODE_DIR)return SF_NOT_FOUND;if(n->nodes[i].readonly)return SF_READ_ONLY;}
  return 0;
 }
 int sf_ns_mount_publish(SfNamespace*n,const SfMountEntry*entries,unsigned count,unsigned tag){
@@ -73,7 +73,7 @@ int sf_ns_mount_publish(SfNamespace*n,const SfMountEntry*entries,unsigned count,
   const SfMountEntry*e=&entries[i];
   if(!beneath(root,e->path))return SF_DENIED;
   for(unsigned j=0;j<i;j++)if(!strcmp(entries[j].path,e->path))return SF_BUSY;
-  if(i){char parent[96];parent_path(e->path,parent);unsigned j=0;
+  if(i){char parent[SF_NS_PATH_MAX];parent_path(e->path,parent);unsigned j=0;
    for(;j<i;j++)if(!strcmp(entries[j].path,parent))break;
    if(j==i||entries[j].type!=NODE_DIR)return SF_NOT_FOUND;
   }
@@ -91,7 +91,7 @@ int sf_ns_create(SfNamespace*n,const char*p,unsigned type,int ro){return sf_ns_c
 int sf_ns_create_owned(SfNamespace*n,const char*p,unsigned type,int ro,uint32_t uid,uint32_t gid,unsigned mode){
  if(!path_ok(p)||type<1||type>NODE_PROJECTION||mode>0777)return SF_INVALID;if(node_find(n,p)>=0)return SF_BUSY;
  unsigned slot=SF_NS_NODE_MAX;uint32_t tag=0,external=0;int backed=0;
- if(strcmp(p,"/")){char parent[96];int r=parent_path(p,parent);if(r)return r;
+ if(strcmp(p,"/")){char parent[SF_NS_PATH_MAX];int r=parent_path(p,parent);if(r)return r;
   int i=node_find(n,parent);if(i<0||n->nodes[i].type!=NODE_DIR)return SF_NOT_FOUND;
   SfNode*pi=&n->nodes[i];backed=rw_dir(pi);
   if(pi->readonly&&!backed)return SF_READ_ONLY;
@@ -152,9 +152,9 @@ int sf_ns_open_as(SfNamespace*n,uint32_t owner,const char*root,const char*path,u
  if(!access_ok(x,uid,gid,need))return SF_DENIED;
  for(unsigned d=0;d<SF_NS_DESCRIPTION_MAX;d++)if(!n->descriptions[d].refs){if(x->mount_tag&&n->mount_open){int r=n->mount_open(x->mount_tag);if(r)return r;}n->descriptions[d]=(SfDescription){i,0,mode,0};int h=handle_new(n,owner,d);if(h<0){if(x->mount_tag&&n->mount_close)n->mount_close(x->mount_tag);return h;}if(x->type==NODE_PIPE&&(mode&OPEN_WRITE))x->writers++;return h;}return SF_NO_SPACE;
 }
-static int relative_path(const SfNode*base,const char*relative,char path[96]){
+static int relative_path(const SfNode*base,const char*relative,char path[SF_NS_PATH_MAX]){
  if(!*relative||*relative=='/')return SF_INVALID;size_t a=strlen(base->path),b=strlen(relative);unsigned separator=a!=1;
- if(b>95||a+separator+b>95)return SF_INVALID;memcpy(path,base->path,a);if(separator)path[a++]='/';memcpy(path+a,relative,b+1);
+ if(b>SF_NS_PATH_MAX-1||a+separator+b>SF_NS_PATH_MAX-1)return SF_INVALID;memcpy(path,base->path,a);if(separator)path[a++]='/';memcpy(path+a,relative,b+1);
  /* There are no symlinks or aliases: only canonical components beneath the
   * validated directory object may contribute to a relative request. */
  return path_ok(path)?0:SF_INVALID;
@@ -167,7 +167,7 @@ int sf_ns_createat_as(SfNamespace*n,uint32_t owner,uint32_t directory,const char
   * may add names, and this manager-only entry point is the sole caller. */
  if(!(d->mode&OPEN_WRITE))return SF_DENIED;
  if(!relative||!*relative||mode>0777)return SF_INVALID;
- char path[96];int r=relative_path(base,relative,path);if(r)return r;
+ char path[SF_NS_PATH_MAX];int r=relative_path(base,relative,path);if(r)return r;
  if(!access_ok(base,uid,gid,1))return SF_DENIED;
  /* Bounded workload editor/file-manager surface: regular files only. */
  r=sf_ns_create_owned(n,path,NODE_FILE,0,uid,gid,mode);if(r)return r;
@@ -179,13 +179,13 @@ int sf_ns_openat_as(SfNamespace*n,uint32_t owner,uint32_t directory,const char*r
  SfNode*base=&n->nodes[d->node];if(base->type!=NODE_DIR)return SF_INVALID;
  if(!(mode&3)||(mode&~15))return SF_INVALID;if((mode&3)&~d->mode)return SF_DENIED;
  if(!access_ok(base,uid,gid,1))return SF_DENIED;
- char path[96];int r=relative_path(base,relative,path);return r?r:sf_ns_open_as(n,owner,base->path,path,mode,uid,gid);
+ char path[SF_NS_PATH_MAX];int r=relative_path(base,relative,path);return r?r:sf_ns_open_as(n,owner,base->path,path,mode,uid,gid);
 }
 static int remove_node_as(SfNamespace*n,uint32_t owner,uint32_t directory,const char*relative,unsigned kind,uint32_t uid,uint32_t gid){
  SfDescription*d=description(n,owner,directory);if(!d)return SF_STALE_HANDLE;
  SfNode*base=&n->nodes[d->node];if(base->type!=NODE_DIR)return SF_INVALID;
  if(!(d->mode&OPEN_WRITE))return SF_DENIED;
- char path[96];int r=relative_path(base,relative,path);if(r)return r;
+ char path[SF_NS_PATH_MAX];int r=relative_path(base,relative,path);if(r)return r;
  /* A formatted-volume directory is the only mounted directory that accepts
   * mutation; its nodes are mirrored from the on-disk tree by the backend. */
  int backed=rw_dir(base);
@@ -199,7 +199,7 @@ static int remove_node_as(SfNamespace*n,uint32_t owner,uint32_t directory,const 
   if(!rw_dir(&n->nodes[parent])&&(n->nodes[parent].readonly||n->nodes[parent].mount_tag))return SF_READ_ONLY;
   if(!access_ok(&n->nodes[parent],uid,gid,1))return SF_DENIED;
  }
- if(uid){char parent[96];int r=parent_path(path,parent);if(r)return r;int p=node_find(n,parent);
+ if(uid){char parent[SF_NS_PATH_MAX];int r=parent_path(path,parent);if(r)return r;int p=node_find(n,parent);
   if(p<0||n->nodes[p].type!=NODE_DIR)return SF_NOT_FOUND;if(!access_ok(&n->nodes[p],uid,gid,3))return SF_DENIED;}
  int target=node_find(n,path);if(target<0)return target;SfNode*x=&n->nodes[target];
  if(x->readonly||(x->mount_tag&&!rw_node(x)))return SF_READ_ONLY;
@@ -231,7 +231,7 @@ int sf_ns_rename_as(SfNamespace*n,uint32_t owner,const char*from,const char*to,u
  SfNode*s=&n->nodes[src];
  if(!rw_node(s)||s->readonly)return SF_READ_ONLY;
  if(!n->dir_rename)return SF_READ_ONLY;
- char fromparent[96],toparent[96];int r=parent_path(from,fromparent);if(r)return r;
+ char fromparent[SF_NS_PATH_MAX],toparent[SF_NS_PATH_MAX];int r=parent_path(from,fromparent);if(r)return r;
  r=parent_path(to,toparent);if(r)return r;
  int fp=node_find(n,fromparent),tp=node_find(n,toparent);
  if(fp<0||n->nodes[fp].type!=NODE_DIR)return SF_NOT_FOUND;
@@ -264,14 +264,14 @@ int sf_ns_rename_as(SfNamespace*n,uint32_t owner,const char*from,const char*to,u
   const char*path=n->nodes[i].path;
   if(!n->nodes[i].type)continue;
   if(strcmp(path,from)&&!beneath(from,path))continue;
-  if(tlen+strlen(path)-flen>95)return SF_INVALID;
+  if(tlen+strlen(path)-flen>SF_NS_PATH_MAX-1)return SF_INVALID;
  }
  r=n->dir_rename(n->dir_context,from,to,uid);if(r)return r;
  if(dst>=0)memset(&n->nodes[dst],0,sizeof(n->nodes[dst]));
  for(unsigned i=0;i<SF_NS_NODE_MAX;i++){
   SfNode*x=&n->nodes[i];
   if(!x->type||(strcmp(x->path,from)&&!beneath(from,x->path)))continue;
-  size_t tail=strlen(x->path)-flen;char path[96];
+  size_t tail=strlen(x->path)-flen;char path[SF_NS_PATH_MAX];
   memcpy(path,to,tlen);memcpy(path+tlen,x->path+flen,tail+1);
   memcpy(x->path,path,tlen+tail+1);
  }

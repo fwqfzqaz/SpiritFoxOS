@@ -38,7 +38,7 @@ int main(void){
  request(OP_ENUMERATE_AT,root,256);guarded.m.offset=0;guarded.m.mode=1;snapshot=ns;CHECK(sf_file_dispatch(&ns,42,&root,&guarded.m)==SF_INVALID&&!memcmp(&ns,&snapshot,sizeof(ns))&&guards());
  request(OP_ENUMERATE_AT,file,256);guarded.m.offset=0;CHECK(sf_file_dispatch(&ns,42,&root,&guarded.m)==SF_INVALID&&guards());
  request(OP_ENUMERATE_AT,root,0);CHECK(sf_file_dispatch(&ns,42,&root,&guarded.m)==SF_INVALID&&guards());
- request(OP_ENUMERATE_AT,root,256);guarded.m.offset=129;CHECK(sf_file_dispatch(&ns,42,&root,&guarded.m)==SF_INVALID&&guards());
+ request(OP_ENUMERATE_AT,root,256);guarded.m.offset=SF_NS_NODE_MAX+1;CHECK(sf_file_dispatch(&ns,42,&root,&guarded.m)==SF_INVALID&&guards());
  request(OP_ENUMERATE_AT,root,256);guarded.m.offset=0x100000000ull;CHECK(sf_file_dispatch(&ns,42,&root,&guarded.m)==SF_INVALID&&guards());
  request(OP_ENUMERATE_AT,root,256);guarded.m.offset=0;CHECK(sf_file_dispatch(&ns,99,&root,&guarded.m)==SF_STALE_HANDLE&&guards());
  request(OP_ROOT,0,0);CHECK(!sf_file_dispatch(&ns,42,&root,&guarded.m)&&guarded.m.handle==root);

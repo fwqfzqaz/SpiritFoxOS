@@ -20,7 +20,7 @@ static int fake_create(void*context,const char*path,int directory,uint32_t uid,u
  if(f->fail)return f->fail;
  f->creates++;f->directory=directory;f->uid=uid;f->mode=mode;
  snprintf(f->from,sizeof(f->from),"%s",path);
- *inode=++f->inode;return 0;
+ *inode=1u+(f->creates%200u);return 0;
 }
 static int fake_remove(void*context,const char*path,int directory,uint32_t uid){
  Fake*f=context;f->calls++;

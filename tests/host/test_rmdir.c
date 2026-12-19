@@ -16,7 +16,7 @@ int main(void){
  CHECK(!sf_ns_unlink(&ns,42,root,"sub/item/deep/file"));CHECK(!sf_ns_rmdir(&ns,42,root,"sub/item/deep"));
  const char*bad[]={"","/cap/sub/item",".","..","../cap","sub/../item","sub//item","sub/","sub/./item","\xc0\xaf","sub/\x01","\xe7"};
  for(unsigned i=0;i<sizeof(bad)/sizeof(*bad);i++)REJECT(sf_ns_rmdir(&ns,42,root,bad[i]),SF_INVALID);
- char too_long[97];memset(too_long,'x',96);too_long[96]=0;REJECT(sf_ns_rmdir(&ns,42,root,too_long),SF_INVALID);REJECT(sf_ns_rmdir(&ns,42,root,"missing/item"),SF_NOT_FOUND);
+ char too_long[SF_NS_PATH_MAX+1];memset(too_long,'x',SF_NS_PATH_MAX);too_long[SF_NS_PATH_MAX]=0;REJECT(sf_ns_rmdir(&ns,42,root,too_long),SF_INVALID);REJECT(sf_ns_rmdir(&ns,42,root,"missing/item"),SF_NOT_FOUND);
  int base=find("/cap"),parent=find("/cap/sub"),target=find("/cap/sub/item");ns.nodes[base].readonly=1;REJECT(sf_ns_rmdir(&ns,42,root,"sub/item"),SF_READ_ONLY);ns.nodes[base].readonly=0;ns.nodes[parent].readonly=1;REJECT(sf_ns_rmdir(&ns,1,global,"cap/sub/item"),SF_READ_ONLY);ns.nodes[parent].readonly=0;
  ns.nodes[parent].mount_tag=7;REJECT(sf_ns_rmdir(&ns,42,root,"sub/item"),SF_READ_ONLY);ns.nodes[parent].mount_tag=0;ns.nodes[target].readonly=1;REJECT(sf_ns_rmdir(&ns,42,root,"sub/item"),SF_READ_ONLY);ns.nodes[target].readonly=0;ns.nodes[target].mount_tag=7;REJECT(sf_ns_rmdir(&ns,42,root,"sub/item"),SF_READ_ONLY);ns.nodes[target].mount_tag=0;ns.nodes[base].mount_tag=7;REJECT(sf_ns_rmdir(&ns,42,root,"sub/item"),SF_READ_ONLY);ns.nodes[base].mount_tag=0;CHECK(!sf_ns_rmdir(&ns,42,root,"sub/item"));
  for(unsigned type=NODE_FILE;type<=NODE_DISK;type++){CHECK(!sf_ns_create(&ns,"/cap/special",type,0));REJECT(sf_ns_rmdir(&ns,42,root,"special"),SF_INVALID);memset(&ns.nodes[find("/cap/special")],0,sizeof(SfNode));}

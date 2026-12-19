@@ -3,11 +3,16 @@
  * 该表只保存卷内路径，真正的解析与 I/O 全部交给 SfFsVolume。 */
 #define VOL_BIT SF_NS_RW_BIT
 #define VOL_SLOT(external) ((external)&~VOL_BIT)
+/* 驱动状态池：FAT32 只需要 36 字节，这里留出后续格式的空间；池内存在
+ * 服务生命周期内不释放，避免依赖通用堆分配器。 */
+#define NS_POOL_BYTES 4096u
 static struct {
  SfNsControl control;
  SfFsVolume volume;
- char paths[SF_NS_VOL_NODE_MAX][SF_FS_PATH_MAX];
+ char paths[SF_NS_VOL_NODE_MAX][SF_NS_PATH_MAX];
  uint8_t used[SF_NS_VOL_NODE_MAX];
+ uint8_t pool_memory[NS_POOL_BYTES];
+ SfFsPool pool;
  SfNsBrokerExchange exchange;
  void*context;
  uint64_t sequence;
@@ -85,7 +90,7 @@ static int volume_rel(const char*path,const char**rel){
  if(!path)return SF_INVALID;
  if(strncmp(path,"/disk",5)||(path[5]&&path[5]!='/'))return SF_DENIED;
  const char*r=path+5;if(!*r)r="/";
- if(strlen(r)>=SF_FS_PATH_MAX)return SF_INVALID;
+ if(strlen(r)>=SF_NS_PATH_MAX)return SF_INVALID;
  *rel=r;return 0;
 }
 static int volume_create(void*context,const char*path,int directory,uint32_t uid,unsigned mode,uint32_t*inode){
@@ -117,14 +122,14 @@ static int volume_rename(void*context,const char*from,const char*to,uint32_t uid
   if(!service.used[i])continue;
   const char*p=service.paths[i];
   if(strcmp(p,a)&&!beneath(a,p))continue;
-  if(strlen(b)+strlen(p)-strlen(a)>=SF_FS_PATH_MAX)return SF_INVALID;
+  if(strlen(b)+strlen(p)-strlen(a)>=SF_NS_PATH_MAX)return SF_INVALID;
  }
- r=sf_fs_rename(&service.volume,a,b);if(r)return r;
+ r=sf_fs_rename(&service.volume,a,b,0);if(r)return r;
  for(unsigned i=0;i<SF_NS_VOL_NODE_MAX;i++){
   if(!service.used[i])continue;
   char*p=service.paths[i];
   if(strcmp(p,a)&&!beneath(a,p))continue;
-  size_t alen=strlen(a),tail=strlen(p)-alen;char next[SF_FS_PATH_MAX];
+  size_t alen=strlen(a),tail=strlen(p)-alen;char next[SF_NS_PATH_MAX];
   memcpy(next,b,strlen(b));memcpy(next+strlen(b),p+alen,tail+1);
   memcpy(p,next,strlen(b)+tail+1);
  }
@@ -155,34 +160,37 @@ static int add_entry(SfMountEntry*entries,unsigned*count,const char*path,unsigne
  return 0;
 }
 static int publish(int writable){
- static char queue[SF_NS_VOL_NODE_MAX][SF_FS_PATH_MAX];
- SfMountEntry entries[SF_NS_NODE_MAX];unsigned count=0;
+ /* 已发布条目同时充当广度优先队列：父节点一定排在子节点之前，因此从
+  * entries 里顺序取目录即可，不需要第二份路径数组。 */
+ static SfMountEntry entries[SF_NS_NODE_MAX];
+ unsigned count=0;
  memset(service.paths,0,sizeof(service.paths));memset(service.used,0,sizeof(service.used));
  service.used[0]=1;service.paths[0][0]='/';service.paths[0][1]=0;
  int r=add_entry(entries,&count,"/disk",NODE_DIR,VOL_BIT|0,0,writable?0:1);if(r)return r;
- unsigned head=0,tail=0;
- memcpy(queue[tail],"/",2);tail++;
- while(head<tail){
-  const char*dir=queue[head++];
-  for(unsigned index=0;;index++){
+ for(unsigned cursor=0;cursor<count;cursor++){
+  /* 只有目录需要继续展开；文件条目留在 entries 里供发布使用。 */
+  if(entries[cursor].type!=NODE_DIR)continue;
+  const char*ns=entries[cursor].path;
+  const char*dir=ns+5;if(!*dir)dir="/";
+  for(uint64_t index=0;;index++){
    char name[SF_FS_NAME_MAX+1];unsigned kind=0;
    int rc=sf_fs_readdir(&service.volume,dir,index,name,sizeof(name),&kind);
    if(rc==SF_NOT_FOUND)break;
    if(rc)return SF_BAD_FORMAT;
-   char rel[SF_FS_PATH_MAX],ns[SF_FS_PATH_MAX];
+   char rel[SF_NS_PATH_MAX],full[SF_NS_PATH_MAX];
+   size_t n=strlen(dir);
    if(!strcmp(dir,"/")){rel[0]='/';memcpy(rel+1,name,strlen(name)+1);}
-   else{size_t n=strlen(dir);memcpy(rel,dir,n);rel[n]='/';memcpy(rel+n+1,name,strlen(name)+1);}
-   memcpy(ns,"/disk",5);memcpy(ns+5,rel,strlen(rel)+1);
+   else{memcpy(rel,dir,n);rel[n]='/';memcpy(rel+n+1,name,strlen(name)+1);}
+   if(strlen(rel)>=SF_NS_PATH_MAX)return SF_NO_SPACE;
+   memcpy(full,"/disk",5);memcpy(full+5,rel,strlen(rel)+1);
    int slot=slot_alloc();if(slot<0)return SF_NO_SPACE;
    service.used[slot]=1;memcpy(service.paths[slot],rel,strlen(rel)+1);
    if(kind==SF_FS_KIND_DIR){
-    r=add_entry(entries,&count,ns,NODE_DIR,VOL_BIT|(unsigned)slot,0,writable?0:1);if(r)return r;
-    if(tail==SF_NS_VOL_NODE_MAX)return SF_NO_SPACE;
-    memcpy(queue[tail],rel,strlen(rel)+1);tail++;
+    r=add_entry(entries,&count,full,NODE_DIR,VOL_BIT|(unsigned)slot,0,writable?0:1);if(r)return r;
    }else{
     SfFsStat st;r=sf_fs_stat(&service.volume,rel,&st);if(r)return SF_BAD_FORMAT;
     if(st.bytes>UINT32_MAX)return SF_NO_SPACE;
-    r=add_entry(entries,&count,ns,NODE_DISK,VOL_BIT|(unsigned)slot,(uint32_t)st.bytes,writable?0:1);if(r)return r;
+    r=add_entry(entries,&count,full,NODE_DISK,VOL_BIT|(unsigned)slot,(uint32_t)st.bytes,writable?0:1);if(r)return r;
    }
   }
  }
@@ -192,11 +200,13 @@ int sf_nsv_mount(SfFsDev*dev,int writable,unsigned*format){
  if(!dev||!dev->read)return SF_INVALID;
  if(service.volume.mounted)return SF_BUSY;
  SfFsDev copy=*dev;unsigned fmt=0;
- int r=sf_fs_mount(&service.volume,0,&copy,writable?1:0,&fmt);
+ sf_fs_pool_init(&service.pool,service.pool_memory,sizeof(service.pool_memory));
+ SfFsMountOptions options={writable?1:0,0};
+ int r=sf_fs_mount(&service.volume,0,&copy,&options,&service.pool,&fmt);
  if(r)return r;
  r=publish(writable);
- if(r){service.volume.mounted=0;return r;}
- service.writable=writable?1u:0u;
+ if(r){sf_fs_unmount(&service.volume);return r;}
+ service.writable=service.volume.writable;
  sf_ns_external(service.control.ns,volume_read,volume_write,volume_truncate);
  sf_ns_dir_backend(service.control.ns,&volume_dirs);
  if(format)*format=fmt;
@@ -205,13 +215,15 @@ int sf_nsv_mount(SfFsDev*dev,int writable,unsigned*format){
 int sf_nsv_format(SfFsDev*dev){
  if(!dev||!dev->write)return SF_READ_ONLY;
  SfFsVolume volume;SfFsDev copy=*dev;
- int r=sf_fs_format(&volume,"fat32",&copy);if(r)return r;
+ SfFsPool pool;uint8_t memory[NS_POOL_BYTES];
+ sf_fs_pool_init(&pool,memory,sizeof(memory));
+ int r=sf_fs_format(&volume,"fat32",&copy,&pool);if(r)return r;
  r=sf_fs_create(&volume,"/etc",1);
  if(!r)r=sf_fs_create(&volume,"/etc/readme.txt",0);
  static const char seed[]="SpiritFoxOS FAT32 volume\n";
  if(!r)r=(int)sf_fs_write(&volume,"/etc/readme.txt",0,seed,sizeof(seed)-1);
  if(!r)r=sf_fs_flush(&volume);
- volume.mounted=0;
+ sf_fs_unmount(&volume);
  return r;
 }
 void sf_nsv_detach(void){
@@ -219,7 +231,8 @@ void sf_nsv_detach(void){
  sf_ns_dir_backend(service.control.ns,0);
  sf_ns_unmount(service.control.ns,1);
  sf_ns_external(service.control.ns,0,0,0);
- service.volume.mounted=0;service.writable=0;
+ sf_fs_unmount(&service.volume);
+ service.writable=0;
  memset(service.used,0,sizeof(service.used));
 }
 int sf_nsv_find(const char*path){

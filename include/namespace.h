@@ -6,8 +6,12 @@ enum { NODE_DIR=1,NODE_FILE,NODE_PIPE,NODE_CONSOLE,NODE_DISK,NODE_PROJECTION };
  * 已挂载的通用文件系统卷支撑，低 31 位是服务进程内的路径槽。UINT32_MAX
  * 仍是旧的 broker 投影哨兵，绝不能与卷节点混淆。 */
 #define SF_NS_RW_BIT 0x80000000u
-#define SF_NS_VOL_NODE_MAX 128
-#define SF_NS_NODE_MAX 128
+/* 命名空间路径与节点上限。VFS 层按 4096/255 设计，命名空间节点把整条路径
+ * 内联在节点里，因此这里按服务内存预算取 256 字节路径与 256 个节点；后续
+ * 动态节点表与协议分块会把路径扩到 4096。 */
+#define SF_NS_PATH_MAX 256
+#define SF_NS_VOL_NODE_MAX 256
+#define SF_NS_NODE_MAX 256
 /* 句柄槽号编码在低 8 位，容量上限不能超过 255。 */
 #define SF_NS_DESCRIPTION_MAX 64
 #define SF_NS_HANDLE_MAX 128
@@ -17,7 +21,7 @@ enum { OPEN_READ=1,OPEN_WRITE=2,OPEN_NONBLOCK=4,OPEN_DIRECTORY=8 };
  * init when it materialises account homes and shared directories. */
 /* Trusted in-process mount declarations, not a wire ABI. Parents precede
  * children; the first entry is the mount directory. Publication is atomic. */
-typedef struct {char path[96];uint32_t type,readonly,external,size;} SfMountEntry;
+typedef struct {char path[SF_NS_PATH_MAX];uint32_t type,readonly,external,size;} SfMountEntry;
 typedef long(*SfNsRead)(unsigned,uint64_t,void*,size_t);
 typedef long(*SfNsConsoleRead)(void*,size_t);
 typedef struct SfNamespace SfNamespace;

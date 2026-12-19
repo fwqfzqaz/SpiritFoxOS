@@ -1086,6 +1086,19 @@
         "include_services": false
       },
       {
+        "name": "test_vfs",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_vfs.c",
+          "services/fs_driver.c",
+          "services/fs_mount.c",
+          "services/fat32.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
         "name": "test_namespace_fat32",
         "kind": "host",
         "sources": [

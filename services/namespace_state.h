@@ -4,7 +4,7 @@
 
 /* Service implementation and deliberate white-box host fixtures only.
  * Clients use the opaque pointer and namespace functions. */
-typedef struct {char path[96];uint8_t type,readonly,reserved;uint16_t mode,writers;uint32_t size,head,external,mount_tag,owner_uid,owner_gid;uint8_t data[1024];} SfNode;
+typedef struct {char path[SF_NS_PATH_MAX];uint8_t type,readonly,reserved;uint16_t mode,writers;uint32_t size,head,external,mount_tag,owner_uid,owner_gid;uint8_t data[1024];} SfNode;
 typedef struct {uint32_t node,offset,mode,refs;} SfDescription;
 typedef struct {uint32_t owner,generation,description;} SfFileHandle;
 

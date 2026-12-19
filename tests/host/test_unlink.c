@@ -14,7 +14,7 @@ int main(void){
  CHECK(!sf_ns_unlink(&ns,42,root,"item"));CHECK(find("/cap/item")<0);REJECT(sf_ns_unlink(&ns,42,root,"item"),SF_NOT_FOUND);char bytes[8];CHECK(sf_ns_read(&ns,42,file,bytes,1)==SF_STALE_HANDLE);
  const char*bad[]={"","/cap/item",".","..","../item","sub/../item","sub//item","sub/","sub/./item","\xc0\xaf","sub/\x01","\xe7"};
  for(unsigned i=0;i<sizeof(bad)/sizeof(*bad);i++)REJECT(sf_ns_unlink(&ns,42,root,bad[i]),SF_INVALID);
- char long_name[97];memset(long_name,'x',96);long_name[96]=0;REJECT(sf_ns_unlink(&ns,42,root,long_name),SF_INVALID);
+ char long_name[SF_NS_PATH_MAX+1];memset(long_name,'x',SF_NS_PATH_MAX);long_name[SF_NS_PATH_MAX]=0;REJECT(sf_ns_unlink(&ns,42,root,long_name),SF_INVALID);
  REJECT(sf_ns_unlink(&ns,42,root,"missing/item"),SF_NOT_FOUND);REJECT(sf_ns_unlink(&ns,42,root,"sub"),SF_INVALID);
  int base=find("/cap"),parent=find("/cap/sub"),target=find("/cap/sub/nested/item");ns.nodes[base].readonly=1;REJECT(sf_ns_unlink(&ns,42,root,"sub/nested/item"),SF_READ_ONLY);ns.nodes[base].readonly=0;
  ns.nodes[parent].readonly=1;REJECT(sf_ns_unlink(&ns,1,global,"cap/sub/nested/item"),SF_READ_ONLY);ns.nodes[parent].readonly=0;

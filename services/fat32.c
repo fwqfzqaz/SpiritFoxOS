@@ -19,7 +19,11 @@
 #define ATTR_DIR 0x10u
 #define ATTR_ARCHIVE 0x20u
 #define ATTR_LFN 0x0Fu
-#define LFN_MAX 64u
+/* LFN 的物理上限就是 255 个 UTF-16 码元，与 SF_FS_NAME_MAX 一致。 */
+#define LFN_MAX SF_FS_NAME_MAX
+#define LFN_ENTRIES ((LFN_MAX+12u)/13u)
+/* 编码时按 13 个码元一组切分，缓冲必须覆盖最后一个不完整组。 */
+#define LFN_UNITS (LFN_ENTRIES*13u)
 
 typedef struct {
  uint16_t bytes_per_sector;
@@ -43,9 +47,11 @@ typedef struct {
  uint8_t attr;
 } FatNode;
 
-typedef struct { uint32_t cluster,slot; } DirCursor;
+/* cluster+slot 定位当前扇区槽位，base 记录该簇第一个槽位的目录绝对序号；
+ * 目录项句柄必须保存绝对序号，跨簇后仍能唯一寻址。 */
+typedef struct { uint32_t cluster,slot,base; } DirCursor;
 
-static SfFat32*fat(SfFsVolume*v){return(SfFat32*)v->state.bytes;}
+static SfFat32*fat(SfFsVolume*v){return(SfFat32*)v->state;}
 static uint32_t u16(const uint8_t*p){return(uint32_t)p[0]|((uint32_t)p[1]<<8);}
 static uint32_t u32(const uint8_t*p){return(uint32_t)p[0]|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16)|((uint32_t)p[3]<<24);}
 static void put16(uint8_t*p,uint32_t n){p[0]=(uint8_t)n;p[1]=(uint8_t)(n>>8);}
@@ -187,7 +193,7 @@ static int cursor_read(SfFsVolume*v,DirCursor*c,uint8_t entry[32],uint32_t*lba,u
   if(c->slot>=per){
    uint32_t next=0;int r=fat_get(v,c->cluster,&next);if(r)return r;
    if(next>=FAT_EOC)return SF_NOT_FOUND;
-   c->cluster=next;c->slot-=per;
+   c->cluster=next;c->slot-=per;c->base+=per;
   }
   *lba=cluster_lba(f,c->cluster)+c->slot/16u;
   *off=(c->slot%16u)*32u;
@@ -209,13 +215,13 @@ static int dir_slot_count(SfFsVolume*v,uint32_t dir_cluster,uint32_t*out){
  *out=clusters*(uint32_t)f->sectors_per_cluster*16u;return 0;
 }
 static int write_entry(SfFsVolume*v,uint32_t dir_cluster,uint32_t slot,const uint8_t entry[32]){
- DirCursor c={dir_cluster,slot};uint32_t lba=0,off=0;
+ DirCursor c={dir_cluster,slot,0};uint32_t lba=0,off=0;
  uint8_t old[32];int r=cursor_read(v,&c,old,&lba,&off);if(r)return r;
  uint8_t s[512];r=read_sector(v,lba,s);if(r)return r;
  memcpy(s+off,entry,32);return write_sector(v,lba,s);
 }
 static int read_entry(SfFsVolume*v,uint32_t dir_cluster,uint32_t slot,uint8_t entry[32]){
- DirCursor c={dir_cluster,slot};uint32_t lba=0,off=0;
+ DirCursor c={dir_cluster,slot,0};uint32_t lba=0,off=0;
  return cursor_read(v,&c,entry,&lba,&off);
 }
 /* 把簇链补一个簇，用于追加目录项。 */
@@ -261,7 +267,7 @@ static int lfn_ascii(const uint16_t*units,unsigned used,char out[SF_FS_NAME_MAX+
 /* 在目录中查找叶子名；命中时填充 FatNode。 */
 static int dir_find(SfFsVolume*v,uint32_t dir_cluster,const char*leaf,FatNode*out){
  SfFat32*f=fat(v);
- DirCursor c={dir_cluster,0};uint32_t lba=0,off=0;uint8_t e[32];
+ DirCursor c={dir_cluster,0,0};uint32_t lba=0,off=0;uint8_t e[32];
  uint16_t units[LFN_MAX];unsigned used=0;uint8_t want=0;int have=0;
  for(uint32_t guard=0;guard<f->cluster_count*((uint32_t)f->sectors_per_cluster*16u)+16u;guard++){
   int r=cursor_read(v,&c,e,&lba,&off);
@@ -272,7 +278,7 @@ static int dir_find(SfFsVolume*v,uint32_t dir_cluster,const char*leaf,FatNode*ou
   if(e[11]==ATTR_LFN){
    unsigned seq=e[0]&0x1Fu;
    if(e[0]&0x40){memset(units,0,sizeof(units));used=0;want=e[13];have=1;}
-   if(have&&seq>=1&&seq<=LFN_MAX/13u){
+   if(have&&seq>=1&&seq<=LFN_ENTRIES){
     unsigned base=(seq-1u)*13u;
     const uint8_t*parts[3]={e+1,e+14,e+28};const unsigned lens[3]={5,6,2};
     unsigned at=base;
@@ -289,7 +295,7 @@ static int dir_find(SfFsVolume*v,uint32_t dir_cluster,const char*leaf,FatNode*ou
   if(!ok)short_name(e,name);
   have=0;used=0;
   if(name_eq(name,leaf)){
-   out->dir_cluster=dir_cluster;out->slot=c.slot;out->attr=e[11];
+   out->dir_cluster=dir_cluster;out->slot=c.base+c.slot;out->attr=e[11];
    out->cluster=((uint32_t)u16(e+20)<<16)|u16(e+26);
    out->size=u32(e+28);
    return 0;
@@ -346,7 +352,7 @@ static void clean_alias(const char*name,uint8_t out[11]){
  for(size_t i=0;i<ext;i++){int c=ascii_upper((uint8_t)dot[1+i]);if(!(c>='A'&&c<='Z')&&!(c>='0'&&c<='9'))c='_';out[8+i]=(uint8_t)c;}
 }
 static int alias_taken(SfFsVolume*v,uint32_t dir_cluster,const uint8_t alias[11]){
- DirCursor c={dir_cluster,0};uint32_t lba=0,off=0;uint8_t e[32];
+ DirCursor c={dir_cluster,0,0};uint32_t lba=0,off=0;uint8_t e[32];
  for(;;){
   int r=cursor_read(v,&c,e,&lba,&off);
   if(r==SF_NOT_FOUND)return 0;
@@ -414,9 +420,9 @@ static int dir_add(SfFsVolume*v,uint32_t dir_cluster,const char*name,uint8_t att
  uint8_t sum=0;for(unsigned i=0;i<11;i++)sum=(uint8_t)(((sum&1u)<<7)+(sum>>1)+alias[i]);
  size_t len=strlen(name);
  unsigned entries=(unsigned)((len+12)/13);if(!entries)return SF_INVALID;
- if(entries>LFN_MAX/13u)return SF_INVALID;
+ if(entries>LFN_ENTRIES)return SF_INVALID;
  uint32_t start=0;r=find_run(v,dir_cluster,entries+1,&start);if(r)return r;
- uint16_t units[LFN_MAX];memset(units,0xFF,sizeof(units));
+ uint16_t units[LFN_UNITS];memset(units,0xFF,sizeof(units));
  for(size_t i=0;i<len;i++)units[i]=(uint16_t)(uint8_t)name[i];
  units[len]=0;
  /* 物理顺序：最高序号在前，随后序号递减；序号 1 紧邻短名项。 */
@@ -446,7 +452,7 @@ static int dir_delete(SfFsVolume*v,const FatNode*n){
 }
 static int dir_empty(SfFsVolume*v,uint32_t dir_cluster){
  SfFat32*f=fat(v);
- DirCursor c={dir_cluster,0};uint32_t lba=0,off=0;uint8_t e[32];
+ DirCursor c={dir_cluster,0,0};uint32_t lba=0,off=0;uint8_t e[32];
  for(uint32_t guard=0;guard<f->cluster_count*((uint32_t)f->sectors_per_cluster*16u)+16u;guard++){
   int r=cursor_read(v,&c,e,&lba,&off);
   if(r==SF_NOT_FOUND)return 0;
@@ -532,8 +538,7 @@ static long fat_write(SfFsVolume*v,FatNode*n,uint64_t offset,const void*data,siz
 }
 
 /* ---------- vtable ---------- */
-static int parse_bpb(SfFsVolume*v,SfFat32*f,SfFsDev*dev){
- (void)v;
+static int parse_bpb(SfFat32*f,SfFsDev*dev){
  if(!dev||!dev->read||dev->sectors<32)return SF_INVALID;
  uint8_t s[512];int r=dev->read(dev->context,0,s);if(r)return r;
  if(s[510]!=0x55||s[511]!=0xAA)return SF_BAD_FORMAT;
@@ -558,18 +563,20 @@ static int parse_bpb(SfFsVolume*v,SfFat32*f,SfFsDev*dev){
  return 0;
 }
 static int fat_probe(SfFsDev*dev){
- SfFsVolume scratch;SfFat32 f;
- memset(&scratch,0,sizeof(scratch));scratch.dev=*dev;
- return parse_bpb(&scratch,&f,dev);
+ SfFat32 probe;
+ return parse_bpb(&probe,dev);
 }
-static int fat_mount(SfFsVolume*v,SfFsDev*dev,int writable){
+static int fat_mount(SfFsVolume*v,SfFsDev*dev,const SfFsMountOptions*options){
+ if(!v->state||v->state_bytes<sizeof(SfFat32))return SF_INVALID;
  SfFat32*f=fat(v);
- int r=parse_bpb(v,f,dev);if(r)return r;
- v->writable=writable?1u:0u;
+ int r=parse_bpb(f,dev);if(r)return r;
+ /* 只读介质、只读挂载和只读请求三者取与：任何一条为真都不能写。 */
+ v->writable=options&&options->writable&&!(options->flags&SF_FS_MNT_READ_ONLY)&&dev->write?1u:0u;
  memset(v->volume_id,0,sizeof(v->volume_id));
  memcpy(v->volume_id,&f->serial,4);
  return 0;
 }
+static int fat_unmount(SfFsVolume*v){return flush_dev(v);}
 int sf_fat32_geometry(uint64_t sectors,SfFat32Geometry*out){
  if(!out||sectors<2048||sectors>0xFFFFFFFFull)return SF_INVALID;
  uint32_t spc=1;
@@ -619,14 +626,33 @@ static int fat_format(SfFsVolume*v,SfFsDev*dev){
  }
  uint32_t root_lba=g.first_data_sector;
  for(unsigned i=0;i<g.sectors_per_cluster;i++){r=write_sector(v,root_lba+i,zero);if(r)return r;}
- memset(v,0,sizeof(*v));
- v->dev=*dev;v->bytes=dev->sectors*512ull;v->ops=&sf_fat32_ops;v->writable=1;
- SfFat32*f=fat(v);f->bytes_per_sector=512;f->sectors_per_cluster=g.sectors_per_cluster;
+ if(!v->state||v->state_bytes<sizeof(SfFat32))return SF_INVALID;
+ SfFat32*f=fat(v);memset(f,0,sizeof(*f));
+ f->bytes_per_sector=512;f->sectors_per_cluster=g.sectors_per_cluster;
  f->reserved_sectors=(uint16_t)g.reserved_sectors;f->fat_count=2;f->fat_sectors=g.fat_sectors;
  f->total_sectors=g.total_sectors;f->root_cluster=g.root_cluster;
  f->first_data_sector=g.first_data_sector;f->cluster_count=g.cluster_count;
  f->serial=g.serial;f->alloc_hint=2;
  memset(v->volume_id,0,sizeof(v->volume_id));memcpy(v->volume_id,&g.serial,4);
+ return 0;
+}
+static int fat_statfs(SfFsVolume*v,SfFsStatFs*out){
+ if(!out)return SF_INVALID;
+ SfFat32*f=fat(v);
+ memset(out,0,sizeof(*out));
+ out->total_bytes=(uint64_t)f->cluster_count*cluster_bytes(f);
+ out->block_bytes=cluster_bytes(f);
+ /* 逐扇区扫描 FAT 统计空闲簇：不依赖可能过期的 FSInfo 提示值。 */
+ uint64_t free_clusters=0;
+ for(uint32_t sector=0;sector<f->fat_sectors;sector++){
+  uint8_t table[512];int r=read_sector(v,f->reserved_sectors+sector,table);if(r)return r;
+  for(unsigned i=0;i<128;i++){
+   uint32_t cluster=(sector*128u)+i;
+   if(cluster<2||cluster>=f->cluster_count+2u)continue;
+   if(!(u32(table+i*4)&0x0FFFFFFFu))free_clusters++;
+  }
+ }
+ out->free_bytes=free_clusters*cluster_bytes(f);
  return 0;
 }
 static int fat_stat(SfFsVolume*v,const char*path,SfFsStat*out){
@@ -636,13 +662,29 @@ static int fat_stat(SfFsVolume*v,const char*path,SfFsStat*out){
  out->kind=(n.attr&ATTR_DIR)?SF_FS_KIND_DIR:SF_FS_KIND_FILE;out->reserved=0;
  return 0;
 }
-static int fat_readdir(SfFsVolume*v,const char*path,unsigned index,char*name,size_t size,unsigned*type){
+static int fat_getattr(SfFsVolume*v,const char*path,SfFsAttr*out){
+ if(!out)return SF_INVALID;
+ FatNode n;int r=resolve(v,path,&n);if(r)return r;
+ memset(out,0,sizeof(*out));
+ int dir=n.attr&ATTR_DIR;
+ out->size=dir?0:n.size;
+ out->kind=dir?SF_FS_KIND_DIR:SF_FS_KIND_FILE;
+ out->links=1;
+ if(!v->writable||(n.attr&ATTR_READ_ONLY))out->flags|=SF_FS_ATTR_READ_ONLY;
+ return 0;
+}
+/* FAT32 没有 POSIX 元数据：属性由命名空间 sidecar 维护，驱动只报告不支持。 */
+static int fat_setattr(SfFsVolume*v,const char*path,const SfFsAttr*in){
+ (void)v;(void)path;(void)in;
+ return SF_READ_ONLY;
+}
+static int fat_readdir(SfFsVolume*v,const char*path,uint64_t index,char*name,size_t size,unsigned*type){
  FatNode dir;int r=resolve(v,path,&dir);if(r)return r;
  if(!(dir.attr&ATTR_DIR))return SF_INVALID;
  if(!name)return SF_INVALID;
  SfFat32*f=fat(v);
- DirCursor c={dir.cluster,0};uint32_t lba=0,off=0;uint8_t e[32];
- uint16_t units[LFN_MAX];unsigned used=0;uint8_t want=0;int have=0;unsigned seen=0;
+ DirCursor c={dir.cluster,0,0};uint32_t lba=0,off=0;uint8_t e[32];
+ uint16_t units[LFN_MAX];unsigned used=0;uint8_t want=0;int have=0;uint64_t seen=0;
  for(uint32_t guard=0;guard<f->cluster_count*((uint32_t)f->sectors_per_cluster*16u)+16u;guard++){
   r=cursor_read(v,&c,e,&lba,&off);
   if(r==SF_NOT_FOUND)return SF_NOT_FOUND;
@@ -652,7 +694,7 @@ static int fat_readdir(SfFsVolume*v,const char*path,unsigned index,char*name,siz
   if(e[11]==ATTR_LFN){
    unsigned seq=e[0]&0x1Fu;
    if(e[0]&0x40){memset(units,0,sizeof(units));used=0;want=e[13];have=1;}
-   if(have&&seq>=1&&seq<=LFN_MAX/13u){
+   if(have&&seq>=1&&seq<=LFN_ENTRIES){
     unsigned base=(seq-1u)*13u;const uint8_t*parts[3]={e+1,e+14,e+28};const unsigned lens[3]={5,6,2};
     unsigned at=base;
     for(unsigned p=0;p<3;p++)for(unsigned i=0;i<lens[p];i++)if(at<LFN_MAX)units[at++]=(uint16_t)u16(parts[p]+i*2);
@@ -760,7 +802,9 @@ static int fat_rmdir(SfFsVolume*v,const char*path){
  if(n.cluster){r=fat_free_chain(v,n.cluster);if(r)return r;}
  return dir_delete(v,&n);
 }
-static int fat_rename(SfFsVolume*v,const char*from,const char*to){
+static int fat_rename(SfFsVolume*v,const char*from,const char*to,unsigned flags){
+ /* 先建后删不是原子提交，也没有 NOREPLACE/EXCHANGE 语义：带标志必须拒绝。 */
+ if(flags)return SF_INVALID;
  if(!v->writable)return SF_READ_ONLY;
  if(!strcmp(from,to))return 0;
  FatNode src;int r=resolve(v,from,&src);if(r)return r;
@@ -790,9 +834,16 @@ static int fat_rename(SfFsVolume*v,const char*from,const char*to){
  return 0;
 }
 static int fat_flush(SfFsVolume*v){return flush_dev(v);}
+static int fat_fsync(SfFsVolume*v,const char*path){
+ FatNode n;int r=resolve(v,path,&n);if(r)return r;
+ return flush_dev(v);
+}
 
 const SfFsOps sf_fat32_ops={
- "fat32",SF_FS_FORMAT_FAT32,fat_probe,fat_mount,fat_format,
- fat_stat,fat_readdir,fat_read_op,fat_write_op,fat_truncate,
- fat_create,fat_unlink,fat_rmdir,fat_rename,fat_flush
+ .name="fat32",.id=SF_FS_FORMAT_FAT32,.caps=0,.state_size=sizeof(SfFat32),
+ .probe=fat_probe,.mount=fat_mount,.unmount=fat_unmount,.format=fat_format,
+ .statfs=fat_statfs,.getattr=fat_getattr,.setattr=fat_setattr,.stat=fat_stat,
+ .readdir=fat_readdir,.read=fat_read_op,.write=fat_write_op,.truncate=fat_truncate,
+ .create=fat_create,.unlink=fat_unlink,.rmdir=fat_rmdir,.rename=fat_rename,
+ .flush=fat_flush,.fsync=fat_fsync
 };

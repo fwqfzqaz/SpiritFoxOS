@@ -35,9 +35,9 @@ SpiritFoxOS 已是可启动、可运行模块与签名应用的 x86_64 UEFI 微�
 | 每任务能力句柄 `SF_CAP_LIMIT_MAX` | 32 |
 | 端点槽 `SF_ENDPOINT_SLOTS` | 64 |
 | IPC 消息上限 `SF_MSG_BYTES` | 4096 B |
-| 命名空间节点 `SF_NS_NODE_MAX` | 128 |
+| 命名空间节点 `SF_NS_NODE_MAX` | 256 |
 | FAT32 单卷容量 `SF_FS_VOLUME_SECTORS` | 64 MiB |
-| 卷内节点槽 `SF_NS_VOL_NODE_MAX` | 128 |
+| 卷内节点槽 `SF_NS_VOL_NODE_MAX` | 256 |
 | 网络连接 `SF_NET_CONN_MAX` | 8 |
 | 网络载荷 `SF_NET_CONN_PAYLOAD_MAX` | 240 B |
 | 应用镜像上限 `SF_IMAGE_MAX` | 8 MiB |
@@ -150,12 +150,13 @@ guest 内延迟在 shell 执行 `bench` 测得（`tools/limits.py` 自动执行�
 
 1. **上限度量**：`tools/limits.py` 已统一测量声明上限、宿主 IPC/存储/网络帧路径、guest 内 IPC 往返、UDP 吞吐与回显、图形帧率、工作区重绘与 QEMU 启动耗时。待补 TCP 流式吞吐、显示器刷新率和参考真机基线（E3）。
 2. **容量预算化**：任务/线程/端点槽已预算化并纳入启动期页框发现（`SYS_CAPACITY_INFO` 可查），进程预算随页框数伸缩；剩余缺口是超出 8 GiB 的内核共享映射、单进程 16 MiB 页配额与 x2APIC/CPU 亲和评估。
-3. **可写数据主存储**：已删除自研 SFRFS1/SFRFS2/SFRWFS1/SFRWFS2/SFTXN，改用可插拔驱动框架与 FAT32；`/disk` 与 `/persist` 为独立 64 MiB 卷，支持 mkfs、嵌套目录与文件操作。剩余缺口是更大卷、原子多文件提交、权限模型与 100 GiB 级真机验证。
+3. **可写数据主存储**：已删除自研 SFRFS1/SFRFS2/SFRWFS1/SFRWFS2/SFTXN，改用可插拔驱动框架与 FAT32；`/disk` 与 `/persist` 为独立 64 MiB 卷，支持 mkfs、嵌套目录与文件操作。VFS v2 已把框架上限写进类型（4096 B 路径、255 B 名称、64 位偏移与目录游标、64 个驱动、8 个挂载点、`state_size` 状态池、能力位、`statfs/getattr/setattr/fsync`、带标志的 rename）并新增挂载表骨架（最长前缀、跨挂载 `SF_EXDEV`），命名空间节点上限 128→256、路径 96→256。剩余缺口是命名空间 4096 路径与动态节点表、原子多文件提交、权限模型、GPT 分区与 100 GiB 级真机验证。
 4. **安装与恢复**：尚无真机安装器、分区/引导项管理与救援模式。
 5. **真机矩阵**：真机启动、NVMe/AHCI、xHCI、IOMMU 与电源管理仍以 QEMU 证据为主（E2），未达到 E3/E4。
 
 ## 4. 最近交付
 
+- **2026-12-19**：多文件系统框架 F0（VFS v2）。`include/fs_driver.h` 升级为带 `caps`/`state_size` 的驱动类：4096 B 路径、255 B 名称、64 位偏移与目录游标、64 个已注册驱动、8 个挂载点；`SfFsOps` 增加 `unmount/statfs/getattr/setattr/fsync` 与带 `NOREPLACE/EXCHANGE` 标志的 `rename`；驱动状态改为由 `SfFsPool` 按 `state_size` 分配（卸载归还），FAT32 `state_size=36`。新增 `include/fs_mount.h`/`services/fs_mount.c` 挂载表骨架（最长前缀、跨挂载 `SF_EXDEV`），`SF_NS_NODE_MAX`/`SF_NS_VOL_NODE_MAX` 128→256、`SF_NS_PATH_MAX` 96→256。修复 FAT 目录项跨簇句柄错误（255 B 长名需要 20 个 LFN 项）；新增宿主 `test_vfs`（137 项），`test_fat32` 132 项。宿主回归仅剩既有环境缺口与两处与本次无关的既有失败。
 - **2026-12-16**：文件系统迁移完成。删除 `readfs`、`sfrw`、`sfrw2`、`txn` 及全部 SFRFS1/SFRFS2/SFRWFS1/SFRWFS2/SFTXN 代码、测试与规范；新增 `include/fs_driver.h` 通用驱动接口、`services/fs_driver.c` 注册表、`services/fat32.c` FAT32 驱动与 `services/fat_store.c` 固定文件存储。整盘改为 `/disk`、`/persist` 两个 64 MiB FAT32 卷；`fs_main`、`namespace_runtime`、`persistence` 只依赖通用卷接口。构建产物改由 `tools/package/mkfat.py` 生成。
 - **2026-12-16**：迁移验证。宿主 `test_fat32` 覆盖格式化、LFN、跨簇读写、截断、重命名、删除与持久化清单；`test_namespace_fat32` 覆盖经命名空间的创建、跨目录移动与重挂载；`tests/integration/test_namespace_ownership.py` 断言驱动与存储状态仍只在对应服务内。Zig/QEMU 未在本机运行，相关场景需 CI 复核。
 - **2026-12-13**：R8 收尾。Linux CI 的四个 QEMU 组改为 `--deterministic` 运行，nightly 保留一次非确定性完整套件作时序对照；证据聚合后执行 `tools/flake.py --history 30 --fail-on-overdue`，超期隔离项直接失败，`make flake-history` 为同一入口。

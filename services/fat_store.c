@@ -104,7 +104,10 @@ int sf_fat_store_mount(SfFatStore*s,SfFsVolume*fs){
  memset(s->files,0,sizeof(s->files));
  s->ready=0;s->generation=0;s->fs=fs;
  if(!fs->mounted){
-  SfFsDev dev=fs->dev;int r=sf_fs_mount(fs,0,&dev,fs->writable?1:0,0);if(r)return r;
+  SfFsDev dev=fs->dev;
+  SfFsMountOptions options={fs->writable?1:0,0};
+  sf_fs_pool_init(&s->pool,s->pool_memory,sizeof(s->pool_memory));
+  int r=sf_fs_mount(fs,0,&dev,&options,&s->pool,0);if(r)return r;
  }
  memcpy(s->volume,fs->volume_id,16);
  if(fs->writable){

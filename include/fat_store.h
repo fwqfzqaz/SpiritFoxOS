@@ -11,6 +11,8 @@
 #define SF_FAT_STORE_FILE_BYTES 16384u
 #define SF_FAT_STORE_MANIFEST_BYTES 512u
 #define SF_FAT_STORE_GEN_PATH "/boot/gen"
+/* 驱动状态池：随存储对象一起分配，避免持久化服务依赖通用堆。 */
+#define SF_FAT_STORE_POOL_BYTES 256u
 typedef struct { char path[64]; uint32_t bytes; uint8_t data[SF_FAT_STORE_FILE_BYTES]; } SfFatStoreFile;
 typedef struct {
  SfFsVolume*fs;
@@ -19,6 +21,8 @@ typedef struct {
  unsigned ready;
  SfFatStoreFile files[SF_FAT_STORE_FILES];
  uint8_t scratch[SF_FAT_STORE_FILE_BYTES];
+ uint8_t pool_memory[SF_FAT_STORE_POOL_BYTES];
+ SfFsPool pool;
 } SfFatStore;
 /* volume 未挂载时按自动探测只读挂载；writable 由卷自身决定。 */
 int sf_fat_store_mount(SfFatStore*,SfFsVolume*);
