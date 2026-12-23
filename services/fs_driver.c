@@ -2,12 +2,14 @@
 #include "fs_driver.h"
 /* 内置驱动。新增格式时在这里追加一个声明即可，上层代码无需改动。 */
 extern const SfFsOps sf_fat32_ops;
+extern const SfFsOps sf_ext2_ops;
 static const SfFsOps*drivers[SF_FS_DRIVER_MAX];
 static unsigned driver_count;
 
 static void builtin(void){
  if(driver_count)return;
  drivers[driver_count++]=&sf_fat32_ops;
+ drivers[driver_count++]=&sf_ext2_ops;
 }
 int sf_fs_driver_register(const SfFsOps*ops){
  if(!ops||!ops->name||!ops->name[0]||!ops->mount||!ops->read||!ops->write)return SF_INVALID;

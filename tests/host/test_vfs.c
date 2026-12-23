@@ -71,7 +71,10 @@ int main(void){
  CHECK(sf_fs_driver_count()>=1);
  const SfFsOps*fat=sf_fs_driver_find("fat32");
  CHECK(fat&&fat->id==SF_FS_FORMAT_FAT32&&fat->state_size==36&&fat->caps==0);
- CHECK(!sf_fs_driver_find("ext2")&&!sf_fs_driver_find(0)&&!sf_fs_driver_find(""));
+ /* 内置驱动：FAT32 可写，ext2 只读 POSIX。 */
+ const SfFsOps*ext2=sf_fs_driver_find("ext2");
+ CHECK(ext2&&ext2->id==SF_FS_FORMAT_EXT2&&(ext2->caps&SF_FS_CAP_READ_ONLY));
+ CHECK(!sf_fs_driver_find(0)&&!sf_fs_driver_find(""));
  SfFsOps duplicate=*fat;
  CHECK(!sf_fs_driver_register(&duplicate)&&sf_fs_driver_count()>=1);
 

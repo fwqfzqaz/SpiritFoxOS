@@ -11,9 +11,13 @@
 > 宿主 `test_gpt`，`sf-fs` 挂载时优先按 GPT 第一个 FAT32 分区建立 `/disk`；
 > `OP_BLOCK_WRITE_RUN`/`OP_FS_BLOCK_WRITE_RUN` 与 `sf-fs` 写合并缓冲也已落地
 > （宿主 `test_block_write`、`test_block_reply` 覆盖运行写与回退）。
+> F2 的只读里程碑已落地：`include/ext2.h`/`services/ext2.c` 提供 ext2 rev0/rev1
+> 只读驱动（1/2/4 KiB 块、128/256 字节 inode、直接与一/二/三级间接块、inode
+> 权限/uid/gid），`tools/package/mkext2.py` 生成 4 KiB 块、256 字节 inode 的镜像，
+> 宿主 `test_ext2` 228 项通过；写入口全部返回 `SF_READ_ONLY`。
 > 剩余差距：命名空间 4096 路径与动态节点表、协议分块、1 MiB 级共享缓冲与 DMA
 > 环形队列（运行读写当前仍受 4 KiB 消息体约束）、每卷缓存与并发锁、`/persist`
-> 切到 GPT 分区（随 F2），以及 F2 起的格式填充。真实行为以
+> 切到 GPT 分区（随 F2），以及 F2 的可写 ext2、原子 rename 与 fsync。真实行为以
 > [存储协议](../architecture/STORAGE.md) 为准。
 
 本文回答一个问题：SpiritFoxOS 如何从当前“单一 FAT32 + 固定双卷”演进为接近真实生产环境的多文件系统平台，同时避免每增加一种格式就重写一次命名空间、持久化与 ABI。

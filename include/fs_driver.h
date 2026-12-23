@@ -14,6 +14,7 @@
  * 路径约定：所有路径以 '/' 开头、按卷内绝对路径解析，禁止 "."/".."；
  * 组件为可打印 ASCII。驱动内部如何映射到目录项由驱动自行决定。 */
 #define SF_FS_FORMAT_AUTO 0
+#define SF_FS_FORMAT_EXT2 2
 #define SF_FS_FORMAT_FAT32 4
 /* 上限：单组件名称（不含结尾 0）与整条卷内路径（含结尾 0）。 */
 #define SF_FS_NAME_MAX 255

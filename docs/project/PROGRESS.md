@@ -2,6 +2,31 @@
 
 更新日期：2026-12-23（Asia/Shanghai）。
 
+## 多文件系统框架 F2 只读里程碑（2026-12-23）
+
+- 驱动：新增 `include/ext2.h`/`services/ext2.c`，实现 ext2 rev0/rev1 只读子集
+  （1/2/4 KiB 块、128/256 字节 inode、单/多块组、直接与一/二/三级间接块、64 位
+  偏移与大小）。`probe/mount/statfs/getattr/stat/readdir/read/fsync` 已实现，
+  写、截断、创建、删除、rename、setattr 一律返回 `SF_READ_ONLY`；`caps` 声明
+  `POSIX_MODE|READ_ONLY`，`state_size=52`。
+- 特性门禁：拒接 journal（compat）、RECOVER/extents/64bit/meta_bg（incompat）与
+  未 clean 的卷，统一返回 `SF_BAD_FORMAT`；目录遍历要求 `FILETYPE` 并校验
+  `rec_len`/`name_len` 边界，损坏镜像不会被当成可读。
+- 注册与构建：`services/fs_driver.c` 内置表加入 ext2，`sf_fs_mount(name=0)` 可按
+  probe 自动选择；`tools/build.py` 的 `sf-fs`/`sf-persist` 源列表补充
+  `services/ext2.c`，`tests/manifest.json` 同步 7 个宿主用例与新用例。
+- 镜像工具：新增 `tools/package/mkext2.py`（`--out`、`--size-mib`、可重复
+  `--file <路径>=<源文件>` 与 `--dir <路径>`），生成 4 KiB 块、256 字节 inode、
+  单块组的镜像，位图与块组计数自洽。
+- 测试：新增宿主 `test_ext2`（228 项：自动探测/按名挂载、statfs、目录与空目录、
+  inode 权限与 links、小文件/300 KiB 一级间接/5 MiB 二级间接读取、跨块拼接、
+  EOF、坏 magic 与特性拒绝、全部写入口只读拒绝）；`test_vfs` 137、`test_gpt` 67、
+  `test_namespace_fat32` 36、`test_storage` 83、`test_block_write` 43 保持通过。
+  生成的镜像通过 `e2fsck -fn`（0 差异）；另用 `mke2fs 1.47` 生成的 16 MiB ext2
+  （`dir_index/large_file/ext_attr`）人工验证挂载、目录枚举与 200 KiB 文件读取一致。
+- 仍待完成：可写 ext2（位图/inode 分配、原子 rename、fsync）、时间戳与
+  `/persist` 迁移、100 GiB/100k 文件验收、`test_namespace_ext2`。
+
 ## 多文件系统框架 F1 写路径（2026-12-23）
 
 - 协议：新增 `OP_BLOCK_WRITE_RUN=58`（块驱动）与 `OP_FS_BLOCK_WRITE_RUN=128`

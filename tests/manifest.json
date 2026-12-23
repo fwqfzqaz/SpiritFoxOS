@@ -644,7 +644,8 @@
           "services/version.c",
           "services/fs_driver.c",
           "services/fat32.c",
-          "services/fat_store.c"
+          "services/fat_store.c",
+          "services/ext2.c"
         ],
         "crypto": true,
         "no_unused": true,
@@ -748,7 +749,8 @@
           "services/version.c",
           "services/fs_driver.c",
           "services/fat32.c",
-          "services/fat_store.c"
+          "services/fat_store.c",
+          "services/ext2.c"
         ],
         "crypto": true,
         "no_unused": true,
@@ -902,7 +904,8 @@
           "services/version.c",
           "services/fs_driver.c",
           "services/fat32.c",
-          "services/fat_store.c"
+          "services/fat_store.c",
+          "services/ext2.c"
         ],
         "crypto": true,
         "no_unused": true,
@@ -1073,13 +1076,27 @@
         "include_services": false
       },
       {
+        "name": "test_ext2",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_ext2.c",
+          "services/ext2.c",
+          "services/fat32.c",
+          "services/fs_driver.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
         "name": "test_fat32",
         "kind": "host",
         "sources": [
           "tests/host/test_fat32.c",
           "services/fat32.c",
           "services/fs_driver.c",
-          "services/fat_store.c"
+          "services/fat_store.c",
+          "services/ext2.c"
         ],
         "crypto": true,
         "no_unused": false,
@@ -1092,7 +1109,8 @@
           "tests/host/test_vfs.c",
           "services/fs_driver.c",
           "services/fs_mount.c",
-          "services/fat32.c"
+          "services/fat32.c",
+          "services/ext2.c"
         ],
         "crypto": false,
         "no_unused": false,
@@ -1105,7 +1123,8 @@
           "tests/host/test_gpt.c",
           "services/gpt.c",
           "services/fat32.c",
-          "services/fs_driver.c"
+          "services/fs_driver.c",
+          "services/ext2.c"
         ],
         "crypto": false,
         "no_unused": false,
@@ -1132,7 +1151,8 @@
           "services/namespace_control.c",
           "services/namespace.c",
           "services/fs_driver.c",
-          "services/fat32.c"
+          "services/fat32.c",
+          "services/ext2.c"
         ],
         "crypto": false,
         "no_unused": false,

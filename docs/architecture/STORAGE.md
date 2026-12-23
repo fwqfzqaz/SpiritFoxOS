@@ -158,6 +158,35 @@ FAT32 是第一个驱动（`SF_FS_FORMAT_FAT32=4`，`services/fat32.c`，`state_
 `services/fs_driver.c` 是注册表、状态池与统一入口；`services/namespace_runtime.c` 只用
 `sf_fs_*` 封装；`services/fat_store.c` 只在持久化进程中使用同一接口，并自带状态池。
 
+### ext2 只读里程碑（F2-1）
+
+`include/ext2.h` + `services/ext2.c` 是第二个内置驱动（`SF_FS_FORMAT_EXT2=2`，
+`caps=SF_FS_CAP_POSIX_MODE|SF_FS_CAP_READ_ONLY`，`state_size=52`）。本里程碑只交付
+只读解析与读取，写入口统一返回 `SF_READ_ONLY`；它同时是 F2 可写版本与 `/persist`
+迁移的解析骨架：
+
+- 超级块位于字节 1024（扇区 2）、magic `0xEF53`；支持 1/2/4 KiB 块、rev0/rev1、
+  128/256 字节 inode 与单/多块组；
+- 目录项按 `rec_len / name_len / file_type` 遍历，要求 `FILETYPE` 特性；
+- 读取支持 12 个直接块与一/二/三级间接块，空洞补零，大小与偏移均为 64 位；
+- 明确拒绝 journal（compat）、RECOVER/extents/64bit/meta_bg 等未知 incompat 特性
+  与未 clean 的卷，统一返回 `SF_BAD_FORMAT`，避免把需要 fsck 的卷当成可读镜像；
+- `statfs` 汇总块组描述符的空闲块/inode 与 4 KiB 块大小；`getattr` 直接暴露 inode
+  的 mode/uid/gid/links，`setattr` 仍拒绝；
+- 镜像由 `tools/package/mkext2.py` 生成（4 KiB 块、256 字节 inode、单块组）：
+
+```bash
+python3 tools/package/mkext2.py --out build/ext2.img --size-mib 8 \
+  --dir /docs --file /etc/hello.txt=README.md
+```
+
+宿主 `test_ext2`（228 项）覆盖自动探测与按名挂载、statfs、目录枚举、直接/一级/
+二级间接块读取、跨块拼接与 EOF、坏 magic 与不兼容特性拒绝，以及全部写入口的只读
+拒绝。镜像另用 `e2fsck -fn` 校验无差异；`mke2fs 1.47 -t ext2 -b 4096 -I 256`
+生成的 16 MiB 镜像（`ext_attr/resize_inode/dir_index/large_file` 特性）已人工验证
+挂载、目录枚举与 200 KiB 文件逐字节读回一致。驱动在同一注册表中与 FAT32 并存，
+`sf_fs_mount(name=0)` 按 probe 自动选择。
+
 ## 文件系统服务（sf-fs.sfmod）
 
 `/disk` 投影先在有界声明数组中收集全部目录与文件，最后由命名空间一次发布。条目
