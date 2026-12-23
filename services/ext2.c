@@ -1,14 +1,18 @@
-/* ext2 只读驱动（F2 里程碑 1）。
+/* ext2 驱动（F2 里程碑 1 只读、里程碑 2 可写）。
  *
  * 验收范围：rev0/rev1、1 KiB 与 4 KiB 块、128/256 字节 inode、单/多块组、
- * 目录项的 file_type 特性，以及直接/一级/二级/三级间接块读取。写路径一律
- * 返回 SF_READ_ONLY；写能力由上层只读挂载与未来里程碑保证。
+ * 目录项的 file_type 特性，以及直接/一级/二级/三级间接块读写。
+ *
+ * 可写子集：create/unlink/rmdir/rename（非原子）、write/truncate、setattr
+ * 的 mode/uid/gid，块位图与 inode 位图直接分配，空闲计数同步超级块与块组
+ * 描述符，i_blocks 与间接块在截断/删除时一并回收。所有修改直接落盘，没有
+ * 日志：写路径崩溃可能留下不一致的位图，需要 fsck，与只读里程碑的取舍一致。
  *
  * 明确拒绝：journal（ext3 兼容特性）、需要恢复的卷、extents、64bit、meta_bg
  * 等任何未知 incompat 特性。解析失败统一报 SF_BAD_FORMAT，避免把不支持的
  * 卷误当成可读镜像。
  *
- * 所有 I/O 经 sf_fs_dev_read 完成，偏移按卷内扇区换算，驱动看不到分区基址。 */
+ * 所有 I/O 经 sf_fs_dev_read/sf_fs_dev_write 完成，偏移按卷内扇区换算。 */
 #include "ext2.h"
 
 #define EXT2_MAGIC 0xEF53u
@@ -27,11 +31,12 @@ typedef struct {
  uint8_t uuid[16];
 } SfExt2;
 
-/* 内存中的 inode 视图：只保留解析与读取需要的字段。 */
+/* 内存中的 inode 视图：只保留解析与读写需要的字段。 */
 typedef struct {
- uint32_t ino;
+ uint32_t ino,sectors;
  uint16_t mode,uid,gid,links;
  uint64_t size;
+ int dirty;
  uint8_t block[60]; /* i_block[15] */
 } Ext2Node;
 
@@ -118,6 +123,7 @@ static int inode_read(SfFsVolume*v,uint32_t ino,Ext2Node*out){
  out->ino=ino;
  out->mode=(uint16_t)u16(in);out->uid=(uint16_t)u16(in+2);
  out->size=u32(in+4);out->gid=(uint16_t)u16(in+24);out->links=(uint16_t)u16(in+26);
+ out->sectors=u32(in+28);out->dirty=0;
  if((out->mode&EXT2_S_IFMT)==EXT2_S_IFREG)out->size|=((uint64_t)u32(in+108)<<32);
  memcpy(out->block,in+40,60);
  return 0;
@@ -201,6 +207,18 @@ static int path_ok(const char*p){
  }
  return 1;
 }
+/* 拆分最后一段；prefix 允许为 "/"。 */
+static int split_leaf(const char*path,char prefix[SF_FS_PATH_MAX],char leaf[SF_FS_NAME_MAX+1]){
+ if(!path_ok(path)||!strcmp(path,"/"))return SF_INVALID;
+ size_t len=strlen(path),cut=len;
+ while(cut>1&&path[cut-1]!='/')cut--;
+ size_t n=len-cut;
+ if(!n||n>SF_FS_NAME_MAX)return SF_INVALID;
+ memcpy(leaf,path+cut,n);leaf[n]=0;
+ size_t plen=cut==1?1:cut-1;
+ memcpy(prefix,path,plen);prefix[plen]=0;
+ return 0;
+}
 
 /* 目录遍历回调：返回非 0 立即停止，并把该值原样返回给调用方。 */
 typedef int (*DirVisit)(void*,uint32_t,const char*,unsigned,unsigned);
@@ -262,21 +280,530 @@ static int resolve(SfFsVolume*v,const char*path,Ext2Node*out){
  return 0;
 }
 
+/* ---------- 写路径：位图、inode 与块映射 ---------- */
+static int block_write(SfFsVolume*v,uint32_t block,const uint8_t*in){
+ SfExt2*e=ext2(v);
+ if(block>=e->blocks)return SF_BAD_FORMAT;
+ uint64_t lba=(uint64_t)block*(e->block_size/512u);
+ for(uint32_t i=0;i<e->block_size/512u;i++){
+  int r=sf_fs_dev_write(&v->dev,lba+i,in+i*512u);if(r)return r;
+ }
+ return 0;
+}
+/* 新分配的块必须清零：否则文件空洞会读到上一个使用者的数据。 */
+static int block_zero(SfFsVolume*v,uint32_t block){
+ SfExt2*e=ext2(v);
+ if(block>=e->blocks)return SF_BAD_FORMAT;
+ uint8_t zero[512];memset(zero,0,sizeof(zero));
+ uint64_t lba=(uint64_t)block*(e->block_size/512u);
+ for(uint32_t i=0;i<e->block_size/512u;i++){
+  int r=sf_fs_dev_write(&v->dev,lba+i,zero);if(r)return r;
+ }
+ return 0;
+}
+static void put16(uint8_t*p,uint32_t n){p[0]=(uint8_t)n;p[1]=(uint8_t)(n>>8);}
+static void put32(uint8_t*p,uint32_t n){p[0]=(uint8_t)n;p[1]=(uint8_t)(n>>8);p[2]=(uint8_t)(n>>16);p[3]=(uint8_t)(n>>24);}
+static int gd_write(SfFsVolume*v,uint32_t group,const uint8_t gd[EXT2_GD_BYTES]){
+ SfExt2*e=ext2(v);
+ if(group>=e->groups)return SF_BAD_FORMAT;
+ uint64_t byte=(uint64_t)(e->first_data_block+1u)*e->block_size+(uint64_t)group*EXT2_GD_BYTES;
+ uint32_t within=(uint32_t)(byte%512u);
+ uint8_t sector[512];
+ int r=sf_fs_dev_read(&v->dev,byte/512u,sector);if(r)return r;
+ memcpy(sector+within,gd,EXT2_GD_BYTES);
+ return sf_fs_dev_write(&v->dev,byte/512u,sector);
+}
+/* 空闲计数同时写块组描述符与超级块；三个增量依次是块、inode、目录。 */
+static int counters_adjust(SfFsVolume*v,uint32_t group,int64_t blocks,int64_t inodes,int64_t dirs){
+ uint8_t gd[EXT2_GD_BYTES];
+ int r=gd_read(v,group,gd);if(r)return r;
+ int64_t fb=(int64_t)u16(gd+12)+blocks,fi=(int64_t)u16(gd+14)+inodes,fd=(int64_t)u16(gd+16)+dirs;
+ if(fb<0||fi<0||fd<0)return SF_BAD_FORMAT;
+ put16(gd+12,(uint32_t)fb);put16(gd+14,(uint32_t)fi);put16(gd+16,(uint32_t)fd);
+ r=gd_write(v,group,gd);if(r)return r;
+ uint8_t sb[1024];
+ r=sf_fs_dev_read(&v->dev,2,sb);if(r)return r;
+ r=sf_fs_dev_read(&v->dev,3,sb+512);if(r)return r;
+ int64_t sfb=(int64_t)u32(sb+12)+blocks,sfi=(int64_t)u32(sb+16)+inodes;
+ if(sfb<0||sfi<0)return SF_BAD_FORMAT;
+ put32(sb+12,(uint32_t)sfb);put32(sb+16,(uint32_t)sfi);
+ r=sf_fs_dev_write(&v->dev,2,sb);if(r)return r;
+ return sf_fs_dev_write(&v->dev,3,sb+512);
+}
+static int block_alloc(SfFsVolume*v,uint32_t*out){
+ SfExt2*e=ext2(v);
+ uint8_t gd[EXT2_GD_BYTES],buf[EXT2_BLOCK_MAX];
+ for(uint32_t group=0;group<e->groups;group++){
+  int r=gd_read(v,group,gd);if(r)return r;
+  uint32_t base=e->first_data_block+group*e->blocks_per_group;
+  if(base>=e->blocks)continue;
+  uint32_t limit=e->blocks-base;
+  if(limit>e->blocks_per_group)limit=e->blocks_per_group;
+  uint32_t bitmap=u32(gd);
+  if(bitmap>=e->blocks)return SF_BAD_FORMAT;
+  r=block_read(v,bitmap,buf);if(r)return r;
+  for(uint32_t bit=0;bit<limit;bit++){
+   if(buf[bit/8]&(1u<<(bit%8)))continue;
+   buf[bit/8]|=(uint8_t)(1u<<(bit%8));
+   r=block_write(v,bitmap,buf);if(r)return r;
+   r=counters_adjust(v,group,-1,0,0);if(r)return r;
+   r=block_zero(v,base+bit);if(r)return r;
+   *out=base+bit;return 0;
+  }
+ }
+ return SF_NO_SPACE;
+}
+static int block_free(SfFsVolume*v,uint32_t block){
+ SfExt2*e=ext2(v);
+ if(block<e->first_data_block||block>=e->blocks)return SF_BAD_FORMAT;
+ uint32_t group=(block-e->first_data_block)/e->blocks_per_group;
+ uint32_t bit=(block-e->first_data_block)%e->blocks_per_group;
+ uint8_t gd[EXT2_GD_BYTES],buf[EXT2_BLOCK_MAX];
+ int r=gd_read(v,group,gd);if(r)return r;
+ uint32_t bitmap=u32(gd);
+ if(bitmap>=e->blocks)return SF_BAD_FORMAT;
+ r=block_read(v,bitmap,buf);if(r)return r;
+ buf[bit/8]&=(uint8_t)~(1u<<(bit%8));
+ r=block_write(v,bitmap,buf);if(r)return r;
+ return counters_adjust(v,group,1,0,0);
+}
+static int inode_alloc(SfFsVolume*v,uint32_t*out){
+ SfExt2*e=ext2(v);
+ uint8_t gd[EXT2_GD_BYTES],buf[EXT2_BLOCK_MAX];
+ for(uint32_t group=0;group<e->groups;group++){
+  int r=gd_read(v,group,gd);if(r)return r;
+  uint32_t first=group*e->inodes_per_group;
+  if(first>=e->inodes)continue;
+  uint32_t limit=e->inodes-first;
+  if(limit>e->inodes_per_group)limit=e->inodes_per_group;
+  uint32_t bitmap=u32(gd+4);
+  if(bitmap>=e->blocks)return SF_BAD_FORMAT;
+  r=block_read(v,bitmap,buf);if(r)return r;
+  for(uint32_t bit=0;bit<limit;bit++){
+   uint32_t ino=first+bit+1;
+   if(ino<e->first_ino)continue;
+   if(buf[bit/8]&(1u<<(bit%8)))continue;
+   buf[bit/8]|=(uint8_t)(1u<<(bit%8));
+   r=block_write(v,bitmap,buf);if(r)return r;
+   r=counters_adjust(v,group,0,-1,0);if(r)return r;
+   *out=ino;return 0;
+  }
+ }
+ return SF_NO_SPACE;
+}
+static int inode_zero(SfFsVolume*v,uint32_t ino);
+static int inode_free(SfFsVolume*v,uint32_t ino){
+ SfExt2*e=ext2(v);
+ if(ino<e->first_ino||ino>e->inodes)return SF_BAD_FORMAT;
+ /* 先清空 inode 再清位图：残留的 links/i_block 会被 fsck 判成未连接 inode。 */
+ int r=inode_zero(v,ino);
+ if(r)return r;
+ uint32_t group=(ino-1)/e->inodes_per_group,bit=(ino-1)%e->inodes_per_group;
+ uint8_t gd[EXT2_GD_BYTES],buf[EXT2_BLOCK_MAX];
+ r=gd_read(v,group,gd);if(r)return r;
+ uint32_t bitmap=u32(gd+4);
+ if(bitmap>=e->blocks)return SF_BAD_FORMAT;
+ r=block_read(v,bitmap,buf);if(r)return r;
+ buf[bit/8]&=(uint8_t)~(1u<<(bit%8));
+ r=block_write(v,bitmap,buf);if(r)return r;
+ return counters_adjust(v,group,0,1,0);
+}
+static int inode_spot(SfFsVolume*v,uint32_t ino,uint64_t*lba,uint32_t*within){
+ SfExt2*e=ext2(v);
+ if(ino<1||ino>e->inodes)return SF_NOT_FOUND;
+ uint32_t group=(ino-1)/e->inodes_per_group,index=(ino-1)%e->inodes_per_group;
+ uint8_t gd[EXT2_GD_BYTES];
+ int r=gd_read(v,group,gd);if(r)return r;
+ uint64_t off=(uint64_t)u32(gd+8)*e->block_size+(uint64_t)index*e->inode_size;
+ *lba=off/512u;*within=(uint32_t)(off%512u);
+ return *within+e->inode_size>512u?SF_BAD_FORMAT:0;
+}
+static int inode_zero(SfFsVolume*v,uint32_t ino){
+ uint64_t lba=0;uint32_t within=0;
+ int r=inode_spot(v,ino,&lba,&within);if(r)return r;
+ uint8_t sector[512];
+ r=sf_fs_dev_read(&v->dev,lba,sector);if(r)return r;
+ memset(sector+within,0,ext2(v)->inode_size);
+ return sf_fs_dev_write(&v->dev,lba,sector);
+}
+/* 只改本驱动关心的字段，时间戳等未知字段原样保留。 */
+static int inode_write(SfFsVolume*v,const Ext2Node*n){
+ uint64_t lba=0;uint32_t within=0;
+ int r=inode_spot(v,n->ino,&lba,&within);if(r)return r;
+ uint8_t sector[512];
+ r=sf_fs_dev_read(&v->dev,lba,sector);if(r)return r;
+ uint8_t*in=sector+within;
+ put16(in,n->mode);put16(in+2,n->uid);put32(in+4,(uint32_t)n->size);
+ put16(in+24,n->gid);put16(in+26,n->links);put32(in+28,n->sectors);
+ memcpy(in+40,n->block,60);
+ put32(in+108,(uint32_t)(n->size>>32));
+ return sf_fs_dev_write(&v->dev,lba,sector);
+}
+/* 写入路径的块映射：指针为空时分配零块，并同步 i_blocks。 */
+static int bmap_alloc(SfFsVolume*v,Ext2Node*n,uint64_t index,uint32_t*out){
+ SfExt2*e=ext2(v);
+ uint32_t per=e->block_size/4u,spb=e->block_size/512u;
+ uint8_t b1[EXT2_BLOCK_MAX],b2[EXT2_BLOCK_MAX],b3[EXT2_BLOCK_MAX];
+ int r;
+ if(index<12u){
+  uint8_t*slot=n->block+index*4u;
+  if(!u32(slot)){
+   uint32_t block=0;r=block_alloc(v,&block);if(r)return r;
+   put32(slot,block);n->sectors+=spb;n->dirty=1;
+  }
+  *out=u32(slot);return 0;
+ }
+ index-=12u;
+ if(index<per){
+  uint32_t block=u32(n->block+48);
+  if(!block){r=block_alloc(v,&block);if(r)return r;put32(n->block+48,block);n->sectors+=spb;n->dirty=1;}
+  r=block_read(v,block,b1);if(r)return r;
+  uint8_t*slot=b1+(size_t)index*4u;int changed=0;
+  if(!u32(slot)){
+   uint32_t data=0;r=block_alloc(v,&data);if(r)return r;
+   put32(slot,data);n->sectors+=spb;n->dirty=1;changed=1;
+  }
+  *out=u32(slot);
+  return changed?block_write(v,block,b1):0;
+ }
+ index-=per;
+ if(index<(uint64_t)per*per){
+  uint32_t dind=u32(n->block+52);
+  if(!dind){r=block_alloc(v,&dind);if(r)return r;put32(n->block+52,dind);n->sectors+=spb;n->dirty=1;}
+  r=block_read(v,dind,b1);if(r)return r;
+  size_t i1=(size_t)(index/per);
+  uint32_t ind=u32(b1+i1*4u);int dch=0;
+  if(!ind){r=block_alloc(v,&ind);if(r)return r;put32(b1+i1*4u,ind);n->sectors+=spb;n->dirty=1;dch=1;}
+  r=block_read(v,ind,b2);if(r)return r;
+  uint8_t*slot=b2+(size_t)(index%per)*4u;int ich=0;
+  if(!u32(slot)){
+   uint32_t data=0;r=block_alloc(v,&data);if(r)return r;
+   put32(slot,data);n->sectors+=spb;n->dirty=1;ich=1;
+  }
+  *out=u32(slot);
+  if(ich){r=block_write(v,ind,b2);if(r)return r;}
+  if(dch){r=block_write(v,dind,b1);if(r)return r;}
+  return 0;
+ }
+ index-=(uint64_t)per*per;
+ if(index<(uint64_t)per*per*per){
+  uint32_t tind=u32(n->block+56);
+  if(!tind){r=block_alloc(v,&tind);if(r)return r;put32(n->block+56,tind);n->sectors+=spb;n->dirty=1;}
+  r=block_read(v,tind,b1);if(r)return r;
+  size_t l1=(size_t)(index/((uint64_t)per*per));
+  uint32_t mid=u32(b1+l1*4u);int tch=0;
+  if(!mid){r=block_alloc(v,&mid);if(r)return r;put32(b1+l1*4u,mid);n->sectors+=spb;n->dirty=1;tch=1;}
+  r=block_read(v,mid,b2);if(r)return r;
+  size_t l2=(size_t)((index/per)%per);
+  uint32_t leaf=u32(b2+l2*4u);int mch=0;
+  if(!leaf){r=block_alloc(v,&leaf);if(r)return r;put32(b2+l2*4u,leaf);n->sectors+=spb;n->dirty=1;mch=1;}
+  r=block_read(v,leaf,b3);if(r)return r;
+  uint8_t*slot=b3+(size_t)(index%per)*4u;int lch=0;
+  if(!u32(slot)){
+   uint32_t data=0;r=block_alloc(v,&data);if(r)return r;
+   put32(slot,data);n->sectors+=spb;n->dirty=1;lch=1;
+  }
+  *out=u32(slot);
+  if(lch){r=block_write(v,leaf,b3);if(r)return r;}
+  if(mch){r=block_write(v,mid,b2);if(r)return r;}
+  if(tch){r=block_write(v,tind,b1);if(r)return r;}
+  return 0;
+ }
+ return SF_INVALID;
+}
+/* 清空某个逻辑块的指针，供截断使用。 */
+static int bmap_clear(SfFsVolume*v,Ext2Node*n,uint64_t index){
+ SfExt2*e=ext2(v);
+ uint32_t per=e->block_size/4u;
+ uint8_t b1[EXT2_BLOCK_MAX],b2[EXT2_BLOCK_MAX],b3[EXT2_BLOCK_MAX];
+ int r;
+ if(index<12u){put32(n->block+index*4u,0);return 0;}
+ index-=12u;
+ if(index<per){
+  uint32_t block=u32(n->block+48);if(!block)return 0;
+  r=block_read(v,block,b1);if(r)return r;
+  put32(b1+(size_t)index*4u,0);
+  return block_write(v,block,b1);
+ }
+ index-=per;
+ if(index<(uint64_t)per*per){
+  uint32_t dind=u32(n->block+52);if(!dind)return 0;
+  r=block_read(v,dind,b1);if(r)return r;
+  uint32_t ind=u32(b1+(size_t)(index/per)*4u);if(!ind)return 0;
+  r=block_read(v,ind,b2);if(r)return r;
+  put32(b2+(size_t)(index%per)*4u,0);
+  return block_write(v,ind,b2);
+ }
+ index-=(uint64_t)per*per;
+ if(index<(uint64_t)per*per*per){
+  uint32_t tind=u32(n->block+56);if(!tind)return 0;
+  r=block_read(v,tind,b1);if(r)return r;
+  uint32_t mid=u32(b1+(size_t)(index/((uint64_t)per*per))*4u);if(!mid)return 0;
+  r=block_read(v,mid,b2);if(r)return r;
+  uint32_t leaf=u32(b2+(size_t)((index/per)%per)*4u);if(!leaf)return 0;
+  r=block_read(v,leaf,b3);if(r)return r;
+  put32(b3+(size_t)(index%per)*4u,0);
+  return block_write(v,leaf,b3);
+ }
+ return SF_INVALID;
+}
+static int block_empty(SfFsVolume*v,uint32_t block,int*empty){
+ uint8_t buf[EXT2_BLOCK_MAX];
+ int r=block_read(v,block,buf);if(r)return r;
+ *empty=1;
+ for(uint32_t i=0;i<ext2(v)->block_size/4u;i++)if(u32(buf+i*4u)){*empty=0;break;}
+ return 0;
+}
+/* 截断后回收已空的间接块，保证 i_blocks 与实际分配一致。 */
+static int prune_indirect(SfFsVolume*v,Ext2Node*n){
+ SfExt2*e=ext2(v);
+ uint32_t spb=e->block_size/512u,per=e->block_size/4u;
+ uint8_t b1[EXT2_BLOCK_MAX],b2[EXT2_BLOCK_MAX];
+ int empty=0;
+ uint32_t block=u32(n->block+48);
+ int r;
+ if(block){
+  r=block_empty(v,block,&empty);if(r)return r;
+  if(empty){r=block_free(v,block);if(r)return r;put32(n->block+48,0);n->sectors-=spb;n->dirty=1;}
+ }
+ block=u32(n->block+52);
+ if(block){
+  r=block_read(v,block,b1);if(r)return r;
+  int changed=0;
+  for(uint32_t i=0;i<per;i++){
+   uint32_t child=u32(b1+i*4u);if(!child)continue;
+   r=block_empty(v,child,&empty);if(r)return r;
+   if(!empty)continue;
+   r=block_free(v,child);if(r)return r;
+   put32(b1+i*4u,0);n->sectors-=spb;changed=1;
+  }
+  if(changed){r=block_write(v,block,b1);if(r)return r;}
+  int any=0;
+  for(uint32_t i=0;i<per;i++)if(u32(b1+i*4u)){any=1;break;}
+  if(!any){r=block_free(v,block);if(r)return r;put32(n->block+52,0);n->sectors-=spb;n->dirty=1;}
+ }
+ block=u32(n->block+56);
+ if(block){
+  r=block_read(v,block,b1);if(r)return r;
+  int changed=0;
+  for(uint32_t i=0;i<per;i++){
+   uint32_t mid=u32(b1+i*4u);if(!mid)continue;
+   r=block_read(v,mid,b2);if(r)return r;
+   int mchanged=0;
+   for(uint32_t j=0;j<per;j++){
+    uint32_t leaf=u32(b2+j*4u);if(!leaf)continue;
+    r=block_empty(v,leaf,&empty);if(r)return r;
+    if(!empty)continue;
+    r=block_free(v,leaf);if(r)return r;
+    put32(b2+j*4u,0);n->sectors-=spb;mchanged=1;
+   }
+   if(mchanged){r=block_write(v,mid,b2);if(r)return r;}
+   int many=0;
+   for(uint32_t j=0;j<per;j++)if(u32(b2+j*4u)){many=1;break;}
+   if(!many){
+    r=block_free(v,mid);if(r)return r;
+    put32(b1+i*4u,0);n->sectors-=spb;changed=1;
+   }
+  }
+  if(changed){r=block_write(v,block,b1);if(r)return r;}
+  int any=0;
+  for(uint32_t i=0;i<per;i++)if(u32(b1+i*4u)){any=1;break;}
+  if(!any){r=block_free(v,block);if(r)return r;put32(n->block+56,0);n->sectors-=spb;n->dirty=1;}
+ }
+ return 0;
+}
+/* 删除文件时只回收指针块；数据块已由 node_free_data 释放。 */
+static int free_pointer_tree(SfFsVolume*v,uint32_t block,unsigned level){
+ if(!block)return 0;
+ if(level<=1)return block_free(v,block);
+ uint8_t buf[EXT2_BLOCK_MAX];
+ int r=block_read(v,block,buf);if(r)return r;
+ for(uint32_t i=0;i<ext2(v)->block_size/4u;i++){
+  uint32_t child=u32(buf+i*4u);if(!child)continue;
+  r=free_pointer_tree(v,child,level-1);if(r)return r;
+ }
+ return block_free(v,block);
+}
+static int node_free_data(SfFsVolume*v,Ext2Node*n){
+ SfExt2*e=ext2(v);
+ uint32_t spb=e->block_size/512u;
+ uint64_t blocks=(n->size+e->block_size-1)/e->block_size;
+ for(uint64_t index=0;index<blocks;index++){
+  uint32_t phys=0;
+  int r=bmap(v,n,index,&phys);if(r)return r;
+  if(!phys)continue;
+  r=block_free(v,phys);if(r)return r;
+  n->sectors-=spb;
+ }
+ return 0;
+}
+static int node_free_all(SfFsVolume*v,Ext2Node*n){
+ uint32_t spb=ext2(v)->block_size/512u;
+ int r=node_free_data(v,n);if(r)return r;
+ uint32_t block=u32(n->block+48);
+ if(block){r=free_pointer_tree(v,block,1);if(r)return r;n->sectors-=spb;}
+ block=u32(n->block+52);
+ if(block){r=free_pointer_tree(v,block,2);if(r)return r;n->sectors-=spb;}
+ block=u32(n->block+56);
+ if(block){r=free_pointer_tree(v,block,3);if(r)return r;n->sectors-=spb;}
+ memset(n->block,0,60);n->size=0;n->sectors=0;n->dirty=1;
+ return 0;
+}
+
+/* ---------- 目录项写入 ---------- */
+static uint32_t dir_need(unsigned nlen){return(8u+nlen+3u)/4u*4u;}
+static void dirent_put(uint8_t*buf,uint32_t off,uint32_t rec,uint32_t ino,const char*name,unsigned nlen,unsigned type){
+ memset(buf+off,0,rec);
+ put32(buf+off,ino);put16(buf+off+4,rec);
+ buf[off+6]=(uint8_t)nlen;buf[off+7]=(uint8_t)type;
+ if(nlen)memcpy(buf+off+8,name,nlen);
+}
+static int dir_insert(SfFsVolume*v,Ext2Node*dir,const char*name,uint32_t ino,unsigned type){
+ SfExt2*e=ext2(v);
+ unsigned nlen=(unsigned)strlen(name);
+ uint32_t need=dir_need(nlen);
+ if(!dir->size||dir->size%e->block_size)return SF_BAD_FORMAT;
+ uint64_t blocks=dir->size/e->block_size;
+ uint8_t buf[EXT2_BLOCK_MAX];
+ for(uint64_t index=0;index<blocks;index++){
+  uint32_t phys=0;
+  int r=bmap(v,dir,index,&phys);if(r)return r;
+  if(!phys)continue;
+  r=block_read(v,phys,buf);if(r)return r;
+  for(uint32_t off=0;off+8u<=e->block_size;){
+   uint32_t rec=u16(buf+off+4);
+   if(rec<8u||off+rec>e->block_size)return SF_BAD_FORMAT;
+   if(!u32(buf+off)&&rec>=need){
+    if(rec-need>=8u){
+     dirent_put(buf,off,need,ino,name,nlen,type);
+     dirent_put(buf,off+need,rec-need,0,"",0,0);
+    }else dirent_put(buf,off,rec,ino,name,nlen,type);
+    return block_write(v,phys,buf);
+   }
+   if(off+rec==e->block_size){
+    uint32_t taken=dir_need(buf[off+6]);
+    if(taken<rec&&rec-taken>=need){
+     put16(buf+off+4,taken);
+     dirent_put(buf,off+taken,rec-taken,ino,name,nlen,type);
+     return block_write(v,phys,buf);
+    }
+   }
+   off+=rec;
+  }
+ }
+ uint32_t phys=0;
+ int r=bmap_alloc(v,dir,blocks,&phys);if(r)return r;
+ r=block_read(v,phys,buf);if(r)return r;
+ dirent_put(buf,0,e->block_size,ino,name,nlen,type);
+ r=block_write(v,phys,buf);if(r)return r;
+ dir->size+=e->block_size;dir->dirty=1;
+ return 0;
+}
+static int dir_remove(SfFsVolume*v,Ext2Node*dir,const char*name){
+ SfExt2*e=ext2(v);
+ size_t want=strlen(name);
+ uint64_t blocks=(dir->size+e->block_size-1)/e->block_size;
+ uint8_t buf[EXT2_BLOCK_MAX];
+ for(uint64_t index=0;index<blocks;index++){
+  uint32_t phys=0;
+  int r=bmap(v,dir,index,&phys);if(r)return r;
+  if(!phys)continue;
+  r=block_read(v,phys,buf);if(r)return r;
+  uint32_t previous=0;int have=0;
+  uint64_t limit=dir->size-index*e->block_size;
+  if(limit>e->block_size)limit=e->block_size;
+  for(uint32_t off=0;off+8u<=limit;){
+   uint32_t rec=u16(buf+off+4);
+   if(rec<8u||off+rec>limit)return SF_BAD_FORMAT;
+   if(u32(buf+off)){
+    unsigned nlen=buf[off+6];
+    if(nlen+8u>rec)return SF_BAD_FORMAT;
+    if(nlen==want&&!memcmp(buf+off+8,name,want)){
+     if(have){
+      uint32_t merged=u16(buf+previous+4)+rec;
+      put16(buf+previous+4,merged);
+     }else put32(buf+off,0);
+     return block_write(v,phys,buf);
+    }
+   }
+   previous=off;have=1;
+   off+=rec;
+  }
+ }
+ return SF_NOT_FOUND;
+}
+static int dir_update_dotdot(SfFsVolume*v,const Ext2Node*dir,uint32_t parent){
+ SfExt2*e=ext2(v);
+ uint64_t blocks=(dir->size+e->block_size-1)/e->block_size;
+ uint8_t buf[EXT2_BLOCK_MAX];
+ for(uint64_t index=0;index<blocks;index++){
+  uint32_t phys=0;
+  int r=bmap(v,dir,index,&phys);if(r)return r;
+  if(!phys)continue;
+  r=block_read(v,phys,buf);if(r)return r;
+  uint64_t limit=dir->size-index*e->block_size;
+  if(limit>e->block_size)limit=e->block_size;
+  for(uint32_t off=0;off+8u<=limit;){
+   uint32_t rec=u16(buf+off+4);
+   if(rec<8u||off+rec>limit)return SF_BAD_FORMAT;
+   if(u32(buf+off)&&buf[off+6]==2u&&buf[off+8]=='.'&&buf[off+9]=='.'){
+    put32(buf+off,parent);
+    return block_write(v,phys,buf);
+   }
+   off+=rec;
+  }
+ }
+ return SF_NOT_FOUND;
+}
+static int dir_is_empty(SfFsVolume*v,const Ext2Node*dir){
+ SfExt2*e=ext2(v);
+ uint64_t blocks=(dir->size+e->block_size-1)/e->block_size;
+ uint8_t buf[EXT2_BLOCK_MAX];
+ for(uint64_t index=0;index<blocks;index++){
+  uint32_t phys=0;
+  int r=bmap(v,dir,index,&phys);if(r)return r;
+  if(!phys)continue;
+  r=block_read(v,phys,buf);if(r)return r;
+  uint64_t limit=dir->size-index*e->block_size;
+  if(limit>e->block_size)limit=e->block_size;
+  for(uint32_t off=0;off+8u<=limit;){
+   uint32_t rec=u16(buf+off+4);
+   if(rec<8u||off+rec>limit)return SF_BAD_FORMAT;
+   if(u32(buf+off)){
+    unsigned nlen=buf[off+6];
+    if(nlen+8u>rec)return SF_BAD_FORMAT;
+    int dot=nlen==1u&&buf[off+8]=='.';
+    int dotdot=nlen==2u&&buf[off+8]=='.'&&buf[off+9]=='.';
+    if(!dot&&!dotdot)return SF_BUSY;
+   }
+   off+=rec;
+  }
+ }
+ return 0;
+}
+static int parent_of(SfFsVolume*v,const char*path,Ext2Node*parent,char leaf[SF_FS_NAME_MAX+1]){
+ char prefix[SF_FS_PATH_MAX];
+ int r=split_leaf(path,prefix,leaf);if(r)return r;
+ r=resolve(v,prefix,parent);if(r)return r;
+ if((parent->mode&EXT2_S_IFMT)!=EXT2_S_IFDIR)return SF_NOT_FOUND;
+ return 0;
+}
+
 /* ---------- 只读操作 ---------- */
 static int ext2_probe(SfFsDev*dev){SfExt2 probe;return parse_super(&probe,dev);}
 static int ext2_mount(SfFsVolume*v,SfFsDev*dev,const SfFsMountOptions*options){
- (void)options;
  if(!v->state||v->state_bytes<sizeof(SfExt2))return SF_INVALID;
  SfExt2*e=ext2(v);
  int r=parse_super(e,dev);if(r)return r;
  Ext2Node root;
  r=inode_read(v,2,&root);if(r)return r;
  if((root.mode&EXT2_S_IFMT)!=EXT2_S_IFDIR||!root.links)return SF_BAD_FORMAT;
- v->writable=0; /* 只读驱动：挂载选项不能把它变成可写 */
+ /* 只读介质、只读挂载与只读请求三者取与；ext2 没有日志，写是直接落盘。 */
+ v->writable=options&&options->writable&&!(options->flags&SF_FS_MNT_READ_ONLY)&&dev->write?1u:0u;
  memcpy(v->volume_id,e->uuid,sizeof(v->volume_id));
  return 0;
 }
-static int ext2_unmount(SfFsVolume*v){(void)v;return 0;}
+static int ext2_unmount(SfFsVolume*v){return sf_fs_dev_flush(&v->dev);}
 static int ext2_statfs(SfFsVolume*v,SfFsStatFs*out){
  if(!out)return SF_INVALID;
  SfExt2*e=ext2(v);
@@ -320,8 +847,16 @@ static int ext2_getattr(SfFsVolume*v,const char*path,SfFsAttr*out){
  return 0;
 }
 static int ext2_setattr(SfFsVolume*v,const char*path,const SfFsAttr*in){
- (void)v;(void)path;(void)in;
- return SF_READ_ONLY;
+ if(!v->writable)return SF_READ_ONLY;
+ if(!in)return SF_INVALID;
+ Ext2Node n;
+ int r=resolve(v,path,&n);if(r)return r;
+ /* 0 表示该字段不变；type 位永远由 inode 自身决定。 */
+ if(in->mode)n.mode=(uint16_t)((n.mode&EXT2_S_IFMT)|(in->mode&0777u));
+ if(in->uid)n.uid=(uint16_t)in->uid;
+ if(in->gid)n.gid=(uint16_t)in->gid;
+ n.dirty=1;
+ return inode_write(v,&n);
 }
 typedef struct {
  uint64_t want,seen;
@@ -375,22 +910,195 @@ static long ext2_read_op(SfFsVolume*v,const char*path,uint64_t offset,void*out,s
  return(long)bytes;
 }
 static long ext2_write_op(SfFsVolume*v,const char*path,uint64_t offset,const void*data,size_t bytes){
- (void)v;(void)path;(void)offset;(void)data;(void)bytes;
- return SF_READ_ONLY;
+ if(!v->writable)return SF_READ_ONLY;
+ if(bytes&&!data)return SF_INVALID;
+ Ext2Node n;
+ int r=resolve(v,path,&n);if(r)return r;
+ if((n.mode&EXT2_S_IFMT)==EXT2_S_IFDIR)return SF_INVALID;
+ if((n.mode&EXT2_S_IFMT)!=EXT2_S_IFREG)return SF_BAD_FORMAT;
+ if(!bytes)return 0;
+ if(offset+bytes<offset)return SF_NO_SPACE;
+ SfExt2*e=ext2(v);
+ uint8_t buf[EXT2_BLOCK_MAX];
+ const uint8_t*src=data;
+ size_t left=bytes;
+ uint64_t position=offset;
+ while(left){
+  uint32_t phys=0;
+  r=bmap_alloc(v,&n,position/e->block_size,&phys);if(r)return r;
+  uint32_t within=(uint32_t)(position%e->block_size);
+  size_t chunk=e->block_size-within;
+  if(chunk>left)chunk=left;
+  r=block_read(v,phys,buf);if(r)return r;
+  memcpy(buf+within,src,chunk);
+  r=block_write(v,phys,buf);if(r)return r;
+  src+=chunk;left-=chunk;position+=chunk;
+ }
+ if(position>n.size)n.size=position;
+ r=inode_write(v,&n);if(r)return r;
+ return(long)bytes;
 }
 static int ext2_truncate(SfFsVolume*v,const char*path,uint64_t bytes){
- (void)v;(void)path;(void)bytes;
- return SF_READ_ONLY;
+ if(!v->writable)return SF_READ_ONLY;
+ Ext2Node n;
+ int r=resolve(v,path,&n);if(r)return r;
+ if((n.mode&EXT2_S_IFMT)==EXT2_S_IFDIR)return SF_INVALID;
+ if((n.mode&EXT2_S_IFMT)!=EXT2_S_IFREG)return SF_BAD_FORMAT;
+ if(bytes==n.size)return 0;
+ SfExt2*e=ext2(v);
+ uint32_t spb=e->block_size/512u;
+ if(bytes<n.size){
+  uint64_t old_blocks=(n.size+e->block_size-1)/e->block_size;
+  uint64_t keep=(bytes+e->block_size-1)/e->block_size;
+  for(uint64_t index=keep;index<old_blocks;index++){
+   uint32_t phys=0;
+   r=bmap(v,&n,index,&phys);if(r)return r;
+   if(!phys)continue;
+   r=block_free(v,phys);if(r)return r;
+   n.sectors-=spb;
+   r=bmap_clear(v,&n,index);if(r)return r;
+  }
+  n.size=bytes;n.dirty=1;
+  /* 截断后同一块内的尾部字节必须清零，否则将来扩展文件会读到旧数据。 */
+  if(bytes&&bytes%e->block_size){
+   uint32_t phys=0;
+   r=bmap(v,&n,bytes/e->block_size,&phys);if(r)return r;
+   if(phys){
+    uint8_t buf[EXT2_BLOCK_MAX];
+    r=block_read(v,phys,buf);if(r)return r;
+    memset(buf+bytes%e->block_size,0,e->block_size-(uint32_t)(bytes%e->block_size));
+    r=block_write(v,phys,buf);if(r)return r;
+   }
+  }
+  r=prune_indirect(v,&n);if(r)return r;
+ }else{
+  /* 扩大只改大小，空洞读取补零，真正写入时再分配块。 */
+  n.size=bytes;n.dirty=1;
+ }
+ return inode_write(v,&n);
 }
 static int ext2_create(SfFsVolume*v,const char*path,int directory){
- (void)v;(void)path;(void)directory;
- return SF_READ_ONLY;
+ if(!v->writable)return SF_READ_ONLY;
+ Ext2Node parent;
+ char leaf[SF_FS_NAME_MAX+1];
+ int r=parent_of(v,path,&parent,leaf);if(r)return r;
+ uint32_t existing=0;
+ r=dir_lookup(v,&parent,leaf,&existing);
+ if(!r)return SF_BUSY;
+ if(r!=SF_NOT_FOUND)return r;
+ SfExt2*e=ext2(v);
+ uint32_t ino=0;
+ r=inode_alloc(v,&ino);if(r)return r;
+ Ext2Node node;
+ memset(&node,0,sizeof(node));
+ node.ino=ino;
+ node.mode=(uint16_t)(directory?EXT2_S_IFDIR|0755u:EXT2_S_IFREG|0644u);
+ node.links=directory?2u:1u;
+ r=inode_zero(v,ino);
+ if(!r&&directory){
+  uint32_t block=0;
+  r=block_alloc(v,&block);
+  if(!r){
+   uint8_t buf[EXT2_BLOCK_MAX];
+   memset(buf,0,sizeof(buf));
+   dirent_put(buf,0,12u,ino,".",1,2);
+   dirent_put(buf,12u,e->block_size-12u,parent.ino,"..",2,2);
+   r=block_write(v,block,buf);
+   if(!r){node.size=e->block_size;node.sectors=e->block_size/512u;put32(node.block,block);}
+   else block_free(v,block);
+  }
+ }
+ if(!r)r=inode_write(v,&node);
+ if(!r)r=dir_insert(v,&parent,leaf,ino,directory?2u:1u);
+ if(r){
+  if(node.size)node_free_all(v,&node);
+  inode_free(v,ino);
+  return r;
+ }
+ if(directory){
+  parent.links++;parent.dirty=1;
+  r=counters_adjust(v,(uint32_t)((parent.ino-1)/e->inodes_per_group),0,0,1);
+ }
+ if(!r&&parent.dirty)r=inode_write(v,&parent);
+ return r;
 }
-static int ext2_unlink(SfFsVolume*v,const char*path){(void)v;(void)path;return SF_READ_ONLY;}
-static int ext2_rmdir(SfFsVolume*v,const char*path){(void)v;(void)path;return SF_READ_ONLY;}
+static int ext2_unlink(SfFsVolume*v,const char*path){
+ if(!v->writable)return SF_READ_ONLY;
+ Ext2Node parent;
+ char leaf[SF_FS_NAME_MAX+1];
+ int r=parent_of(v,path,&parent,leaf);if(r)return r;
+ uint32_t ino=0;
+ r=dir_lookup(v,&parent,leaf,&ino);if(r)return r;
+ Ext2Node node;
+ r=inode_read(v,ino,&node);if(r)return r;
+ if((node.mode&EXT2_S_IFMT)==EXT2_S_IFDIR)return SF_INVALID;
+ r=node_free_all(v,&node);if(r)return r;
+ r=inode_free(v,ino);if(r)return r;
+ r=dir_remove(v,&parent,leaf);
+ if(!r&&parent.dirty)r=inode_write(v,&parent);
+ return r;
+}
+static int ext2_rmdir(SfFsVolume*v,const char*path){
+ if(!v->writable)return SF_READ_ONLY;
+ if(!strcmp(path,"/"))return SF_BUSY;
+ Ext2Node parent;
+ char leaf[SF_FS_NAME_MAX+1];
+ int r=parent_of(v,path,&parent,leaf);if(r)return r;
+ uint32_t ino=0;
+ r=dir_lookup(v,&parent,leaf,&ino);if(r)return r;
+ Ext2Node node;
+ r=inode_read(v,ino,&node);if(r)return r;
+ if((node.mode&EXT2_S_IFMT)!=EXT2_S_IFDIR)return SF_INVALID;
+ r=dir_is_empty(v,&node);if(r)return r;
+ r=node_free_all(v,&node);if(r)return r;
+ r=inode_free(v,ino);if(r)return r;
+ r=dir_remove(v,&parent,leaf);if(r)return r;
+ parent.links--;parent.dirty=1;
+ r=counters_adjust(v,(uint32_t)((parent.ino-1)/ext2(v)->inodes_per_group),0,0,-1);
+ if(!r&&parent.dirty)r=inode_write(v,&parent);
+ return r;
+}
 static int ext2_rename(SfFsVolume*v,const char*from,const char*to,unsigned flags){
- (void)v;(void)from;(void)to;(void)flags;
- return SF_READ_ONLY;
+ /* 先建后删不是原子提交，也没有 NOREPLACE/EXCHANGE 语义：带标志必须拒绝。 */
+ if(flags)return SF_INVALID;
+ if(!v->writable)return SF_READ_ONLY;
+ if(!strcmp(from,to))return 0;
+ Ext2Node source;
+ int r=resolve(v,from,&source);if(r)return r;
+ if(!strcmp(from,"/"))return SF_INVALID;
+ Ext2Node old_parent;
+ char leaf[SF_FS_NAME_MAX+1];
+ r=parent_of(v,from,&old_parent,leaf);if(r)return r;
+ Ext2Node new_parent;
+ char to_leaf[SF_FS_NAME_MAX+1];
+ r=parent_of(v,to,&new_parent,to_leaf);if(r)return r;
+ int directory=(source.mode&EXT2_S_IFMT)==EXT2_S_IFDIR;
+ if(directory&&!strncmp(to,from,strlen(from))&&to[strlen(from)]=='/')return SF_INVALID;
+ uint32_t dest=0;
+ r=dir_lookup(v,&new_parent,to_leaf,&dest);
+ if(!r){
+  if(dest==source.ino)return 0;
+  Ext2Node victim;
+  r=inode_read(v,dest,&victim);if(r)return r;
+  int victim_dir=(victim.mode&EXT2_S_IFMT)==EXT2_S_IFDIR;
+  if(victim_dir){r=dir_is_empty(v,&victim);if(r)return r;}
+  r=node_free_all(v,&victim);if(r)return r;
+  r=inode_free(v,dest);if(r)return r;
+  if(victim_dir)counters_adjust(v,(uint32_t)((dest-1)/ext2(v)->inodes_per_group),0,0,-1);
+  r=dir_remove(v,&new_parent,to_leaf);if(r)return r;
+ }else if(r!=SF_NOT_FOUND)return r;
+ r=dir_insert(v,&new_parent,to_leaf,source.ino,directory?2u:1u);if(r)return r;
+ r=dir_remove(v,&old_parent,leaf);if(r)return r;
+ if(directory){
+  if(old_parent.ino!=new_parent.ino){
+   old_parent.links--;old_parent.dirty=1;
+   new_parent.links++;new_parent.dirty=1;
+  }
+  r=dir_update_dotdot(v,&source,new_parent.ino);if(r)return r;
+ }
+ if(!r&&old_parent.dirty)r=inode_write(v,&old_parent);
+ if(!r&&new_parent.dirty)r=inode_write(v,&new_parent);
+ return r;
 }
 static int ext2_flush(SfFsVolume*v){return sf_fs_dev_flush(&v->dev);}
 static int ext2_fsync(SfFsVolume*v,const char*path){
@@ -401,7 +1109,7 @@ static int ext2_fsync(SfFsVolume*v,const char*path){
 
 const SfFsOps sf_ext2_ops={
  .name="ext2",.id=SF_FS_FORMAT_EXT2,
- .caps=SF_FS_CAP_POSIX_MODE|SF_FS_CAP_READ_ONLY,
+ .caps=SF_FS_CAP_POSIX_MODE,
  .state_size=sizeof(SfExt2),
  .probe=ext2_probe,.mount=ext2_mount,.unmount=ext2_unmount,
  .statfs=ext2_statfs,.getattr=ext2_getattr,.setattr=ext2_setattr,.stat=ext2_stat,

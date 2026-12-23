@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""生成 ext2 rev1 只读卷镜像（F2 里程碑 1）。
+"""生成 ext2 rev1 卷镜像（F2 测试与后续迁移使用）。
 
 布局固定为 4 KiB 块、256 字节 inode、单个块组：
     块 0     引导区 + 超级块（字节偏移 1024，magic 0xEF53）
@@ -9,7 +9,7 @@
     块 4..   inode 表
     之后      数据块
 
-只写 ext2 的只读子集：不建日志、不启用 extent/64bit/meta_bg，
+只使用 ext2 的兼容子集：不建日志、不启用 extent/64bit/meta_bg，
 feature_incompat 只含 FILETYPE，与 services/ext2.c 的验收范围一致。
 
 用法：

@@ -2,6 +2,26 @@
 
 更新日期：2026-12-23（Asia/Shanghai）。
 
+## 多文件系统框架 F2 可写里程碑（2026-12-23）
+
+- 写入：`services/ext2.c` 从只读扩展到可写子集——`create/unlink/rmdir/rename`
+  （先建后删，非原子）、`write/truncate`、`setattr(mode,uid,gid)`；`caps` 去掉
+  `SF_FS_CAP_READ_ONLY`，只读挂载（`SF_FS_MNT_READ_ONLY` 或无写回调）下所有写入口
+  仍返回 `SF_READ_ONLY`。
+- 分配器：块位图与 inode 位图直接分配/释放，空闲块与 inode 计数同步写回块组
+  描述符与超级块；目录项支持复用删除槽、拆分 `rec_len` 与追加新目录块；截断会
+  清零块尾、清空指针并回收变空的间接块，删除回收数据块与整棵指针树；新分配块
+  先清零，避免空洞泄露旧数据。
+- 一致性：所有修改直接落盘，没有日志；host `test_ext2` 增加写后 `e2fsck -fn`
+  校验（无 e2fsprogs 时跳过），并用 `mke2fs 1.47` 生成的 16 MiB ext2 人工验证
+  创建/写入/目录移动/删除后 fsck 零差异。
+- 测试：`test_ext2` 从 228 项增至 368 项（写入/覆盖/空洞/跨块、截断增长与收缩、
+  目录创建删除、rename 覆盖与跨父目录移动目录、POSIX 属性、只读挂载拒绝、重启
+  持久化与空闲计数）；`test_vfs` 137、`test_gpt` 67、`test_namespace_fat32` 36、
+  `test_storage` 83、`test_block_write` 43 保持通过。
+- 仍待完成：原子 rename、事务提交与 fsync 语义、时间戳、`test_namespace_ext2`、
+  `/persist` 迁移与 100 GiB/100k 文件验收。
+
 ## 多文件系统框架 F2 只读里程碑（2026-12-23）
 
 - 驱动：新增 `include/ext2.h`/`services/ext2.c`，实现 ext2 rev0/rev1 只读子集

@@ -158,21 +158,25 @@ FAT32 是第一个驱动（`SF_FS_FORMAT_FAT32=4`，`services/fat32.c`，`state_
 `services/fs_driver.c` 是注册表、状态池与统一入口；`services/namespace_runtime.c` 只用
 `sf_fs_*` 封装；`services/fat_store.c` 只在持久化进程中使用同一接口，并自带状态池。
 
-### ext2 只读里程碑（F2-1）
+### ext2 驱动（F2-1 只读、F2-2 可写）
 
 `include/ext2.h` + `services/ext2.c` 是第二个内置驱动（`SF_FS_FORMAT_EXT2=2`，
-`caps=SF_FS_CAP_POSIX_MODE|SF_FS_CAP_READ_ONLY`，`state_size=52`）。本里程碑只交付
-只读解析与读取，写入口统一返回 `SF_READ_ONLY`；它同时是 F2 可写版本与 `/persist`
-迁移的解析骨架：
+`caps=SF_FS_CAP_POSIX_MODE`，`state_size=52`）：
 
 - 超级块位于字节 1024（扇区 2）、magic `0xEF53`；支持 1/2/4 KiB 块、rev0/rev1、
   128/256 字节 inode 与单/多块组；
 - 目录项按 `rec_len / name_len / file_type` 遍历，要求 `FILETYPE` 特性；
-- 读取支持 12 个直接块与一/二/三级间接块，空洞补零，大小与偏移均为 64 位；
+- 读写支持 12 个直接块与一/二/三级间接块，空洞补零，大小与偏移均为 64 位；
+- 可写子集：`create`/`unlink`/`rmdir`/`rename`（先建后删，非原子）/
+  `write`/`truncate`/`setattr(mode,uid,gid)`；块位图与 inode 位图直接分配，
+  空闲计数同步超级块与块组描述符，截断与删除回收数据块与空间接块；
+- 所有修改直接落盘，没有日志：崩溃可能留下需要 fsck 的位图，这与只读里程碑的
+  取舍一致，也是后续引入提交语义时要补的部分；
 - 明确拒绝 journal（compat）、RECOVER/extents/64bit/meta_bg 等未知 incompat 特性
-  与未 clean 的卷，统一返回 `SF_BAD_FORMAT`，避免把需要 fsck 的卷当成可读镜像；
-- `statfs` 汇总块组描述符的空闲块/inode 与 4 KiB 块大小；`getattr` 直接暴露 inode
-  的 mode/uid/gid/links，`setattr` 仍拒绝；
+  与未 clean 的卷，统一返回 `SF_BAD_FORMAT`；只读挂载（`SF_FS_MNT_READ_ONLY`）下
+  所有写入口返回 `SF_READ_ONLY`；
+- `statfs` 汇总块组描述符的空闲块/inode；`getattr` 直接暴露 inode 的
+  mode/uid/gid/links；`setattr` 中值为 0 的字段表示保持不变；
 - 镜像由 `tools/package/mkext2.py` 生成（4 KiB 块、256 字节 inode、单块组）：
 
 ```bash
@@ -180,12 +184,17 @@ python3 tools/package/mkext2.py --out build/ext2.img --size-mib 8 \
   --dir /docs --file /etc/hello.txt=README.md
 ```
 
-宿主 `test_ext2`（228 项）覆盖自动探测与按名挂载、statfs、目录枚举、直接/一级/
-二级间接块读取、跨块拼接与 EOF、坏 magic 与不兼容特性拒绝，以及全部写入口的只读
-拒绝。镜像另用 `e2fsck -fn` 校验无差异；`mke2fs 1.47 -t ext2 -b 4096 -I 256`
-生成的 16 MiB 镜像（`ext_attr/resize_inode/dir_index/large_file` 特性）已人工验证
-挂载、目录枚举与 200 KiB 文件逐字节读回一致。驱动在同一注册表中与 FAT32 并存，
+宿主 `test_ext2`（368 项）覆盖自动探测与按名挂载、statfs、目录枚举、直接/一级/
+二级间接块读取、写入/覆盖/空洞/跨块拼接/截断/删除、目录 create/rmdir、rename
+（含跨父目录移动目录与覆盖目标）、POSIX 属性、只读挂载拒绝、重启后持久化，以及
+坏 magic 与不兼容特性拒绝；写后的镜像必须通过 `e2fsck -fn`（无 e2fsprogs 时跳过）。
+另用 `mke2fs 1.47 -t ext2 -b 4096 -I 256` 生成的 16 MiB 镜像
+（`ext_attr/resize_inode/dir_index/large_file`）人工验证：挂载、目录枚举、200 KiB
+文件读取，以及创建/写入/目录移动/删除后再 `e2fsck -fn` 零差异。驱动与 FAT32 并存，
 `sf_fs_mount(name=0)` 按 probe 自动选择。
+
+命名空间与 `/persist` 尚未切到 ext2：`test_namespace_ext2`、100 GiB/100k 文件验收
+与提交语义仍是 F2 的剩余项。
 
 ## 文件系统服务（sf-fs.sfmod）
 

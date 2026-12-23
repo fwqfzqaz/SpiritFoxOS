@@ -12,8 +12,9 @@
 
 - `host/test_fat32.c`：FAT32 驱动与固定文件存储（格式化、LFN、跨簇 I/O、截断、
   重命名、清单校验）。
-- `host/test_ext2.c`：ext2 只读驱动（自动探测、statfs、目录、间接块读取、EOF、
-  坏 magic 与不兼容特性拒绝、写入口只读拒绝），镜像由 `package/mkext2.py` 生成。
+- `host/test_ext2.c`：ext2 驱动（自动探测、statfs、目录、间接块读写、写入/截断/
+  删除、目录与 rename、POSIX 属性、只读挂载拒绝、重启持久化、坏 magic 与不兼容
+  特性拒绝，写后镜像经 `e2fsck -fn` 校验），镜像由 `package/mkext2.py` 生成。
 - `host/test_namespace_fat32.c`：经命名空间客户端的创建、跨目录移动、只读拒绝与
   重挂载。
 - `package/mkfat.py` 与内核驱动共用几何算法；`mkreadfs.py`/`mkpersist.py` 仅保留
