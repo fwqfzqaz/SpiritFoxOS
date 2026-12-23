@@ -135,7 +135,8 @@ create / unlink / rmdir / rename(flags) / flush / fsync`。
 - 能力协商取代格式名分支：上层根据 `caps` 决定能否宣称原子 rename 或 POSIX 元数据。
 - `statfs` 报告总/空闲字节（FAT32 扫描 FAT 统计空闲簇）、块大小；`getattr` 返回
   64 位大小与类型，没有 POSIX 元数据的格式把 mode/uid/gid 置 0，由命名空间 sidecar
-  维护；FAT32 的 `setattr` 明确返回 `SF_READ_ONLY`。
+  维护；FAT32 的 `setattr` 明确返回 `SF_READ_ONLY`，ext2 直接改写 inode 的
+  mode/uid/gid。
 - `rename` 带 `SF_FS_RENAME_NOREPLACE / EXCHANGE` 标志；驱动不支持时必须拒绝。
 
 `include/fs_mount.h` + `services/fs_mount.c` 提供挂载表骨架：挂载点按最长前缀匹配，
@@ -193,8 +194,11 @@ python3 tools/package/mkext2.py --out build/ext2.img --size-mib 8 \
 文件读取，以及创建/写入/目录移动/删除后再 `e2fsck -fn` 零差异。驱动与 FAT32 并存，
 `sf_fs_mount(name=0)` 按 probe 自动选择。
 
-命名空间与 `/persist` 尚未切到 ext2：`test_namespace_ext2`、100 GiB/100k 文件验收
-与提交语义仍是 F2 的剩余项。
+命名空间运行时已在 ext2 上验证：`test_namespace_ext2`（43 项）覆盖创建/写入/
+rename/删除校验/跨目录移动/只读拒绝与重挂载可见性，`volume_create` 在驱动声明
+`SF_FS_CAP_POSIX_MODE` 时把创建 mode/uid 写入 inode。`/persist` 仍用 FAT32，
+chmod/chown 传播、原子 rename 与事务提交、时间戳、100 GiB/100k 文件验收是 F2 的
+剩余项。
 
 ## 文件系统服务（sf-fs.sfmod）
 

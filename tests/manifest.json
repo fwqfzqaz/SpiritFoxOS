@@ -1157,6 +1157,24 @@
         "crypto": false,
         "no_unused": false,
         "include_services": true
+      },
+      {
+        "name": "test_namespace_ext2",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_namespace_ext2.c",
+          "services/namespace_client.c",
+          "services/namespace_handles.c",
+          "services/namespace_runtime.c",
+          "services/namespace_control.c",
+          "services/namespace.c",
+          "services/fs_driver.c",
+          "services/fat32.c",
+          "services/ext2.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": true
       }
     ],
     "integration": [

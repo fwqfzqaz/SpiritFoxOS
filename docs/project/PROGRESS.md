@@ -2,6 +2,20 @@
 
 更新日期：2026-12-23（Asia/Shanghai）。
 
+## 多文件系统框架 F2 命名空间里程碑（2026-12-23）
+
+- 新增宿主 `test_namespace_ext2`（43 项）：ext2 卷经由 `namespace_runtime` 完成
+  目录/文件创建、写入与读回、rename、非空目录删除拒绝、目录移进自身子树拒绝、
+  跨目录移动、只读挂载拒绝、重挂载可见性，全部走生产代码；命名空间驱动的写入
+  同样通过 `e2fsck -fn` 校验。
+- `services/namespace_runtime.c` 的 `volume_create` 在驱动声明
+  `SF_FS_CAP_POSIX_MODE` 时把创建 mode/uid 写入 inode（失败则回滚创建）；
+  FAT32 没有该能力，行为不变。
+- 回归：`test_namespace_fat32` 36、`test_ext2` 368、`test_vfs` 137、
+  `test_storage` 83 保持通过；`tests/manifest.json` 登记新用例。
+- 仍待完成：`sf_ns_assign`（chmod/chown）向卷传播、原子 rename 与事务提交、
+  时间戳、`/persist` 迁移与 100 GiB/100k 文件验收。
+
 ## 多文件系统框架 F2 可写里程碑（2026-12-23）
 
 - 写入：`services/ext2.c` 从只读扩展到可写子集——`create/unlink/rmdir/rename`

@@ -94,11 +94,18 @@ static int volume_rel(const char*path,const char**rel){
  *rel=r;return 0;
 }
 static int volume_create(void*context,const char*path,int directory,uint32_t uid,unsigned mode,uint32_t*inode){
- (void)context;(void)uid;(void)mode;int r=0;
+ (void)context;int r=0;
  if(!inode)return SF_INVALID;
  if(!service.writable)return SF_READ_ONLY;
  const char*rel;r=volume_rel(path,&rel);if(r)return r;
  r=sf_fs_create(&service.volume,rel,directory?1:0);if(r)return r;
+ /* POSIX 格式把 mode/uid/gid 记在 inode 上；uid/gid 为 0 表示沿用默认值。 */
+ if(service.volume.ops->caps&SF_FS_CAP_POSIX_MODE){
+  SfFsAttr attr;memset(&attr,0,sizeof(attr));
+  attr.mode=mode&0777u;attr.uid=uid;
+  r=sf_fs_setattr(&service.volume,rel,&attr);
+  if(r){if(directory)sf_fs_rmdir(&service.volume,rel);else sf_fs_unlink(&service.volume,rel);return r;}
+ }
  int slot=slot_alloc();
  if(slot<0){if(directory)sf_fs_rmdir(&service.volume,rel);else sf_fs_unlink(&service.volume,rel);return SF_NO_SPACE;}
  service.used[slot]=1;memcpy(service.paths[slot],rel,strlen(rel)+1);
