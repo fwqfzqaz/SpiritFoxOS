@@ -1112,6 +1112,16 @@
         "include_services": false
       },
       {
+        "name": "test_block_write",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_block_write.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
         "name": "test_namespace_fat32",
         "kind": "host",
         "sources": [

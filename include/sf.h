@@ -155,6 +155,8 @@ enum { OP_ECHO=1, OP_ECHO_DIAGNOSTIC=2, OP_OPEN=10, OP_READ, OP_WRITE, OP_CLOSE,
  OP_BLOCK_FLUSH, OP_BLOCK_WRITE_RANGE, OP_BLOCK_DMA_PROBE,
  /* 一次搬运多个连续扇区；length 为 512 的倍数且不超过 SF_BLOCK_RUN_BYTES。 */
  OP_BLOCK_READ_RUN=57,
+ /* 与读运行对称的写运行；只有已声明写区间内的对齐扇区被接受。 */
+ OP_BLOCK_WRITE_RUN=58,
  OP_NET_INFO=60, OP_NET_PING, OP_NET_UDP, OP_NET_TCP,
  OP_NET_DHCP=64, OP_NET_OPEN, OP_NET_SEND, OP_NET_RECV, OP_NET_CLOSE, OP_NET_LIST,
  OP_NET_BENCH=70, OP_NET_RXBENCH,
@@ -183,6 +185,8 @@ enum { OP_ECHO=1, OP_ECHO_DIAGNOSTIC=2, OP_OPEN=10, OP_READ, OP_WRITE, OP_CLOSE,
  /* sf-fs writable-volume backend: whole-block writes, flush and mkfs on a
   * block device whose write grant sf-init already established. */
  OP_FS_BLOCK_WRITE=117, OP_FS_BLOCK_FLUSH=118, OP_FS_FORMAT=119,
+ /* sf-fs 一次提交多个连续扇区；length ≤ SF_BLOCK_RUN_BYTES 且为 512 的倍数。 */
+ OP_FS_BLOCK_WRITE_RUN=128,
  /* 安装注册表与内容寻址包存储；只有 sf-init 调用。 */
  OP_PERSIST_PKGDB_GET=123, OP_PERSIST_PKGDB_PUT=124,
  OP_PERSIST_PKG_PUT=125, OP_PERSIST_PKG_GET=126, OP_PERSIST_PKG_DELETE=127 };

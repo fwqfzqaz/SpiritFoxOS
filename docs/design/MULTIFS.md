@@ -8,10 +8,13 @@
 > `services/fs_mount.c` 实现；命名空间节点上限 128→256、路径 96→256。F1 已完成
 > GPT 解析（`include/gpt.h`、`services/gpt.c`）、`SfFsDev{base,sectors}` 分区视图
 > （FAT32 的 BPB 与扇区 I/O 全部经 `sf_fs_dev_*`）、`tools/package/mkdisk.py` 与
-> 宿主 `test_gpt`，`sf-fs` 挂载时优先按 GPT 第一个 FAT32 分区建立 `/disk`。
-> 剩余差距：命名空间 4096 路径与动态节点表、协议分块、`OP_BLOCK_WRITE_RUN` 与
-> 1 MiB 共享缓冲、每卷缓存与并发锁、`/persist` 切到 GPT 分区（随 F2），以及
-> F2 起的格式填充。真实行为以 [存储协议](../architecture/STORAGE.md) 为准。
+> 宿主 `test_gpt`，`sf-fs` 挂载时优先按 GPT 第一个 FAT32 分区建立 `/disk`；
+> `OP_BLOCK_WRITE_RUN`/`OP_FS_BLOCK_WRITE_RUN` 与 `sf-fs` 写合并缓冲也已落地
+> （宿主 `test_block_write`、`test_block_reply` 覆盖运行写与回退）。
+> 剩余差距：命名空间 4096 路径与动态节点表、协议分块、1 MiB 级共享缓冲与 DMA
+> 环形队列（运行读写当前仍受 4 KiB 消息体约束）、每卷缓存与并发锁、`/persist`
+> 切到 GPT 分区（随 F2），以及 F2 起的格式填充。真实行为以
+> [存储协议](../architecture/STORAGE.md) 为准。
 
 本文回答一个问题：SpiritFoxOS 如何从当前“单一 FAT32 + 固定双卷”演进为接近真实生产环境的多文件系统平台，同时避免每增加一种格式就重写一次命名空间、持久化与 ABI。
 
@@ -215,10 +218,14 @@ typedef struct {
 
 ### 4.5 块 I/O 层
 
-当前 `OP_BLOCK_READ_RUN` 已经是正确方向，但写路径仍是 256 字节半扇区。生产级改造：
+当前 `OP_BLOCK_READ_RUN`/`OP_BLOCK_WRITE_RUN` 已与读对齐，但受 4 KiB 消息体限制，
+单次仍只搬运 8 个扇区。生产级改造：
 
-- 增加 `OP_BLOCK_WRITE_RUN`，与读对称；单次最多 1 MiB，至少支持 64 KiB。
-- 块层使用共享内存/DMA 环形队列，减少每请求一次 IPC 的复制成本。
+- ~~增加 `OP_BLOCK_WRITE_RUN`，与读对称~~（已完成：单条消息最多 8 扇区/4 KiB；
+  `sf-fs` 写合并缓冲把每扇区两次半块 IPC 压成一次运行请求，virtio-blk 直接实现，
+  AHCI/NVMe 由块代理退回半块写）。
+- 把运行读写提升到 1 MiB 级：块层使用共享内存/DMA 环形队列，减少每请求一次 IPC
+  的复制成本；这是当前剩余的主要块 I/O 差距。
 - 每卷独立块缓存：LRU、读预取、写穿透或受控回写；缓存大小可配置。
 - 明确屏障语义：`fsync` 必须等待数据与日志落到设备；`flush` 区分“卷刷新”和“设备刷新”。
 - 支持 512/4096 逻辑扇区，读写跨扇区时由块层完成读-改-写。

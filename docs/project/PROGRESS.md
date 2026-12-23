@@ -1,6 +1,25 @@
 # SpiritFoxOS 实施进度
 
-更新日期：2026-12-19（Asia/Shanghai）。
+更新日期：2026-12-23（Asia/Shanghai）。
+
+## 多文件系统框架 F1 写路径（2026-12-23）
+
+- 协议：新增 `OP_BLOCK_WRITE_RUN=58`（块驱动）与 `OP_FS_BLOCK_WRITE_RUN=128`
+  （sf-fs → 块代理），与读运行对称；单条消息搬运的 `length` 必须是 512 的倍数且
+  ≤ `SF_BLOCK_RUN_BYTES=4096`。`include/virtio.h` 增加 `sf_block_write_run`
+  （容量 + 写区间双重检查）与 `SfWriteCombine` 写合并结构；`services/block_rpc.h`
+  把运行写纳入客户端回复校验。
+- 驱动与代理：virtio-blk 新增 `write_run`（单描述符链写入整个运行，写后作废旧半块
+  状态）；`sf-init` 的块代理新增 `run_write`，驱动不支持时退回逐扇区半块写，
+  使 AHCI/NVMe 保持旧语义；`sf_storage_sector_write` 由两次半块 IPC 改为一次运行写。
+- `sf-fs` 写路径：`sector_write` 进入 4 KiB 写合并缓冲，满 8 个扇区或出现不连续
+  扇区时一次提交；读、flush、挂载与卸载前先刷新缓冲，提交失败保留缓冲供重试。
+- 测试：新增宿主 `test_block_write`（43 项：区间边界、连续聚合、跳变提交、满块、
+  失败重试）；`test_block_reply` 扩展运行写契约与回退路径，persist 1992 项、
+  storage 4144 项通过。`test_gpt` 67、`test_vfs` 137、`test_namespace_fat32` 36、
+  `test_storage` 83 保持通过。
+- 仍待完成：1 MiB 级共享缓冲/DMA 环形队列、AHCI/NVMe 原生运行写、每卷缓存与
+  并发锁、命名空间 4096 路径与动态节点表、`/persist` 的 GPT 分区切换。
 
 ## 多文件系统框架 F1（2026-12-19）
 
@@ -21,8 +40,8 @@
   签名、坏头 CRC、分区重叠/越界、条目超限、只读标志、两个分区的独立格式化与
   越界访问拒绝，以及 `mkdisk.py` 生成镜像的解析与挂载。`test_vfs` 137 项、
   `test_fat32` 132 项、`test_namespace_fat32` 36 项保持通过。
-- 仍待完成：`OP_BLOCK_WRITE_RUN` 与 1 MiB 共享缓冲、每卷缓存与并发锁、命名空间
-  4096 路径与动态节点表、`/persist` 的 GPT 分区切换。
+- 仍待完成：1 MiB 级共享缓冲/DMA 环形队列、每卷缓存与并发锁、命名空间
+  4096 路径与动态节点表、`/persist` 的 GPT 分区切换（写运行已在 F1 写路径补齐）。
 
 ## 多文件系统框架 F0（2026-12-19）
 

@@ -1,5 +1,6 @@
 #ifndef SF_VIRTIO_H
 #define SF_VIRTIO_H
+#include <string.h>
 #include "sf.h"
 typedef struct {uint64_t address;uint32_t length;uint16_t flags,next;} SfVirtqDescriptor;
 typedef struct {uint32_t type,reserved;uint64_t sector;} SfVirtioRequest;
@@ -12,6 +13,37 @@ static inline int sf_block_range(uint64_t capacity,uint64_t offset,uint32_t half
 static inline int sf_block_run(uint64_t capacity,uint64_t offset,uint32_t length){
  uint64_t lba=offset/512;
  return !(offset&511)&&length&&!(length&511)&&length<=SF_BLOCK_RUN_BYTES&&lba<capacity&&length/512<=capacity-lba;
+}
+/* OP_BLOCK_WRITE_RUN 在扇区对齐与容量之外，还要求整段运行落在写区间
+ * [first,end) 内；first/end 与 capacity 都以 512 字节扇区计数。 */
+static inline int sf_block_write_run(uint64_t capacity,uint64_t offset,uint32_t length,uint64_t first,uint64_t end){
+ uint64_t lba=offset/512;
+ if(!sf_block_run(capacity,offset,length)||lba<first)return 0;
+ return lba+length/512<=end;
+}
+/* 客户端写合并：把连续的 512 字节扇区写聚合成一次运行请求。缓冲满、出现
+ * 不连续扇区或显式刷新时提交；run 返回非零时保留缓冲以便重试。 */
+typedef int (*SfBlockRunWrite)(void*,uint64_t,unsigned,const uint8_t*);
+typedef struct{
+ void*context;SfBlockRunWrite run;uint64_t base;unsigned sectors;uint8_t buffer[SF_BLOCK_RUN_BYTES];
+}SfWriteCombine;
+#define SF_WRITE_COMBINE_SECTORS (SF_BLOCK_RUN_BYTES/512u)
+static inline void sf_wc_init(SfWriteCombine*w,void*context,SfBlockRunWrite run){
+ w->context=context;w->run=run;w->base=0;w->sectors=0;
+}
+static inline int sf_wc_flush(SfWriteCombine*w){
+ if(!w->sectors)return 0;
+ int r=w->run(w->context,w->base,w->sectors,w->buffer);
+ if(!r)w->sectors=0;
+ return r;
+}
+static inline int sf_wc_write(SfWriteCombine*w,uint64_t lba,const uint8_t in[512]){
+ /* 提交失败后缓冲会停在满状态；继续写必须先重试，绝不能越过缓冲末尾。 */
+ if(w->sectors>=SF_WRITE_COMBINE_SECTORS){int r=sf_wc_flush(w);if(r)return r;}
+ if(w->sectors&&lba!=w->base+w->sectors){int r=sf_wc_flush(w);if(r)return r;}
+ if(!w->sectors)w->base=lba;
+ memcpy(w->buffer+w->sectors*512,in,512);
+ return ++w->sectors==SF_WRITE_COMBINE_SECTORS?sf_wc_flush(w):0;
 }
 static inline int sf_virtq_layout(unsigned size,uint32_t*used){if(size<3||size>256||(size&(size-1)))return SF_BAD_FORMAT;*used=(16u*size+6u+2u*size+4095u)&~4095u;return *used+6u+8u*size<=16384?0:SF_BAD_FORMAT;}
 /* ATA IDENTIFY word 117 holds the logical sector size in 16-bit words

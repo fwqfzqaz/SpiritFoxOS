@@ -20,6 +20,9 @@ static int driver_alive __attribute__((unused)),running,variant,bad_after,send_e
 static int fence_state,storage_access_gate __attribute__((unused));
 static unsigned checks,sends,receives,closed,killed;
 static SfMessage wire;
+/* 最近 8 条请求按发送顺序留存，供运行写回退逐条核对偏移与数据。 */
+static SfMessage history[8];static unsigned sent_count;
+static int run_unsupported;
 /* This codec regression models ordinary admission; the actual fenced block
  * boundary and zero-transport refusal are exercised by test_persist_fence. */
 static int sf_persist_fenced(void){return fence_state;}
@@ -34,9 +37,10 @@ static uint64_t sf_deadline(unsigned ms){return 10000000ull+ms;}
 static void sf_message(SfMessage*m,unsigned op,uint64_t id){memset(m,0,sizeof(*m));m->h.size=40;m->h.protocol_major=1;m->h.opcode=op;m->h.request_id=id;m->h.payload_bytes=sizeof(*m)-40;m->h.deadline_ns=sf_deadline(3000);}
 static int effective(void){return sends>(unsigned)bad_after?variant:0;}
 static long sf_send(uint32_t ep,SfMessage*m){
- CHECK(ep==driver_ep);sends++;wire=*m;wire.h.flags=driver_pid;
+ CHECK(ep==driver_ep);sends++;if(sent_count<8)history[sent_count++]=*m;wire=*m;wire.h.flags=driver_pid;
  memset(wire.data,0x40+wire.mode/256,256);
  if(m->h.opcode==OP_BLOCK_INFO)wire.length=sizeof(SfBlockInfo);
+ if(run_unsupported&&m->h.opcode==OP_BLOCK_WRITE_RUN){wire.status=SF_INVALID;wire.length=0;return send_error;}
  if(service_error){wire.status=service_error;wire.length=0;}
  switch(effective()){
  case 1:wire.h.opcode=OP_BLOCK_FLUSH;break;
@@ -62,7 +66,7 @@ static long sf_send(uint32_t ep,SfMessage*m){
  return send_error;
 }
 static long sf_recv(uint32_t ep,SfMessage*m,uint64_t deadline){CHECK(ep==driver_reply&&deadline==sf_deadline(2000));receives++;if(recv_error)return recv_error;*m=wire;return effective()==15?driver_pid+1:driver_pid;}
-static void reset(void){driver_ep=0x101;driver_reply=0x102;driver_pid=12;driver_alive=running=1;sequence=0x200000000ull;sends=receives=closed=killed=0;variant=bad_after=send_error=recv_error=service_error=fence_state=storage_access_gate=0;}
+static void reset(void){driver_ep=0x101;driver_reply=0x102;driver_pid=12;driver_alive=running=1;sequence=0x200000000ull;sends=receives=closed=killed=0;variant=bad_after=send_error=recv_error=service_error=fence_state=storage_access_gate=0;sent_count=0;run_unsupported=0;}
 static void failed(void){
 #if OWNER_STORAGE
  CHECK(killed==1&&!running);
@@ -74,9 +78,11 @@ static void failed(void){
 MAIN=r'''
 int main(void){
  unsigned owner_checks=0;
- const unsigned ops[]={OP_BLOCK_INFO,OP_BLOCK_READ,OP_BLOCK_WRITE,OP_BLOCK_FLUSH,OP_BLOCK_WRITE_RANGE,OP_BLOCK_STOP,OP_BLOCK_DMA_PROBE};
+ const unsigned ops[]={OP_BLOCK_INFO,OP_BLOCK_READ,OP_BLOCK_READ_RUN,OP_BLOCK_WRITE,OP_BLOCK_WRITE_RUN,OP_BLOCK_FLUSH,OP_BLOCK_WRITE_RANGE,OP_BLOCK_STOP,OP_BLOCK_DMA_PROBE};
  for(unsigned i=0;i<sizeof(ops)/sizeof(*ops);i++){
-  reset();SfMessage m;sf_message(&m,ops[i],0);if(ops[i]==OP_BLOCK_READ||ops[i]==OP_BLOCK_WRITE)m.length=256;
+  reset();SfMessage m;sf_message(&m,ops[i],0);
+  if(ops[i]==OP_BLOCK_READ||ops[i]==OP_BLOCK_WRITE)m.length=256;
+  else if(ops[i]==OP_BLOCK_READ_RUN||ops[i]==OP_BLOCK_WRITE_RUN)m.length=512;
   m.offset=512;m.mode=256;m.handle=4096;CHECK(!call(&m));CHECK(sends==1&&receives==1&&!closed&&!killed&&running&&driver_alive);
  }
  for(variant=1;variant<=20;){
@@ -105,6 +111,26 @@ int main(void){
   }
  }
 #if OWNER_STORAGE
+ /* 运行写：一次提交整段；驱动不支持时退回逐扇区半块写并保持数据一致。 */
+ {
+  uint8_t run[1024];for(unsigned i=0;i<sizeof(run);i++)run[i]=(uint8_t)(0x20+i);
+  reset();CHECK(!run_write(512,sizeof(run),run));
+  CHECK(sends==1&&sent_count==1&&history[0].h.opcode==OP_BLOCK_WRITE_RUN&&
+        history[0].offset==512&&!history[0].mode&&history[0].length==sizeof(run)&&
+        !memcmp(history[0].data,run,sizeof(run)));
+  reset();run_unsupported=1;CHECK(!run_write(1024,sizeof(run),run));
+  CHECK(sends==5&&sent_count==5&&history[0].h.opcode==OP_BLOCK_WRITE_RUN);
+  for(unsigned s=0;s<2;s++)for(unsigned half=0;half<512;half+=256){
+   unsigned k=1+s*2+half/256;
+   CHECK(history[k].h.opcode==OP_BLOCK_WRITE&&history[k].offset==1024+s*512&&
+         history[k].mode==half&&history[k].length==256&&
+         !memcmp(history[k].data,run+s*512+half,256));
+  }
+  reset();CHECK(run_write(0,256,run)==SF_INVALID&&!sends);
+  reset();CHECK(run_write(capacity,512,run)==SF_INVALID&&!sends);
+  reset();run_unsupported=1;send_error=SF_DEVICE_GONE;
+  CHECK(run_write(0,512,run)==SF_DEVICE_GONE&&sends==1);
+ }
  unsigned before_owner=checks;
  for(unsigned live=0;live<2;live++)for(unsigned fenced=0;fenced<2;fenced++){
   reset();running=driver_alive=(int)live;fence_state=(int)fenced;storage_access_gate=SF_DRAINING;
@@ -133,6 +159,8 @@ class BlockReply(unittest.TestCase):
         for owner,sector in [('persist','sector_read'),('storage','sector')]:
             source=(ROOT/f'services/{owner}.c').read_text(encoding='utf-8')
             body=PREFIX+function(source,'static int call(')+'\n'+function(source,f'static int {sector}(')
+            if owner=='storage':
+                body+='\n'+function(source,'static int run_write(')
             c=folder/f'{owner}.c';binary=folder/(owner+build.EXE)
             c.write_text(f'#define OWNER_STORAGE {int(owner=="storage")}\n#define SECTOR {sector}\n'+body+'\n'+MAIN,encoding='utf-8',newline='\n')
             build.run(['-target',build.HOST,'-g0','-O2','-Wall','-Wextra','-Werror','-Wno-unused-function','-Wno-unused-parameter','-Iinclude','-Iservices',str(c.relative_to(ROOT)),'-o',str(binary.relative_to(ROOT))])

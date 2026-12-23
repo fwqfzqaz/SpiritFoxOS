@@ -56,8 +56,13 @@ Q35 VT-d 模式使用 modern ACCESS_PLATFORM 和仅覆盖 arena 的设备页表�
 | BLOCK_FLUSH (54) | 无正文 | 等待实际设备 FLUSH 完成 |
 | BLOCK_WRITE_RANGE (55) | offset=起始 LBA，handle=结束 LBA（不含） | 兼容接口；FAT32 双卷布局下不再使用 |
 | BLOCK_DMA_PROBE (56) | 根测试命令 | 仅在 ISOLATED 模式刻意触发硬件故障 |
+| BLOCK_READ_RUN (57) | offset 为 512 对齐；length 为 512 倍数且 ≤ `SF_BLOCK_RUN_BYTES` | 同一段连续扇区 |
+| BLOCK_WRITE_RUN (58) | offset/length 同上，且整段落在已声明写区间内 | 一次写入整段连续扇区 |
 
-文件系统通过两个半块请求取得一扇区。驱动使用单调截止时间；超时先撤销设备再报错。
+文件系统通过两个半块请求取得一扇区；批量路径改用运行读写，一条消息最多搬运
+8 个扇区（4 KiB）。virtio-blk 直接实现运行写；AHCI/NVMe 暂只支持半块写，由
+`sf-init` 的块代理退回逐扇区写，语义不变，只是多几条消息。驱动使用单调截止
+时间；超时先撤销设备再报错。
 
 ## 磁盘布局
 
@@ -160,7 +165,8 @@ FAT32 是第一个驱动（`SF_FS_FORMAT_FAT32=4`，`services/fat32.c`，`state_
 归属保持，具体边界见 [NAMESPACE](NAMESPACE.md)。
 
 `sf-fs` 不直接持有 virtio-blk 端点：`sf-init` 仍是驱动回复的唯一接收方，`sf-fs`
-通过 `OP_FS_BLOCK_READ` 请求 256 字节半块。这样避免两个进程并发接收同一驱动端点。
+通过 `OP_FS_BLOCK_READ`/`OP_FS_BLOCK_WRITE_RUN` 请求半块或整段扇区。这样避免两个
+进程并发接收同一驱动端点。
 
 | 操作 | 请求 | 成功回复 |
 | --- | --- | --- |
@@ -172,6 +178,11 @@ FAT32 是第一个驱动（`SF_FS_FORMAT_FAT32=4`，`services/fat32.c`，`state_
 | `OP_FS_READ (100)` | mode=槽号、offset=文件内偏移 | 有界数据块 |
 | `OP_FS_STOP (101)` | 无 | 卸载卷，由管理器回收 |
 | `OP_FS_BLOCK_READ (102)` | offset=512 对齐 | 半扇区 |
+| `OP_FS_BLOCK_WRITE_RUN (128)` | offset=512 对齐；length 为 512 倍数且 ≤ 4096 | 一次写入整段连续扇区 |
+
+`sf-fs` 把连续扇区写先放进 4 KiB 写合并缓冲：满 8 个扇区或出现不连续扇区时以
+`OP_FS_BLOCK_WRITE_RUN` 一次提交，使每个扇区的两次半块 IPC 降为一次运行请求；
+读、flush、挂载与卸载前都会先刷新缓冲，失败时保留缓冲交由上层重试。
 
 `OP_FS_FORMAT` 只接受空白设备，建立两个 FAT32 卷，并在卷 1 写入
 `/etc/readme.txt`。命名空间目录、RAMFS、`/disk` 节点投影和持久化客户端仍留在

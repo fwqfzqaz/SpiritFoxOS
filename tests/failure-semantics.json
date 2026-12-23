@@ -409,6 +409,7 @@
         "OP_BLOCK_INFO",
         "OP_BLOCK_READ",
         "OP_BLOCK_READ_RUN",
+        "OP_BLOCK_WRITE_RUN",
         "OP_BLOCK_WRITE",
         "OP_BLOCK_STOP",
         "OP_BLOCK_FLUSH",
@@ -575,6 +576,7 @@
         "OP_FS_STOP",
         "OP_FS_BLOCK_READ",
         "OP_FS_BLOCK_WRITE",
+        "OP_FS_BLOCK_WRITE_RUN",
         "OP_FS_BLOCK_FLUSH",
         "OP_FS_FORMAT"
       ],

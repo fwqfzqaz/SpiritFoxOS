@@ -82,6 +82,23 @@ static int run_read(uint64_t offset,unsigned bytes,uint8_t*out){
  for(unsigned done=0;done<bytes;done+=512){if((r=sector(0,(offset+done)/512,out+done)))return r;}
  return 0;
 }
+/* 一次消息提交多扇区写。驱动未实现 OP_BLOCK_WRITE_RUN（AHCI/NVMe）时退回
+ * 逐扇区半块写，语义与 OP_FS_BLOCK_WRITE 一致，只是慢。 */
+static int run_write(uint64_t offset,unsigned bytes,const uint8_t*data){
+ if(!capacity||!sf_block_run(capacity/512,offset,bytes))return SF_INVALID;
+ SfMessage q;sf_message(&q,OP_BLOCK_WRITE_RUN,0);q.offset=offset;q.length=bytes;
+ memcpy(q.data,data,bytes);
+ int r=call(&q);
+ if(r!=SF_INVALID)return r;
+ for(unsigned done=0;done<bytes;done+=512){
+  for(unsigned half=0;half<512;half+=256){
+   SfMessage w;sf_message(&w,OP_BLOCK_WRITE,0);w.offset=offset+done;w.mode=half;w.length=256;
+   memcpy(w.data,data+done+half,256);
+   if((r=call(&w)))return r;
+  }
+ }
+ return 0;
+}
 /* Reply to one fs block request. Zero timeout means the caller already polls. */
 int sf_storage_broker(unsigned timeout_ms){
  if(!fs_broker_ep||!fs_broker_reply||!fs_pid)return 0;
@@ -101,6 +118,13 @@ int sf_storage_broker(unsigned timeout_ms){
    int r=run_read(m.offset,(unsigned)m.length,m.data);m.status=r;if(r)m.length=0;
   }
   else{m.status=SF_INVALID;m.length=0;}
+ }
+ else if(m.h.opcode==OP_FS_BLOCK_WRITE_RUN){
+  uint32_t length=m.length;m.length=0;
+  if(!driver_pid||sf_sys(SYS_TASK_STATUS,driver_pid,0,0)!=SF_TASK_RUNNING)m.status=SF_DEVICE_GONE;
+  else if(!write_grant)m.status=SF_READ_ONLY;
+  else if(m.mode||!capacity||!sf_block_run(capacity/512,m.offset,length))m.status=SF_INVALID;
+  else m.status=run_write(m.offset,(unsigned)length,m.data);
  }
  else if(m.h.opcode==OP_FS_BLOCK_WRITE){
   uint32_t length=m.length;m.length=0;
@@ -244,7 +268,7 @@ int sf_storage_sector_write(void*c,uint64_t lba,const uint8_t data[512]){
  if(sf_persist_fenced())return SF_DRAINING;
  if(!sf_storage_writable())return SF_READ_ONLY;
  if(lba>=capacity/512)return SF_INVALID;
- for(unsigned half=0;half<512;half+=256){SfMessage m;sf_message(&m,OP_BLOCK_WRITE,0);m.offset=lba*512;m.mode=half;m.length=256;memcpy(m.data,data+half,256);int r=call(&m);if(r)return r;}return 0;
+ return run_write(lba*512,512,data);
 }
 int sf_storage_flush(void*c){SfMessage m;sf_message(&m,OP_BLOCK_FLUSH,0);return call(&m);}
 int sf_storage_write_range(uint64_t first,uint64_t end){SfMessage m;sf_message(&m,OP_BLOCK_WRITE_RANGE,0);m.offset=first;m.handle=end;return call(&m);}

@@ -35,11 +35,26 @@ static int broker_call(SfMessage*m){
  if(m->status>0||m->status<SF_VERSION_REJECTED)return SF_BAD_FORMAT;
  return(int)m->status;
 }
+/* 写合并：连续扇区写先进 4 KiB 缓冲，满一块或出现跳变时以
+ * OP_FS_BLOCK_WRITE_RUN 一次提交，把每扇区两次半块 IPC 压成一次运行请求。 */
+static SfWriteCombine write_combine;
+static int write_run(void*context,uint64_t lba,unsigned sectors,const uint8_t*data){
+ (void)context;
+ SfMessage m;sf_message(&m,OP_FS_BLOCK_WRITE_RUN,0);
+ m.offset=lba*512;m.mode=0;m.length=sectors*512;
+ memcpy(m.data,data,m.length);
+ int r=broker_call(&m);if(r)return r;
+ if(m.offset!=lba*512||m.mode||m.length)return SF_BAD_FORMAT;
+ block_invalidate();return 0;
+}
+static int write_flush(void){return sf_wc_flush(&write_combine);}
 /* 块设备视图：扇区回调只认整盘 LBA，分区基址由 SfFsDev.base 换算。
  * legacy 镜像没有分区表，两个固定卷仍以 base 表达自己的区域。 */
 static int sector_read(void*context,uint64_t lba,uint8_t out[512]){
  (void)context;
  if(!capacity||lba>=capacity/512)return SF_INVALID;
+ /* 未刷新的写优先于读：先提交缓冲，避免读到旧块或旧缓存。 */
+ int pending=write_flush();if(pending)return pending;
  if(block_count&&lba>=block_base&&lba<block_base+block_count){memcpy(out,block_cache+(lba-block_base)*512,512);return 0;}
  uint64_t base=lba/FS_BLOCK_SECTORS*FS_BLOCK_SECTORS,total=capacity/512;
  unsigned want=(unsigned)(total-base);if(want>FS_BLOCK_SECTORS)want=FS_BLOCK_SECTORS;
@@ -53,16 +68,13 @@ static int sector_write(void*context,uint64_t lba,const uint8_t in[512]){
  (void)context;
  if(!capacity||lba>=capacity/512)return SF_INVALID;
  block_invalidate();
- for(unsigned half=0;half<512;half+=256){
-  SfMessage m;sf_message(&m,OP_FS_BLOCK_WRITE,0);m.offset=lba*512;m.mode=half;m.length=256;
-  memcpy(m.data,in+half,256);
-  int r=broker_call(&m);if(r)return r;
-  if(m.offset!=lba*512||m.mode!=half||m.length)return SF_BAD_FORMAT;
- }return 0;
+ return sf_wc_write(&write_combine,lba,in);
 }
 static int sector_flush(void*context){
- (void)context;SfMessage m;sf_message(&m,OP_FS_BLOCK_FLUSH,0);
- int r=broker_call(&m);if(r)return r;
+ (void)context;
+ int r=write_flush();if(r)return r;
+ SfMessage m;sf_message(&m,OP_FS_BLOCK_FLUSH,0);
+ r=broker_call(&m);if(r)return r;
  return (m.offset||m.mode||m.length)?SF_BAD_FORMAT:0;
 }
 static SfFsDev disk_dev(void){
@@ -100,6 +112,7 @@ static int64_t disk_dispatch(SfMessage*m){
  case OP_FS_MOUNT:{
   if(mounted)return SF_BUSY;
   if(!capacity)return SF_NO_SPACE;
+  int pending=write_flush();if(pending)return pending;
   block_invalidate();
   int r=select_volume();if(r)return r;
   if(!using_gpt&&capacity<SF_FS_DISK_BYTES)return SF_NO_SPACE;
@@ -139,6 +152,7 @@ static int64_t disk_dispatch(SfMessage*m){
   if(n<0)return(int)n;
   m->length=(uint32_t)n;return 0;}
  case OP_FS_STOP:
+  {int pending=write_flush();if(pending)return pending;}
   block_invalidate();
   if(mounted){sf_nsv_detach();mounted=0;}
   return 0;
@@ -158,7 +172,8 @@ static int64_t process_request(int64_t from,SfMessage*m){
 }
 long sf_main(const SfBootArgs*a,size_t size){
  if(!a||size!=sizeof(*a)||a->abi_major!=1||!a->service||!a->manager)return SF_ABI_MISMATCH;
- sf_nsv_init(exchange,0);sf_log("[FS] generic filesystem service in ring 3\n");
+ sf_nsv_init(exchange,0);sf_wc_init(&write_combine,0,write_run);
+ sf_log("[FS] generic filesystem service in ring 3\n");
  for(;;){
   SfMessage m;long from=sf_recv(a->service,&m,0);if(from<0)return from;
   process_request(from,&m);
