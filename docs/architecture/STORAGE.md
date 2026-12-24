@@ -179,6 +179,9 @@ FAT32 是第一个驱动（`SF_FS_FORMAT_FAT32=4`，`services/fat32.c`，`state_
 - `rename` 支持 `SF_FS_RENAME_NOREPLACE`（目标存在返回 `SF_BUSY`），
   `SF_FS_RENAME_EXCHANGE` 明确拒绝；仍是先建后删的非原子操作；
 - `fsync` 解析路径后 flush 设备，元数据在操作内已同步写入；
+- 支持硬链接：`link` 让两个名字共享 inode，`i_links_count` 大于 1 时
+  `unlink`/rename 覆盖只减计数、不释放数据，最后一个名字消失才回收；
+  目录不能硬链接，`caps` 声明 `SF_FS_CAP_HARDLINK`；
 - 时间戳来自 `SfFsDev.now`（`sf-fs` 接 `SYS_CLOCK_GET`；不可用时保持 0）：
   创建置 atime/mtime/ctime，写入与截断更新 mtime/ctime，`setattr` 更新 ctime，
   读取按 relatime 规则（跨过一天）刷新 atime；
@@ -194,7 +197,7 @@ python3 tools/package/mkext2.py --out build/ext2.img --size-mib 8 \
   --dir /docs --file /etc/hello.txt=README.md
 ```
 
-宿主 `test_ext2`（388 项）覆盖自动探测与按名挂载、statfs、目录枚举、直接/一级/
+宿主 `test_ext2`（420 项）覆盖自动探测与按名挂载、statfs、目录枚举、直接/一级/
 二级间接块读取、写入/覆盖/空洞/跨块拼接/截断/删除、目录 create/rmdir、rename
 （含 NOREPLACE/EXCHANGE、跨父目录移动目录与覆盖目标）、POSIX 属性、只读挂载拒绝、重启后持久化，以及
 坏 magic 与不兼容特性拒绝；写后的镜像必须通过 `e2fsck -fn`（无 e2fsprogs 时跳过）。

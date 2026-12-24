@@ -3,7 +3,7 @@
  * 验收范围：rev0/rev1、1 KiB 与 4 KiB 块、128/256 字节 inode、单/多块组、
  * 目录项的 file_type 特性，以及直接/一级/二级/三级间接块读写。
  *
- * 可写子集：create/unlink/rmdir/rename（非原子）、write/truncate、setattr
+ * 可写子集：create/link/unlink/rmdir/rename（非原子）、write/truncate、setattr
  * 的 mode/uid/gid，块位图与 inode 位图直接分配，空闲计数同步超级块与块组
  * 描述符，i_blocks 与间接块在截断/删除时一并回收。所有修改直接落盘，没有
  * 日志：写路径崩溃可能留下不一致的位图，需要 fsck，与只读里程碑的取舍一致。
@@ -1060,8 +1060,46 @@ static int ext2_unlink(SfFsVolume*v,const char*path){
   * 不会出现引用已释放块的目录项。 */
  r=dir_remove(v,&parent,leaf);if(r)return r;
  if(parent.dirty){r=inode_write(v,&parent);if(r)return r;}
+ /* 还有其它硬链接：只减计数，数据与 inode 都保留。 */
+ if(node.links>1){
+  node.links--;
+  uint64_t now=now_sec(v);
+  if(now)node.ctime=(uint32_t)now;
+  node.dirty=1;
+  return inode_write(v,&node);
+ }
  r=node_free_all(v,&node);if(r)return r;
  return inode_free(v,ino);
+}
+/* 硬链接：inode 计数加一后把新名字插进目标目录。任何一步失败都回滚计数，
+ * 避免留下“计数虚高但只有一个名字”的 inode。 */
+static int ext2_link(SfFsVolume*v,const char*existing,const char*newpath){
+ if(!v->writable)return SF_READ_ONLY;
+ Ext2Node node;
+ int r=resolve(v,existing,&node);if(r)return r;
+ if((node.mode&EXT2_S_IFMT)==EXT2_S_IFDIR)return SF_INVALID;
+ Ext2Node parent;
+ char leaf[SF_FS_NAME_MAX+1];
+ r=parent_of(v,newpath,&parent,leaf);if(r)return r;
+ uint32_t clash=0;
+ r=dir_lookup(v,&parent,leaf,&clash);
+ if(!r)return SF_BUSY;
+ if(r!=SF_NOT_FOUND)return r;
+ if(node.links==0xFFFFu)return SF_NO_SPACE;
+ uint16_t old=node.links;
+ uint64_t now=now_sec(v);
+ node.links++;
+ if(now)node.ctime=(uint32_t)now;
+ node.dirty=1;
+ r=inode_write(v,&node);
+ if(r){node.links=old;return r;}
+ r=dir_insert(v,&parent,leaf,node.ino,1u);
+ if(r){
+  node.links=old;
+  inode_write(v,&node);
+  return r;
+ }
+ return 0;
 }
 static int ext2_rmdir(SfFsVolume*v,const char*path){
  if(!v->writable)return SF_READ_ONLY;
@@ -1107,10 +1145,18 @@ static int ext2_rename(SfFsVolume*v,const char*from,const char*to,unsigned flags
   r=inode_read(v,dest,&victim);if(r)return r;
   int victim_dir=(victim.mode&EXT2_S_IFMT)==EXT2_S_IFDIR;
   if(victim_dir){r=dir_is_empty(v,&victim);if(r)return r;}
-  /* 与 unlink 相同：先移除目标名字，再回收 inode/块。 */
+  /* 与 unlink 相同：先移除目标名字；仍有其它硬链接时只减计数。 */
   r=dir_remove(v,&new_parent,to_leaf);if(r)return r;
-  r=node_free_all(v,&victim);if(r)return r;
-  r=inode_free(v,dest);if(r)return r;
+  if(victim.links>1){
+   victim.links--;
+   uint64_t now=now_sec(v);
+   if(now)victim.ctime=(uint32_t)now;
+   victim.dirty=1;
+   r=inode_write(v,&victim);if(r)return r;
+  }else{
+   r=node_free_all(v,&victim);if(r)return r;
+   r=inode_free(v,dest);if(r)return r;
+  }
   if(victim_dir)counters_adjust(v,(uint32_t)((dest-1)/ext2(v)->inodes_per_group),0,0,-1);
  }else if(r!=SF_NOT_FOUND)return r;
  r=dir_insert(v,&new_parent,to_leaf,source.ino,directory?2u:1u);if(r)return r;
@@ -1135,11 +1181,11 @@ static int ext2_fsync(SfFsVolume*v,const char*path){
 
 const SfFsOps sf_ext2_ops={
  .name="ext2",.id=SF_FS_FORMAT_EXT2,
- .caps=SF_FS_CAP_POSIX_MODE,
+ .caps=SF_FS_CAP_POSIX_MODE|SF_FS_CAP_HARDLINK,
  .state_size=sizeof(SfExt2),
  .probe=ext2_probe,.mount=ext2_mount,.unmount=ext2_unmount,
  .statfs=ext2_statfs,.getattr=ext2_getattr,.setattr=ext2_setattr,.stat=ext2_stat,
  .readdir=ext2_readdir,.read=ext2_read_op,.write=ext2_write_op,.truncate=ext2_truncate,
- .create=ext2_create,.unlink=ext2_unlink,.rmdir=ext2_rmdir,.rename=ext2_rename,
+.create=ext2_create,.link=ext2_link,.unlink=ext2_unlink,.rmdir=ext2_rmdir,.rename=ext2_rename,
  .flush=ext2_flush,.fsync=ext2_fsync
 };

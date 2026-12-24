@@ -299,6 +299,7 @@ U0 的“度量基础设施”已经收口：上限数字由 `tools/docs_facts.p
 - F2 元数据传播里程碑（2026-12-24）：`SfNsDirBackend` 增加 `assign`，`sf_ns_assign` 对卷节点先写 inode 再更新节点表；`volume_assign` 把 chmod/chown 转成 `sf_fs_setattr`，只读挂载拒绝，FAT32 保持 sidecar 语义。ext2 `setattr` 改为全字段覆盖。`test_namespace_ext2` 47 项、`test_ext2` 370 项，`test_namespace_mutations`/`test_namespace_fat32`/`test_vfs`/`test_storage` 回归通过。剩余：原子 rename 与事务提交、时间戳、`/persist` 迁移与 100 GiB/100k 验收。
 - F2 一致性里程碑 1（2026-12-24）：rename 支持 `NOREPLACE`（目标存在 `SF_BUSY`）、拒绝 `EXCHANGE`；`unlink`/`rmdir`/覆盖目标先摘目录项再释放 inode 与块，截断收缩先发布新尺寸再回收块，崩溃只留下 fsck 可回收的孤立对象；`fsync` 解析路径后 flush。`test_ext2` 377 项（含写后 `e2fsck -fn`），`test_namespace_ext2`/`test_namespace_fat32`/`test_namespace_mutations`/`test_vfs`/`test_storage` 回归通过。剩余：真正原子 rename（日志/两阶段提交）、时间戳、`/persist` 迁移与 100 GiB/100k 验收。
 - F2 时间戳里程碑（2026-12-24）：`SfFsDev.now` 墙钟（`sf-fs` 接 `SYS_CLOCK_GET`）与 `SfFsAttr.atime/mtime/ctime`；ext2 在创建、写入、截断、setattr、relatime 读取时更新 inode 时间，FAT32 保持 0。`test_ext2` 388 项，`debugfs stat` 与 `e2fsck -fn` 验证落盘。剩余：命名空间/ABI 暴露时间戳与时区。
+- F2 硬链接里程碑（2026-12-24）：新增 `SfFsOps.link` 与 `sf_fs_link`；ext2 支持硬链接计数，`unlink`/rename 覆盖按 `i_links_count` 只减计数，最后一个名字消失才回收；目录/已存在目标/只读拒绝，`caps` 增加 `SF_FS_CAP_HARDLINK`。`test_ext2` 420 项并通过 `e2fsck -fn`。剩余：符号链接与原子 rename。
 
 ### 5.8 R8（P2）失败语义目录与 QEMU 确定性
 

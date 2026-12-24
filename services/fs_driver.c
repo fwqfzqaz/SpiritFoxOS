@@ -211,6 +211,11 @@ long sf_fs_read(SfFsVolume*v,const char*path,uint64_t offset,void*out,size_t byt
 long sf_fs_write(SfFsVolume*v,const char*path,uint64_t offset,const void*data,size_t bytes){return v&&v->mounted&&v->ops->write?v->ops->write(v,path,offset,data,bytes):SF_DEVICE_GONE;}
 int sf_fs_truncate(SfFsVolume*v,const char*path,uint64_t bytes){return v&&v->mounted&&v->ops->truncate?v->ops->truncate(v,path,bytes):SF_DEVICE_GONE;}
 int sf_fs_create(SfFsVolume*v,const char*path,int directory){return v&&v->mounted&&v->ops->create?v->ops->create(v,path,directory):SF_DEVICE_GONE;}
+/* 硬链接是格式能力：没有该入口的驱动明确报不支持，不静默退化。 */
+int sf_fs_link(SfFsVolume*v,const char*from,const char*to){
+ if(!v||!v->mounted)return SF_DEVICE_GONE;
+ return v->ops->link?v->ops->link(v,from,to):SF_INVALID;
+}
 int sf_fs_unlink(SfFsVolume*v,const char*path){return v&&v->mounted&&v->ops->unlink?v->ops->unlink(v,path):SF_DEVICE_GONE;}
 int sf_fs_rmdir(SfFsVolume*v,const char*path){return v&&v->mounted&&v->ops->rmdir?v->ops->rmdir(v,path):SF_DEVICE_GONE;}
 int sf_fs_rename(SfFsVolume*v,const char*from,const char*to,unsigned flags){return v&&v->mounted&&v->ops->rename?v->ops->rename(v,from,to,flags):SF_DEVICE_GONE;}

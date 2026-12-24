@@ -2,6 +2,19 @@
 
 更新日期：2026-12-24（Asia/Shanghai）。
 
+## 多文件系统框架 F2 硬链接里程碑（2026-12-24）
+
+- `SfFsOps` 增加 `link(existing,newpath)` 与便捷入口 `sf_fs_link`；没有该入口的
+  驱动明确返回 `SF_INVALID`，不静默退化。
+- ext2 支持硬链接：目录名指向同一 inode，`i_links_count` 自增并更新 ctime；
+  `unlink`/rename 覆盖在计数大于 1 时只减计数、保留数据，最后一个名字消失才
+  回收 inode 与块。目录、已存在目标、只读挂载分别拒绝。`caps` 增加
+  `SF_FS_CAP_HARDLINK`。
+- 测试：`test_ext2` 增至 420 项（同目录/跨目录链接、计数、覆盖 rename、
+  目录拒绝、只读拒绝、重挂载后两个名字都可读），写后 `e2fsck -fn` 零差异；
+  `test_vfs` 137、`test_namespace_ext2` 47、`test_namespace_fat32` 36 保持通过。
+- 仍待完成：符号链接、原子 rename、时间戳的命名空间暴露。
+
 ## 多文件系统框架 F2 时间戳里程碑（2026-12-24）
 
 - `SfFsDev` 增加可选墙钟回调 `now`（Unix 秒，0 表示未知）与 `sf_fs_dev_now()`；

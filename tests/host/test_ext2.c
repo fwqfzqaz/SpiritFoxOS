@@ -95,7 +95,7 @@ int main(void){
  /* 2. 注册表暴露可写 POSIX 驱动。 */
  const SfFsOps*ops=sf_fs_driver_find("ext2");
  CHECK(ops&&ops->id==SF_FS_FORMAT_EXT2);
- CHECK((ops->caps&SF_FS_CAP_POSIX_MODE)&&!(ops->caps&SF_FS_CAP_READ_ONLY));
+ CHECK((ops->caps&SF_FS_CAP_POSIX_MODE)&&(ops->caps&SF_FS_CAP_HARDLINK)&&!(ops->caps&SF_FS_CAP_READ_ONLY));
 
  /* 3. 自动探测与按名挂载都成功，dev 可写时卷可写。 */
  SfFsDev dev=device();
@@ -298,6 +298,37 @@ int main(void){
  CHECK(!sf_fs_unlink(&volume,"/etc/mode.txt"));
  CHECK(!sf_fs_unlink(&volume,"/etc/target.txt"));
 
+ /* 10b. 硬链接：两个名字共享 inode，最后一个名字消失才回收数据。 */
+ CHECK(!sf_fs_create(&volume,"/etc/hl.txt",0));
+ CHECK(sf_fs_write(&volume,"/etc/hl.txt",0,"hard",4)==4);
+ CHECK(!sf_fs_link(&volume,"/etc/hl.txt","/boot/hl2.txt"));
+ CHECK(!sf_fs_getattr(&volume,"/etc/hl.txt",&attr)&&attr.links==2);
+ CHECK(!sf_fs_getattr(&volume,"/boot/hl2.txt",&attr)&&attr.links==2);
+ CHECK(sf_fs_read(&volume,"/boot/hl2.txt",0,back,4)==4&&!memcmp(back,"hard",4));
+ CHECK(sf_fs_link(&volume,"/etc/hl.txt","/boot/hl2.txt")==SF_BUSY);
+ CHECK(!sf_fs_create(&volume,"/etc/dirhl",1));
+ CHECK(sf_fs_link(&volume,"/etc/dirhl","/etc/dirhl2")==SF_INVALID);
+ CHECK(!sf_fs_rmdir(&volume,"/etc/dirhl"));
+ CHECK(!sf_fs_unlink(&volume,"/etc/hl.txt"));
+ CHECK(!sf_fs_getattr(&volume,"/boot/hl2.txt",&attr)&&attr.links==1);
+ CHECK(sf_fs_read(&volume,"/boot/hl2.txt",0,back,4)==4&&!memcmp(back,"hard",4));
+ CHECK(sf_fs_stat(&volume,"/etc/hl.txt",&st)==SF_NOT_FOUND);
+ /* rename 覆盖仍有其它链的名字：旧名字消失，数据由剩余链接继续持有。 */
+ CHECK(!sf_fs_create(&volume,"/etc/v1.txt",0));
+ CHECK(sf_fs_write(&volume,"/etc/v1.txt",0,"victim",6)==6);
+ CHECK(!sf_fs_link(&volume,"/etc/v1.txt","/etc/v2.txt"));
+ CHECK(!sf_fs_create(&volume,"/etc/repl.txt",0));
+ CHECK(sf_fs_write(&volume,"/etc/repl.txt",0,"repl",4)==4);
+ CHECK(!sf_fs_rename(&volume,"/etc/repl.txt","/etc/v1.txt",0));
+ CHECK(sf_fs_read(&volume,"/etc/v1.txt",0,back,4)==4&&!memcmp(back,"repl",4));
+ CHECK(sf_fs_read(&volume,"/etc/v2.txt",0,back,6)==6&&!memcmp(back,"victim",6));
+ CHECK(!sf_fs_getattr(&volume,"/etc/v2.txt",&attr)&&attr.links==1);
+ CHECK(!sf_fs_unlink(&volume,"/etc/v1.txt"));
+ CHECK(!sf_fs_unlink(&volume,"/etc/v2.txt"));
+ CHECK(!sf_fs_unlink(&volume,"/boot/hl2.txt"));
+ /* 留一个跨目录硬链给重挂载与 e2fsck 验证 nlink 落盘。 */
+ CHECK(!sf_fs_link(&volume,"/etc/new.txt","/docs/newlink.txt"));
+
  /* 11. 卸载后用只读挂载：读可用，全部写入口拒绝。 */
  CHECK(!sf_fs_unmount(&volume)&&!volume.mounted&&!volume.state);
  SfFsVolume readonly;
@@ -312,6 +343,7 @@ int main(void){
  CHECK(sf_fs_truncate(&readonly,"/etc/new.txt",0)==SF_READ_ONLY);
  CHECK(sf_fs_rename(&readonly,"/etc/new.txt","/etc/x.txt",0)==SF_READ_ONLY);
  CHECK(sf_fs_setattr(&readonly,"/etc/new.txt",&change)==SF_READ_ONLY);
+ CHECK(sf_fs_link(&readonly,"/etc/new.txt","/etc/other.txt")==SF_READ_ONLY);
  CHECK(!sf_fs_unmount(&readonly));
 
  /* 12. 写后的镜像必须通过 e2fsck（系统无 e2fsprogs 时跳过）。 */
@@ -329,6 +361,10 @@ int main(void){
  CHECK(sf_fs_read(&again,"/etc/new.txt",20,back,4)==0);
  CHECK(sf_fs_stat(&again,"/etc/target.txt",&st)==SF_NOT_FOUND);
  CHECK(!sf_fs_statfs(&again,&fs)&&fs.free_objects==base.free_objects-1);
+ CHECK(!sf_fs_getattr(&again,"/etc/new.txt",&attr)&&attr.links==2);
+ CHECK(sf_fs_read(&again,"/docs/newlink.txt",0,back,20)==20&&!memcmp(back,"hello EX",8));
+ CHECK(!sf_fs_unlink(&again,"/docs/newlink.txt"));
+ CHECK(!sf_fs_getattr(&again,"/etc/new.txt",&attr)&&attr.links==1);
 
  /* 14. 不兼容特性与坏超级块必须被拒绝；改坏后按字节还原。 */
  CHECK(!sf_fs_unmount(&again));
