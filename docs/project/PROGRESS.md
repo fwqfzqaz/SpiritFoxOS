@@ -2,6 +2,23 @@
 
 更新日期：2026-12-24（Asia/Shanghai）。
 
+## 多文件系统框架 F2 符号链接里程碑（2026-12-24）
+
+- `SfFsOps` 增加 `symlink(target,linkpath)` / `readlink(path,out,size)` 与便捷
+  入口 `sf_fs_symlink` / `sf_fs_readlink`；没有入口的驱动明确返回 `SF_INVALID`。
+- ext2 按 fast/slow 约定落盘：目标 ≤60 字节且 `i_blocks=0` 时内联在 `i_block`，
+  更长的目标写入数据块并在删除时按普通数据块回收；fast symlink 的 `i_block`
+  是目标文本，`node_free_data_all` 跳过块号解析。目录项 `file_type` 写 7。
+- 路径解析统一走 `resolve_mode`：中间段与末尾链接都跟随，支持绝对/相对目标与
+  `..`（目录路径前缀弹栈），最多 8 层，成环或过深返回 `SF_INVALID`；
+  `unlink`/`rmdir`/`rename`/`link` 使用 nofollow，只作用于链接自身。目标长度
+  限制为 `SF_FS_NAME_MAX`，悬空链接允许创建，`stat`/`read` 报 `SF_NOT_FOUND`。
+- 测试：`test_ext2` 增至 498 项（fast/slow 落盘、readlink 截断、相对与绝对目标、
+  目录目标、悬空、环、rename nofollow、只读拒绝、重挂载后目标与内容仍可读），
+  写后 `e2fsck -fn` 零差异；`test_vfs` 137、`test_gpt` 67、`test_ext2_robust`
+  120 例、`test_ext2_power` 1824、`test_namespace_ext2` 47 保持通过。
+- 仍待完成：命名空间/ABI 层的符号链接创建与 readlink 暴露、原子 rename。
+
 ## 多文件系统框架 F2 掉电注入里程碑（2026-12-24）
 
 - 新增宿主 `test_ext2_power`：设备写回调记录每条 512 字节写，跑创建/写入 300 KiB

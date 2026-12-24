@@ -112,6 +112,10 @@ typedef struct {
  int (*create)(SfFsVolume*,const char*,int directory);
  /* 硬链接：newpath 指向 existing 的 inode；不支持该能力时可留空。 */
  int (*link)(SfFsVolume*,const char*existing,const char*newpath);
+ /* 符号链接：linkpath 指向 target 文本（允许悬空）。readlink 不跟随末尾
+  * 链接，缓冲区不足时截断且不补 0，返回写入字节数。 */
+ int (*symlink)(SfFsVolume*,const char*target,const char*linkpath);
+ long (*readlink)(SfFsVolume*,const char*path,char*out,size_t size);
  int (*unlink)(SfFsVolume*,const char*);
  int (*rmdir)(SfFsVolume*,const char*);
  /* 目标已存在时由驱动决定覆盖；FAT 语义下为先删后建，非原子。 */
@@ -166,6 +170,8 @@ long sf_fs_write(SfFsVolume*,const char*,uint64_t,const void*,size_t);
 int sf_fs_truncate(SfFsVolume*,const char*,uint64_t);
 int sf_fs_create(SfFsVolume*,const char*,int);
 int sf_fs_link(SfFsVolume*,const char*,const char*);
+int sf_fs_symlink(SfFsVolume*,const char*,const char*);
+long sf_fs_readlink(SfFsVolume*,const char*,char*,size_t);
 int sf_fs_unlink(SfFsVolume*,const char*);
 int sf_fs_rmdir(SfFsVolume*,const char*);
 int sf_fs_rename(SfFsVolume*,const char*,const char*,unsigned);
