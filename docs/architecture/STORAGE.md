@@ -162,7 +162,7 @@ FAT32 是第一个驱动（`SF_FS_FORMAT_FAT32=4`，`services/fat32.c`，`state_
 ### ext2 驱动（F2-1 只读、F2-2 可写）
 
 `include/ext2.h` + `services/ext2.c` 是第二个内置驱动（`SF_FS_FORMAT_EXT2=2`，
-`caps=POSIX_MODE|HARDLINK|SYMLINK|SPARSE`，`state_size=52`）：
+`caps=POSIX_MODE|HARDLINK|SYMLINK|SPARSE|DIR_INDEX`，`state_size=52`）：
 
 - 超级块位于字节 1024（扇区 2）、magic `0xEF53`；支持 1/2/4 KiB 块、rev0/rev1、
   128/256 字节 inode 与单/多块组；
@@ -197,6 +197,14 @@ FAT32 是第一个驱动（`SF_FS_FORMAT_FAT32=4`，`services/fat32.c`，`state_
   `..`，最多 8 层，超过返回 `SF_INVALID`；`unlink`/`rmdir`/`rename`/`link` 用
   nofollow 语义，只作用于链接自身。目标长度限制为 `SF_FS_NAME_MAX`；删除 fast
   symlink 时不会把内联目标误当块号释放；
+- 读取 htree（`dir_index`，`caps` 含 `SF_FS_CAP_DIR_INDEX`）：超级块
+  `s_feature_compat.DIR_INDEX` 且 inode `i_flags.EXT2_INDEX_FL` 时，`dir_lookup`
+  先按 `dx_root/dx_node` 的 `dx_entry` 二分选桶、只扫描命中的叶块，哈希支持
+  legacy 与 half_md4（ASCII 名称下 signed/unsigned 等价）；未命中、未知哈希版本
+  或结构异常一律回退线性遍历，索引只加速不影响正确性。任何目录写入
+  （create/link/symlink/unlink/rmdir/rename 的插入与移除）都会清除索引标志，
+  目录退回线性布局，索引由后续 `e2fsck -D` 重建；块 0 的索引字节藏在 ".."
+  的 `rec_len` 内，对线性遍历与 fsck 不可见；
 - 时间戳来自 `SfFsDev.now`（`sf-fs` 接 `SYS_CLOCK_GET`；不可用时保持 0）：
   创建置 atime/mtime/ctime，写入与截断更新 mtime/ctime，`setattr` 更新 ctime，
   读取按 relatime 规则（跨过一天）刷新 atime；

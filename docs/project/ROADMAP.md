@@ -305,6 +305,7 @@ U0 的“度量基础设施”已经收口：上限数字由 `tools/docs_facts.p
 - F2 掉电注入里程碑（2026-12-24）：新增 `test_ext2_power`，记录每条扇区写并回放 60 个前缀，`e2fsck -fy` 修复 + `-fn` 复查 + 只读遍历目录树，任何前缀都可修复到干净状态（57 个脏前缀）。验证崩溃顺序有效。剩余：日志/两阶段提交、真实设备断电时序。
 - F2 符号链接里程碑（2026-12-24）：`SfFsOps.symlink/readlink` 与 `sf_fs_symlink/sf_fs_readlink`；ext2 fast/slow 落盘、绝对/相对目标与 `..`、8 层上限、nofollow 的 unlink/rmdir/rename/link，`caps` 增加 `SF_FS_CAP_SYMLINK`。`test_ext2` 498 项并通过 `e2fsck -fn`。剩余：命名空间/ABI 暴露、原子 rename。
 - F2 属性查询里程碑（2026-12-24）：`namespace_runtime` 新增进程内 `sf_nsv_slot_attr`，转调驱动 `getattr` 暴露 mode/uid/gid/links 与 atime/mtime/ctime，线上 `SfFileStat` ABI 不变；`test_namespace_ext2` 增至 57 项并用可控墙钟校验创建/chmod/写入/rename 后的属性。剩余：应用侧 stat 时间戳暴露、时区。
+- F2 目录索引里程碑（2026-12-24）：ext2 读取 htree，`dx_entry` 二分选桶只扫命中叶块，支持 legacy/half_md4 与两层索引，异常回退线性；目录写入清除索引标志退回线性。`mkext2.py` 置 `DIR_INDEX`/`s_def_hash_version=1` 并新增 `--fanout`；新增 `test_ext2_htree` 5041 项（读计数 <100、写后 `e2fsck -fn` 干净）。剩余：索引增量维护。
 
 ### 5.8 R8（P2）失败语义目录与 QEMU 确定性
 

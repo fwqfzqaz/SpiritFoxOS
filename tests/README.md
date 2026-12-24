@@ -18,6 +18,9 @@
   `e2fsck -fn` 校验），镜像由 `package/mkext2.py` 生成。
 - `host/test_ext2_robust.c`：坏镜像加固（固定种子变异超级块/描述符/inode/目录/数据，
   断言不崩溃、不挂死且错误码在文档集合内；可在 ASan/UBSan 下运行）。
+- `host/test_ext2_htree.c`：目录索引读取。`mkext2.py --fanout` 生成 5000 文件的
+  大目录，`e2fsck -D` 建 htree 后用设备读计数确认命中只扫描一个叶块；索引目录
+  写入后标志清除、`e2fsck -fn` 仍干净（无 e2fsprogs 时跳过）。
 - `host/test_ext2_power.c`：掉电注入。记录负载期间的每条扇区写，把写日志的
   60 个前缀回放成“掉电瞬间”，再用 `e2fsck -fy` 修复、`e2fsck -fn` 复查并只读
   遍历目录树；断言任何前缀都能修复到干净状态。

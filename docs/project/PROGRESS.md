@@ -2,6 +2,25 @@
 
 更新日期：2026-12-24（Asia/Shanghai）。
 
+## 多文件系统框架 F2 目录索引里程碑（2026-12-24）
+
+- ext2 读取 htree（`dir_index`）：超级块 `s_feature_compat.DIR_INDEX` 且目录
+  inode 置 `EXT2_INDEX_FL` 时，`dir_lookup` 按 `dx_root/dx_node` 的 `dx_entry`
+  二分选桶并只扫描命中的叶块；实现 legacy 与 half_md4 哈希（ASCII 名称下
+  signed/unsigned 等价），索引层数上限 2。未知哈希版本、未命中或结构异常都
+  回退线性遍历，索引只加速不影响正确性。
+- 写入索引目录（create/link/symlink/unlink/rmdir/rename）会清除索引标志，
+  目录退回线性布局；块 0 的索引字节藏在 ".." 的 `rec_len` 内，对线性遍历与
+  fsck 不可见，索引可由 `e2fsck -D` 重建。`caps` 增加 `SF_FS_CAP_DIR_INDEX`；
+  `link/symlink` 在插入目录项后补写父 inode，避免追加块时尺寸不落盘。
+- 工具：`mkext2.py` 置 `DIR_INDEX` 与 `s_def_hash_version=1`，新增
+  `--fanout PATH=COUNT` 生成大目录；新增宿主 `test_ext2_htree`（5041 项）：
+  5000 文件经 `e2fsck -D` 建索引后抽样命中、缺失名、嵌套路径、全量枚举，
+  设备读计数确认命中只扫一个叶块（<100 次扇区读），写后索引标志清除且
+  `e2fsck -fn` 干净，重挂载线性查找仍正确。
+- 仍待完成：索引目录的增量维护（写入后保索引而不退化）、两级以上索引的
+  写入支持。
+
 ## 多文件系统框架 F2 属性查询里程碑（2026-12-24）
 
 - `namespace_runtime` 增加 `sf_nsv_slot_attr(slot,SfFsAttr*)`：按槽位路径转调

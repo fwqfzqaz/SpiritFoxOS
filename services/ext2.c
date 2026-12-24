@@ -25,7 +25,12 @@
 #define EXT2_MAGIC 0xEF53u
 #define EXT2_INCOMPAT_FILETYPE 0x0002u
 #define EXT2_COMPAT_JOURNAL 0x0004u
+#define EXT2_COMPAT_DIR_INDEX 0x0020u
 #define EXT2_RO_COMPAT_LARGE_FILE 0x0002u /* s_feature_ro_compat 的 LARGE_FILE */
+#define EXT2_INDEX_FL 0x00001000u         /* i_flags：目录含 htree 索引 */
+#define EXT2_DX_ROOT_ENTRIES 32u          /* dx_root 的 dx_entry 起始偏移 */
+#define EXT2_DX_NODE_ENTRIES 16u          /* dx_node 的 dx_entry 起始偏移 */
+#define EXT2_DX_LEVEL_MAX 2u
 #define EXT2_S_IFMT 0xF000u
 #define EXT2_S_IFDIR 0x4000u
 #define EXT2_S_IFREG 0x8000u
@@ -39,15 +44,15 @@
 
 typedef struct {
  uint32_t block_size,blocks,inodes,inodes_per_group,blocks_per_group;
- uint32_t first_data_block,inode_size,first_ino,groups;
+ uint32_t first_data_block,inode_size,first_ino,groups,dir_index;
  uint8_t uuid[16];
 } SfExt2;
 
 /* 内存中的 inode 视图：只保留解析与读写需要的字段。时间戳为 32 位 Unix 秒，
- * 由设备视图的可选墙钟提供，缺失时保持 0。 */
+ * 由设备视图的可选墙钟提供，缺失时保持 0。flags 用于识别 htree 索引目录。 */
 typedef struct {
  uint32_t ino,sectors;
- uint32_t atime,ctime,mtime;
+ uint32_t atime,ctime,mtime,flags;
  uint16_t mode,uid,gid,links;
  uint64_t size;
  int dirty;
@@ -106,6 +111,7 @@ static int parse_super(SfExt2*e,SfFsDev*dev){
  e->inodes_per_group=ipg;e->blocks_per_group=bpg;
  e->first_data_block=first;e->inode_size=inode_size;e->first_ino=first_ino;
  e->groups=groups;
+ e->dir_index=(compat&EXT2_COMPAT_DIR_INDEX)?1u:0u;
  memcpy(e->uuid,sb+104,16);
  return 0;
 }
@@ -152,7 +158,7 @@ static int inode_read(SfFsVolume*v,uint32_t ino,Ext2Node*out){
  out->ino=ino;
  out->mode=(uint16_t)u16(in);out->uid=(uint16_t)u16(in+2);
  out->size=u32(in+4);out->gid=(uint16_t)u16(in+24);out->links=(uint16_t)u16(in+26);
- out->sectors=u32(in+28);out->dirty=0;
+ out->sectors=u32(in+28);out->flags=u32(in+32);out->dirty=0;
  out->atime=u32(in+8);out->ctime=u32(in+12);out->mtime=u32(in+16);
  if((out->mode&EXT2_S_IFMT)==EXT2_S_IFREG)out->size|=((uint64_t)u32(in+108)<<32);
  memcpy(out->block,in+40,60);
@@ -287,13 +293,152 @@ static int lookup_visit(void*context,uint32_t ino,const char*name,unsigned nlen,
  if(strcmp(l->name,name))return 0;
  l->ino=ino;return 1;
 }
+/* ---------- 目录哈希索引（htree / dir_index） ---------- */
+/* ext2 的两个常用目录哈希：0=legacy，1=half_md4。驱动只接受可打印 ASCII
+ * 名称，因此 signed/unsigned 变体等价，统一按无符号字节计算。TEA 等其它版本
+ * 直接走线性回退，不影响正确性。 */
+static uint32_t hash_legacy(const char*name){
+ uint32_t hash0=0x12a3fe2du,hash1=0x37abe8f9u;
+ for(const unsigned char*p=(const unsigned char*)name;*p;p++){
+  uint32_t hash=hash1+(hash0^((uint32_t)*p*7152373u));
+  if(hash&0x80000000u)hash-=0x7fffffffu;
+  hash1=hash0;hash0=hash;
+ }
+ return hash0<<1;
+}
+#define HM4_F(x,y,z) ((z)^((x)&((y)^(z))))
+#define HM4_G(x,y,z) (((x)&(y))+(((x)^(y))&(z)))
+#define HM4_H(x,y,z) ((x)^(y)^(z))
+#define HM4_ROUND(f,a,b,c,d,x,s) do{a+=f(b,c,d)+(x);a=(a<<(s))|(a>>(32-(s)));}while(0)
+static void half_md4(uint32_t buf[4],const uint32_t in[8]){
+ uint32_t a=buf[0],b=buf[1],c=buf[2],d=buf[3];
+ HM4_ROUND(HM4_F,a,b,c,d,in[0]+0u,3);
+ HM4_ROUND(HM4_F,d,a,b,c,in[1]+0u,7);
+ HM4_ROUND(HM4_F,c,d,a,b,in[2]+0u,11);
+ HM4_ROUND(HM4_F,b,c,d,a,in[3]+0u,19);
+ HM4_ROUND(HM4_F,a,b,c,d,in[4]+0u,3);
+ HM4_ROUND(HM4_F,d,a,b,c,in[5]+0u,7);
+ HM4_ROUND(HM4_F,c,d,a,b,in[6]+0u,11);
+ HM4_ROUND(HM4_F,b,c,d,a,in[7]+0u,19);
+ HM4_ROUND(HM4_G,a,b,c,d,in[1]+0x5a827999u,3);
+ HM4_ROUND(HM4_G,d,a,b,c,in[3]+0x5a827999u,5);
+ HM4_ROUND(HM4_G,c,d,a,b,in[5]+0x5a827999u,9);
+ HM4_ROUND(HM4_G,b,c,d,a,in[7]+0x5a827999u,13);
+ HM4_ROUND(HM4_G,a,b,c,d,in[0]+0x5a827999u,3);
+ HM4_ROUND(HM4_G,d,a,b,c,in[2]+0x5a827999u,5);
+ HM4_ROUND(HM4_G,c,d,a,b,in[4]+0x5a827999u,9);
+ HM4_ROUND(HM4_G,b,c,d,a,in[6]+0x5a827999u,13);
+ HM4_ROUND(HM4_H,a,b,c,d,in[3]+0x6ed9eba1u,3);
+ HM4_ROUND(HM4_H,d,a,b,c,in[7]+0x6ed9eba1u,9);
+ HM4_ROUND(HM4_H,c,d,a,b,in[2]+0x6ed9eba1u,11);
+ HM4_ROUND(HM4_H,b,c,d,a,in[6]+0x6ed9eba1u,15);
+ HM4_ROUND(HM4_H,a,b,c,d,in[1]+0x6ed9eba1u,3);
+ HM4_ROUND(HM4_H,d,a,b,c,in[5]+0x6ed9eba1u,9);
+ HM4_ROUND(HM4_H,c,d,a,b,in[0]+0x6ed9eba1u,11);
+ HM4_ROUND(HM4_H,b,c,d,a,in[4]+0x6ed9eba1u,15);
+ buf[0]+=a;buf[1]+=b;buf[2]+=c;buf[3]+=d;
+}
+static void str2hashbuf(const char*msg,int len,uint32_t*buf,int num){
+ uint32_t pad=(uint32_t)len|((uint32_t)len<<8);
+ pad|=pad<<16;
+ uint32_t val=pad;
+ if(len>num*4)len=num*4;
+ for(int i=0;i<len;i++){
+  val=(uint32_t)(unsigned char)msg[i]+(val<<8);
+  if((i%4)==3){*buf++=val;val=pad;num--;}
+ }
+ if(--num>=0)*buf++=val;
+ while(--num>=0)*buf++=pad;
+}
+static uint32_t hash_half_md4(const char*name){
+ uint32_t buf[4]={0x67452301u,0xefcdab89u,0x98badcfeu,0x10325476u};
+ const char*p=name;
+ int len=(int)strlen(name);
+ while(len>0){
+  uint32_t in[8];
+  str2hashbuf(p,len,in,8);
+  half_md4(buf,in);
+  len-=32;p+=32;
+ }
+ return buf[1]&~1u; /* ext2fs_dirhash 返回 major & ~1 */
+}
+/* 在 dx 块内按 hash 选出最后一个边界不超过目标的分桶。entries[0] 与
+ * countlimit 重叠（limit/count 两个 16 位字段），因此只比较 1..count-1。 */
+static uint32_t dx_pick(const uint8_t*buf,uint32_t info,uint32_t block_size,uint32_t hash,uint32_t*count_out){
+ uint32_t limit=u16(buf+info),count=u16(buf+info+2);
+ if(!count||count>limit)return 0;
+ if((uint64_t)info+(uint64_t)count*8u>block_size)return 0;
+ uint32_t lo=0,hi=count-1;
+ while(lo<hi){
+  uint32_t mid=(lo+hi+1u)/2u;
+  if(u32(buf+info+mid*8u)<=hash)lo=mid;else hi=mid-1u;
+ }
+ if(count_out)*count_out=count;
+ return u32(buf+info+lo*8u+4u);
+}
+/* 递归下降：level 为当前块剩余索引层数，0 表示当前 dx 块的条目直接指向
+ * 数据块。root 用 32 字节入口偏移，非 root 的 dx_node 用 16。 */
+static int htree_walk(SfFsVolume*v,const Ext2Node*dir,uint64_t logical,uint32_t info,
+                      unsigned level,uint32_t hash,uint64_t*out){
+ uint32_t phys=0;
+ int r=bmap(v,dir,logical,&phys);if(r)return r;
+ if(!phys)return SF_NOT_FOUND;
+ uint8_t buf[EXT2_BLOCK_MAX];
+ r=block_read(v,phys,buf);if(r)return r;
+ uint32_t count=0;
+ uint32_t child=dx_pick(buf,info,ext2(v)->block_size,hash,&count);
+ if(!count)return SF_BAD_FORMAT;
+ if(!level){*out=child;return 0;}
+ if(level>EXT2_DX_LEVEL_MAX)return SF_BAD_FORMAT;
+ return htree_walk(v,dir,child,EXT2_DX_NODE_ENTRIES,level-1u,hash,out);
+}
+/* 在索引目录里只扫描哈希命中的那一个叶块。任何异常都返回非 0，由调用方
+ * 回退到线性遍历，保证坏索引不会导致查找失败或越界。 */
+static int dir_lookup_indexed(SfFsVolume*v,const Ext2Node*dir,const char*name,uint32_t*out){
+ uint32_t phys=0;
+ int r=bmap(v,dir,0,&phys);if(r)return r;
+ if(!phys)return SF_NOT_FOUND;
+ uint8_t root[EXT2_BLOCK_MAX];
+ r=block_read(v,phys,root);if(r)return r;
+ unsigned info_length=root[29],levels=root[30];
+ if(info_length!=8u||levels>EXT2_DX_LEVEL_MAX)return SF_BAD_FORMAT;
+ uint32_t hash;
+ if(root[28]==0u)hash=hash_legacy(name);
+ else if(root[28]==1u)hash=hash_half_md4(name);
+ else return SF_BAD_FORMAT;
+ uint64_t leaf=0;
+ r=htree_walk(v,dir,0,EXT2_DX_ROOT_ENTRIES,levels,hash,&leaf);if(r)return r;
+ uint32_t lphys=0;
+ r=bmap(v,dir,leaf,&lphys);if(r)return r;
+ if(!lphys)return SF_NOT_FOUND;
+ uint8_t buf[EXT2_BLOCK_MAX];
+ r=block_read(v,lphys,buf);if(r)return r;
+ size_t want=strlen(name);
+ for(uint32_t off=0;off+8u<=ext2(v)->block_size;){
+  uint32_t rec=u16(buf+off+4);
+  if(rec<8u||off+rec>ext2(v)->block_size)return SF_BAD_FORMAT;
+  if(u32(buf+off)){
+   unsigned nlen=buf[off+6];
+   if(nlen+8u>rec)return SF_BAD_FORMAT;
+   if(nlen==want&&!memcmp(buf+off+8,name,want)){*out=u32(buf+off);return 0;}
+  }
+  off+=rec;
+ }
+ return SF_NOT_FOUND;
+}
 static int dir_lookup(SfFsVolume*v,const Ext2Node*dir,const char*name,uint32_t*out){
+ SfExt2*e=ext2(v);
+ /* 已索引目录先用 htree 命中单个叶块；未命中或结构异常都回退线性遍历，
+  * 因此索引只是加速，不是正确性的前提。 */
+ if(e->dir_index&&(dir->flags&EXT2_INDEX_FL)&&(dir->mode&EXT2_S_IFMT)==EXT2_S_IFDIR){
+  int r=dir_lookup_indexed(v,dir,name,out);
+  if(!r)return 0;
+ }
  LookupCtx l={name,0};
  int r=dir_iterate(v,dir,lookup_visit,&l);
  if(r==1){*out=l.ino;return 0;}
  return r?r:SF_NOT_FOUND;
-}
-/* 不解析符号链接的路径走查：base 由调用方保证已经规范化且不含链接。
+}/* 不解析符号链接的路径走查：base 由调用方保证已经规范化且不含链接。
  * 仅供解析器处理 ".." 时把目录路径重新定位到 inode。 */
 static int plain_resolve(SfFsVolume*v,const char*path,Ext2Node*out){
  int r=inode_read(v,2,out);if(r)return r;
@@ -578,6 +723,7 @@ static int inode_write(SfFsVolume*v,const Ext2Node*n){
  put16(in,n->mode);put16(in+2,n->uid);put32(in+4,(uint32_t)n->size);
  put32(in+8,n->atime);put32(in+12,n->ctime);put32(in+16,n->mtime);
  put16(in+24,n->gid);put16(in+26,n->links);put32(in+28,n->sectors);
+ put32(in+32,n->flags);
  memcpy(in+40,n->block,60);
  put32(in+108,(uint32_t)(n->size>>32));
  return sf_fs_dev_write(&v->dev,lba,sector);
@@ -799,6 +945,9 @@ static void dirent_put(uint8_t*buf,uint32_t off,uint32_t rec,uint32_t ino,const 
 }
 static int dir_insert(SfFsVolume*v,Ext2Node*dir,const char*name,uint32_t ino,unsigned type){
  SfExt2*e=ext2(v);
+ /* 写入会改变目录内容但不维护 htree 索引：清除索引标志，目录退回线性
+  * 扫描。块 0 的索引字节仍藏在 ".." 的 rec_len 内，对线性遍历不可见。 */
+ if(dir->flags&EXT2_INDEX_FL){dir->flags&=~EXT2_INDEX_FL;dir->dirty=1;}
  unsigned nlen=(unsigned)strlen(name);
  uint32_t need=dir_need(nlen);
  if(!dir->size||dir->size%e->block_size)return SF_BAD_FORMAT;
@@ -840,6 +989,8 @@ static int dir_insert(SfFsVolume*v,Ext2Node*dir,const char*name,uint32_t ino,uns
 }
 static int dir_remove(SfFsVolume*v,Ext2Node*dir,const char*name){
  SfExt2*e=ext2(v);
+ /* 同 dir_insert：移除名字后索引不再完整，清除标志退回线性目录。 */
+ if(dir->flags&EXT2_INDEX_FL){dir->flags&=~EXT2_INDEX_FL;dir->dirty=1;}
  size_t want=strlen(name);
  uint64_t blocks=(dir->size+e->block_size-1)/e->block_size;
  uint8_t buf[EXT2_BLOCK_MAX];
@@ -1246,6 +1397,7 @@ static int ext2_link(SfFsVolume*v,const char*existing,const char*newpath){
   inode_write(v,&node);
   return r;
  }
+ if(parent.dirty)return inode_write(v,&parent);
  return 0;
 }
 /* 符号链接：目标不超过 60 字节时内联到 i_block（fast symlink），更长的目标
@@ -1298,6 +1450,7 @@ static int ext2_symlink(SfFsVolume*v,const char*target,const char*linkpath){
  }
  if(!r)r=inode_write(v,&node);
  if(!r)r=dir_insert(v,&parent,leaf,ino,EXT2_FT_SYMLINK);
+ if(!r&&parent.dirty)r=inode_write(v,&parent);
  if(r){
   if(node.sectors)node_free_all(v,&node);
   inode_free(v,ino);
@@ -1398,7 +1551,8 @@ static int ext2_fsync(SfFsVolume*v,const char*path){
 
 const SfFsOps sf_ext2_ops={
  .name="ext2",.id=SF_FS_FORMAT_EXT2,
- .caps=SF_FS_CAP_POSIX_MODE|SF_FS_CAP_HARDLINK|SF_FS_CAP_SPARSE|SF_FS_CAP_SYMLINK,
+ .caps=SF_FS_CAP_POSIX_MODE|SF_FS_CAP_HARDLINK|SF_FS_CAP_SPARSE|SF_FS_CAP_SYMLINK|
+       SF_FS_CAP_DIR_INDEX,
  .state_size=sizeof(SfExt2),
  .probe=ext2_probe,.mount=ext2_mount,.unmount=ext2_unmount,
  .statfs=ext2_statfs,.getattr=ext2_getattr,.setattr=ext2_setattr,.stat=ext2_stat,
