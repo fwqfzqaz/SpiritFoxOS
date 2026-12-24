@@ -20,7 +20,7 @@ static uint8_t disk[DISK_BYTES];
 static uint8_t expected_b[BIG_BYTES];
 static uint8_t expected_c[HUGE_BYTES];
 static uint8_t payload[PAYLOAD_BYTES];
-static unsigned checks;
+static unsigned checks,reads;
 static uint8_t pool_memory[12][256];
 static SfFsPool pools[12];
 static unsigned pool_next;
@@ -36,7 +36,7 @@ static SfFsPool*new_pool(void){
 static int dev_read(void*context,uint64_t lba,uint8_t out[512]){
  (void)context;
  if(lba>=DISK_SECTORS)return SF_INVALID;
- memcpy(out,disk+lba*512,512);
+ reads++;memcpy(out,disk+lba*512,512);
  return 0;
 }
 static int dev_write(void*context,uint64_t lba,const uint8_t in[512]){
@@ -412,6 +412,37 @@ int main(void){
  /* 重新写入后保留到主 e2fsck，验证三级间接 inode 本身的一致性。 */
  CHECK(sf_fs_write(&volume,"/boot/sparse.bin",far,"Z",1)==1);
  CHECK(!sf_fs_stat(&volume,"/boot/sparse.bin",&st)&&st.bytes==far+1);
+
+ /* 10d. 部分截断按指针树裁剪：保留直接/单级间接与双级间接的前半段，
+  * 整棵释放双级后半段与三级子树，不再按文件大小逐块扫描。 */
+ SfFsStatFs cut_base;
+ CHECK(!sf_fs_statfs(&volume,&cut_base));
+ CHECK(!sf_fs_create(&volume,"/boot/cut.bin",0));
+ CHECK(sf_fs_write(&volume,"/boot/cut.bin",0,"A",1)==1);
+ CHECK(sf_fs_write(&volume,"/boot/cut.bin",100ull*4096ull,"B",1)==1);
+ CHECK(sf_fs_write(&volume,"/boot/cut.bin",1036ull*4096ull,"C",1)==1);
+ CHECK(sf_fs_write(&volume,"/boot/cut.bin",1636ull*4096ull,"E",1)==1);
+ CHECK(sf_fs_write(&volume,"/boot/cut.bin",far,"D",1)==1);
+ SfFsStatFs cut_before;
+ CHECK(!sf_fs_statfs(&volume,&cut_before));
+ reads=0;
+ CHECK(!sf_fs_truncate(&volume,"/boot/cut.bin",1200ull*4096ull));
+ /* 旧实现会从 1200 扫到 5 GiB 的块索引；新实现只沿已分配子树下降。 */
+ CHECK(reads<200);
+ CHECK(!sf_fs_stat(&volume,"/boot/cut.bin",&st)&&st.bytes==1200ull*4096ull);
+ SfFsStatFs cut_after;
+ CHECK(!sf_fs_statfs(&volume,&cut_after));
+ /* 释放双级间接里索引 1636 的数据块与整棵三级子树（4 块），共 5 块。 */
+ CHECK(cut_after.free_bytes-cut_before.free_bytes==5u*4096u);
+ CHECK(sf_fs_read(&volume,"/boot/cut.bin",0,back,1)==1&&back[0]=='A');
+ CHECK(sf_fs_read(&volume,"/boot/cut.bin",100ull*4096ull,back,1)==1&&back[0]=='B');
+ CHECK(sf_fs_read(&volume,"/boot/cut.bin",1036ull*4096ull,back,1)==1&&back[0]=='C');
+ CHECK(sf_fs_read(&volume,"/boot/cut.bin",1200ull*4096ull,back,4)==0);
+ CHECK(sf_fs_read(&volume,"/boot/cut.bin",1636ull*4096ull,back,4)==0);
+ CHECK(sf_fs_read(&volume,"/boot/cut.bin",far,back,1)==0);
+ CHECK(!sf_fs_unlink(&volume,"/boot/cut.bin"));
+ SfFsStatFs cut_done;
+ CHECK(!sf_fs_statfs(&volume,&cut_done)&&cut_done.free_bytes==cut_base.free_bytes);
 
  /* 11. 卸载后用只读挂载：读可用，全部写入口拒绝。 */
  CHECK(!sf_fs_unmount(&volume)&&!volume.mounted&&!volume.state);

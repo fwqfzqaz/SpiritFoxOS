@@ -800,120 +800,61 @@ static int bmap_alloc(SfFsVolume*v,Ext2Node*n,uint64_t index,uint32_t*out){
  }
  return SF_INVALID;
 }
-/* 清空某个逻辑块的指针，供截断使用。 */
-static int bmap_clear(SfFsVolume*v,Ext2Node*n,uint64_t index){
- SfExt2*e=ext2(v);
- uint32_t per=e->block_size/4u;
- uint8_t b1[EXT2_BLOCK_MAX],b2[EXT2_BLOCK_MAX],b3[EXT2_BLOCK_MAX];
- int r;
- if(index<12u){put32(n->block+index*4u,0);return 0;}
- index-=12u;
- if(index<per){
-  uint32_t block=u32(n->block+48);if(!block)return 0;
-  r=block_read(v,block,b1);if(r)return r;
-  put32(b1+(size_t)index*4u,0);
-  return block_write(v,block,b1);
- }
- index-=per;
- if(index<(uint64_t)per*per){
-  uint32_t dind=u32(n->block+52);if(!dind)return 0;
-  r=block_read(v,dind,b1);if(r)return r;
-  uint32_t ind=u32(b1+(size_t)(index/per)*4u);if(!ind)return 0;
-  r=block_read(v,ind,b2);if(r)return r;
-  put32(b2+(size_t)(index%per)*4u,0);
-  return block_write(v,ind,b2);
- }
- index-=(uint64_t)per*per;
- if(index<(uint64_t)per*per*per){
-  uint32_t tind=u32(n->block+56);if(!tind)return 0;
-  r=block_read(v,tind,b1);if(r)return r;
-  uint32_t mid=u32(b1+(size_t)(index/((uint64_t)per*per))*4u);if(!mid)return 0;
-  r=block_read(v,mid,b2);if(r)return r;
-  uint32_t leaf=u32(b2+(size_t)((index/per)%per)*4u);if(!leaf)return 0;
-  r=block_read(v,leaf,b3);if(r)return r;
-  put32(b3+(size_t)(index%per)*4u,0);
-  return block_write(v,leaf,b3);
- }
- return SF_INVALID;
-}
-static int block_empty(SfFsVolume*v,uint32_t block,int*empty){
- uint8_t buf[EXT2_BLOCK_MAX];
- int r=block_read(v,block,buf);if(r)return r;
- *empty=1;
- for(uint32_t i=0;i<ext2(v)->block_size/4u;i++)if(u32(buf+i*4u)){*empty=0;break;}
- return 0;
-}
-/* 截断后回收已空的间接块，保证 i_blocks 与实际分配一致。 */
-static int prune_indirect(SfFsVolume*v,Ext2Node*n){
- SfExt2*e=ext2(v);
- uint32_t spb=e->block_size/512u,per=e->block_size/4u;
- uint8_t b1[EXT2_BLOCK_MAX],b2[EXT2_BLOCK_MAX];
- int empty=0;
- uint32_t block=u32(n->block+48);
- int r;
- if(block){
-  r=block_empty(v,block,&empty);if(r)return r;
-  if(empty){r=block_free(v,block);if(r)return r;put32(n->block+48,0);n->sectors-=spb;n->dirty=1;}
- }
- block=u32(n->block+52);
- if(block){
-  r=block_read(v,block,b1);if(r)return r;
-  int changed=0;
-  for(uint32_t i=0;i<per;i++){
-   uint32_t child=u32(b1+i*4u);if(!child)continue;
-   r=block_empty(v,child,&empty);if(r)return r;
-   if(!empty)continue;
-   r=block_free(v,child);if(r)return r;
-   put32(b1+i*4u,0);n->sectors-=spb;changed=1;
-  }
-  if(changed){r=block_write(v,block,b1);if(r)return r;}
-  int any=0;
-  for(uint32_t i=0;i<per;i++)if(u32(b1+i*4u)){any=1;break;}
-  if(!any){r=block_free(v,block);if(r)return r;put32(n->block+52,0);n->sectors-=spb;n->dirty=1;}
- }
- block=u32(n->block+56);
- if(block){
-  r=block_read(v,block,b1);if(r)return r;
-  int changed=0;
-  for(uint32_t i=0;i<per;i++){
-   uint32_t mid=u32(b1+i*4u);if(!mid)continue;
-   r=block_read(v,mid,b2);if(r)return r;
-   int mchanged=0;
-   for(uint32_t j=0;j<per;j++){
-    uint32_t leaf=u32(b2+j*4u);if(!leaf)continue;
-    r=block_empty(v,leaf,&empty);if(r)return r;
-    if(!empty)continue;
-    r=block_free(v,leaf);if(r)return r;
-    put32(b2+j*4u,0);n->sectors-=spb;mchanged=1;
-   }
-   if(mchanged){r=block_write(v,mid,b2);if(r)return r;}
-   int many=0;
-   for(uint32_t j=0;j<per;j++)if(u32(b2+j*4u)){many=1;break;}
-   if(!many){
-    r=block_free(v,mid);if(r)return r;
-    put32(b1+i*4u,0);n->sectors-=spb;changed=1;
-   }
-  }
-  if(changed){r=block_write(v,block,b1);if(r)return r;}
-  int any=0;
-  for(uint32_t i=0;i<per;i++)if(u32(b1+i*4u)){any=1;break;}
-  if(!any){r=block_free(v,block);if(r)return r;put32(n->block+56,0);n->sectors-=spb;n->dirty=1;}
- }
- return 0;
-}
 /* 按指针树释放数据块：depth 为子树层数（0=直接数据指针，1/2 逐级向下）。
- * 只访问已分配的块，稀疏文件的删除与整文件清空不会退化成按文件大小扫描。 */
-static int free_data_tree(SfFsVolume*v,uint32_t block,unsigned depth){
+ * 只访问已分配的块，稀疏文件的删除与整文件清空不会退化成按文件大小扫描。
+ * freed 计入被释放的数据块与指针块，供 i_blocks 同步。 */
+static int free_data_tree_count(SfFsVolume*v,uint32_t block,unsigned depth,uint64_t*freed){
  if(!block)return 0;
  uint8_t buf[EXT2_BLOCK_MAX];
  int r=block_read(v,block,buf);if(r)return r;
  for(uint32_t i=0;i<ext2(v)->block_size/4u;i++){
   uint32_t child=u32(buf+i*4u);if(!child)continue;
-  if(!depth)r=block_free(v,child);
-  else r=free_data_tree(v,child,depth-1);
+  if(!depth){r=block_free(v,child);if(!r&&freed)(*freed)++;}
+  else r=free_data_tree_count(v,child,depth-1,freed);
   if(r)return r;
  }
- return block_free(v,block);
+ r=block_free(v,block);if(!r&&freed)(*freed)++;
+ return r;
+}
+static int free_data_tree(SfFsVolume*v,uint32_t block,unsigned depth){
+ return free_data_tree_count(v,block,depth,0);
+}
+/* 部分截断：只沿已分配的指针树下降。entry_base 是当前指针块第一个条目对应
+ * 的数据块索引，depth 为指针层数（1=单级间接，2=双级，3=三级）。索引 >=keep
+ * 的子树整棵释放，整棵在 keep 之前的子树直接跳过，只有跨越边界的子树才递归。
+ * 本块自身不释放：返回 *empty=1 时由调用方清空 inode 指针并 block_free。 */
+static int truncate_indirect(SfFsVolume*v,uint32_t block,unsigned depth,uint64_t entry_base,
+                             uint64_t keep,uint64_t*freed,int*empty){
+ SfExt2*e=ext2(v);
+ uint32_t per=e->block_size/4u;
+ uint64_t span=1;
+ for(unsigned i=1;i<depth;i++)span*=per;
+ uint8_t buf[EXT2_BLOCK_MAX];
+ int r=block_read(v,block,buf);if(r)return r;
+ int changed=0,any=0;
+ for(uint32_t i=0;i<per;i++){
+  uint32_t child=u32(buf+i*4u);if(!child)continue;
+  uint64_t base=entry_base+(uint64_t)i*span;
+  if(base>=keep){
+   /* 整个子树的索引都在 keep 之后：按树释放。depth==1 时 child 是数据块。 */
+   if(depth==1){r=block_free(v,child);if(!r)(*freed)++;}
+   else r=free_data_tree_count(v,child,depth-2,freed);
+   if(r)return r;
+   put32(buf+i*4u,0);changed=1;
+   continue;
+  }
+  if(base+span<=keep){any=1;continue;} /* 整个子树都保留 */
+  /* 跨边界：只有 depth>=2 时才可能落到这里。 */
+  int child_empty=0;
+  r=truncate_indirect(v,child,depth-1,base,keep,freed,&child_empty);if(r)return r;
+  if(child_empty){
+   r=block_free(v,child);if(r)return r;
+   (*freed)++;put32(buf+i*4u,0);changed=1;
+  }else any=1;
+ }
+ if(changed&&any){r=block_write(v,block,buf);if(r)return r;}
+ *empty=any?0:1;
+ return 0;
 }
 /* 释放全部数据块与指针树并清空 i_block；调用方负责尺寸字段。
  * fast symlink 的 i_block 内联的是目标文本而不是块号，必须原样清零跳过。 */
@@ -1261,7 +1202,6 @@ static int ext2_truncate(SfFsVolume*v,const char*path,uint64_t bytes){
    r=node_free_data_all(v,&n);if(r)return r;
    return inode_write(v,&n);
   }
-  uint64_t old_blocks=(n.size+e->block_size-1)/e->block_size;
   uint64_t keep=(bytes+e->block_size-1)/e->block_size;
   n.size=bytes;n.dirty=1;
   /* 先发布更小的尺寸：崩溃时最多留下不可达的已分配块，而不是让 inode
@@ -1278,15 +1218,33 @@ static int ext2_truncate(SfFsVolume*v,const char*path,uint64_t bytes){
     r=block_write(v,phys,buf);if(r)return r;
    }
   }
-  for(uint64_t index=keep;index<old_blocks;index++){
-   uint32_t phys=0;
-   r=bmap(v,&n,index,&phys);if(r)return r;
-   if(!phys)continue;
-   r=bmap_clear(v,&n,index);if(r)return r;
-   r=block_free(v,phys);if(r)return r;
-   n.sectors-=spb;
+  /* 按指针树裁剪：只访问已分配的子树，稀疏文件的部分截断不再按文件大小
+   * 逐块扫描。keep 是保留的数据块数（向上取整）。 */
+  uint64_t freed=0;
+  for(unsigned i=0;i<12;i++){
+   uint32_t blk=u32(n.block+i*4u);
+   if(!blk||(uint64_t)i<keep)continue;
+   r=block_free(v,blk);if(r)return r;
+   freed++;put32(n.block+i*4u,0);n.dirty=1;
   }
-  r=prune_indirect(v,&n);if(r)return r;
+  uint32_t per=e->block_size/4u;
+  uint64_t base=12;
+  for(unsigned level=1;level<=3;level++){
+   uint32_t off=44u+level*4u; /* 48/52/56：单/双/三级间接 */
+   uint32_t blk=u32(n.block+off);
+   if(blk){
+    int empty=0;
+    r=truncate_indirect(v,blk,level,base,keep,&freed,&empty);if(r)return r;
+    if(empty){
+     r=block_free(v,blk);if(r)return r;
+     freed++;put32(n.block+off,0);n.dirty=1;
+    }
+   }
+   base+=(level==1)?per:(level==2)?(uint64_t)per*per:(uint64_t)per*per*per;
+  }
+  uint64_t used=freed*spb;
+  n.sectors=used>n.sectors?0u:(uint32_t)(n.sectors-used);
+  n.dirty=1;
  }else{
   /* 扩大只改大小，空洞读取补零，真正写入时再分配块。 */
   if(bytes>0x7FFFFFFFull){

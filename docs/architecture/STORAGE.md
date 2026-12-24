@@ -187,7 +187,9 @@ FAT32 是第一个驱动（`SF_FS_FORMAT_FAT32=4`，`services/fat32.c`，`state_
   120 组“不崩溃、不挂死、错误码白名单”的 fuzz-lite 检查；
 - 支持稀疏文件与 >2 GiB 的大文件（`caps` 含 `SF_FS_CAP_SPARSE`）：空洞不分配
   块、读取补零，写入超过 2 GiB 时按需置 `s_feature_ro_compat.LARGE_FILE`；
-  删除与 `truncate(…,0)` 按指针树释放，稀疏文件不按大小逐块扫描；
+  删除、整体清空与部分截断都按指针树处理：部分截断只沿已分配子树下降，
+  整棵在保留边界之后的子树直接释放、整棵在边界之前的子树跳过，只有跨越
+  边界的子树才递归，稀疏文件不再按文件大小逐块扫描；
 - 支持硬链接：`link` 让两个名字共享 inode，`i_links_count` 大于 1 时
   `unlink`/rename 覆盖只减计数、不释放数据，最后一个名字消失才回收；
   目录不能硬链接，`caps` 声明 `SF_FS_CAP_HARDLINK`；
