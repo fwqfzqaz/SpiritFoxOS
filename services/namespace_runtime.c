@@ -269,3 +269,11 @@ int sf_nsv_slot_info(unsigned slot,char*path,size_t capacity,uint64_t*bytes){
  if(bytes){SfFsStat st;int r=sf_fs_stat(&service.volume,service.paths[slot],&st);if(r)return r;*bytes=st.bytes;}
  return 0;
 }
+/* 槽位属性：按槽保存的卷内路径查询驱动，把 inode 的 mode/uid/gid/links 与
+ * atime/mtime/ctime 原样交给调用方。命名空间的线上 ABI 仍是 32 字节
+ * SfFileStat，因此时间戳只在进程内暴露，不改变已发布的协议布局。 */
+int sf_nsv_slot_attr(unsigned slot,SfFsAttr*out){
+ if(!service.volume.mounted)return SF_DEVICE_GONE;
+ if(!slot_ok(slot)||!out)return SF_INVALID;
+ return sf_fs_getattr(&service.volume,service.paths[slot],out);
+}

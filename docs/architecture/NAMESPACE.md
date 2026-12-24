@@ -326,3 +326,14 @@ root 可执行 `file-peer-test`：由独立签名 `foreigncap.sfmod` 在活着�
 验收：`test_namespace_ext2` 47 项覆盖 chmod/chown 落盘与只读拒绝，并校验写后
 `e2fsck -fn`；`test_namespace_mutations` 331 项与 `test_namespace_fat32` 36 项确认
 无后端与 FAT 路径行为不变。
+
+## 卷内属性与时间戳查询（2026-12-24）
+
+`namespace_runtime` 增加进程内接口 `sf_nsv_slot_attr(slot,SfFsAttr*)`：按槽位保存
+的卷内路径直接调用 `sf_fs_getattr`，返回驱动的 `mode/uid/gid/links` 与
+`atime/mtime/ctime`。已经发布的线上 ABI 仍是固定 32 字节 `SfFileStat`，不含时间
+戳，因此该接口不改变协议布局，供同一进程内的服务与诊断使用；应用侧的 POSIX
+时间暴露留待 ABI 扩展。只读挂载与 FAT32（时间为 0）都不影响查询本身。
+
+验收：`test_namespace_ext2` 57 项，在创建、chmod/chown、写入、rename 后分别断言
+mode/uid/gid/links 与三个时间戳来自驱动 inode，并确认无效槽位返回 `SF_INVALID`。

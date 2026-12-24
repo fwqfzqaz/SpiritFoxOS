@@ -17,4 +17,7 @@ int sf_nsv_faulted(void);
 int sf_nsv_find(const char*path);
 long sf_nsv_slot_read(unsigned slot,uint64_t offset,void*out,size_t bytes);
 int sf_nsv_slot_info(unsigned slot,char*path,size_t capacity,uint64_t*bytes);
+/* 槽位属性：直接转调驱动 getattr，额外给出 atime/mtime/ctime 与 links。
+ * 线上协议仍是固定 32 字节 SfFileStat，时间戳只在进程内可见。 */
+int sf_nsv_slot_attr(unsigned slot,SfFsAttr*out);
 #endif

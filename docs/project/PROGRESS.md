@@ -2,6 +2,18 @@
 
 更新日期：2026-12-24（Asia/Shanghai）。
 
+## 多文件系统框架 F2 属性查询里程碑（2026-12-24）
+
+- `namespace_runtime` 增加 `sf_nsv_slot_attr(slot,SfFsAttr*)`：按槽位路径转调
+  `sf_fs_getattr`，把驱动的 `mode/uid/gid/links` 与 `atime/mtime/ctime` 暴露给
+  同一进程内的服务与测试。线上协议仍是固定 32 字节 `SfFileStat`，不改变 ABI。
+- 测试：`test_namespace_ext2` 增至 57 项，用可控墙钟在创建、chmod/chown、
+  写入与 rename 后分别校验槽位属性与驱动 inode 一致（含 links、relatime 下
+  atime 不刷新），并验证无效槽位返回 `SF_INVALID`；`test_namespace_fat32` 36、
+  `test_ext2` 498 保持通过。
+- 仍待完成：应用侧 POSIX/Linux `stat` 的时间戳暴露（需要扩展协议或新增只读
+  查询入口）、时区处理。
+
 ## 多文件系统框架 F2 符号链接里程碑（2026-12-24）
 
 - `SfFsOps` 增加 `symlink(target,linkpath)` / `readlink(path,out,size)` 与便捷

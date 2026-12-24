@@ -23,7 +23,10 @@ static int dev_write(void*c,uint64_t lba,const uint8_t in[512]){
  (void)c;if(lba>=SECTORS)return SF_INVALID;memcpy(store+lba*512,in,512);return 0;
 }
 static int dev_flush(void*c){(void)c;return 0;}
-static SfFsDev device(void){SfFsDev d={dev_read,dev_write,dev_flush,0,SECTORS};return d;}
+/* 可控墙钟：命名空间运行时通过驱动 getattr 暴露的时间戳应与此一致。 */
+static uint64_t wall=1700000000ull;
+static uint64_t test_now(void*c){(void)c;return wall;}
+static SfFsDev device(void){SfFsDev d={dev_read,dev_write,dev_flush,0,SECTORS,0,0,test_now};return d;}
 static int64_t root_reply(void*context,SfMessage*m){
  (void)context;m->length=0;m->status=0;
  switch(m->h.opcode){
@@ -73,14 +76,28 @@ int main(void){
  CHECK(!sf_nsc_create(&client,"/disk/docs",NODE_DIR,0,0,0,0755));
  CHECK(!sf_nsc_create(&client,"/disk/docs/note.txt",NODE_FILE,0,0,0,0600));
  SfFsAttr attr;
- CHECK(!sf_fs_getattr(&view,"/docs/note.txt",&attr)&&attr.mode==0600u);
+ CHECK(!sf_fs_getattr(&view,"/docs/note.txt",&attr)&&attr.mode==0600u&&attr.mtime==wall);
+ /* 槽位查询把驱动的时间戳/links 交给命名空间运行时。 */
+ int note_slot=sf_nsv_find("/docs/note.txt");
+ CHECK(note_slot>0);
+ SfFsAttr nsattr;
+ CHECK(!sf_nsv_slot_attr((unsigned)note_slot,&nsattr));
+ CHECK(nsattr.kind==SF_FS_KIND_FILE&&nsattr.mode==0600u&&nsattr.links==1);
+ CHECK(nsattr.atime==wall&&nsattr.mtime==wall&&nsattr.ctime==wall);
  /* chmod/chown 走命名空间控制通道并真正落到 inode。 */
+ wall+=100;
  CHECK(!sf_nsc_assign(&client,"/disk/docs/note.txt",42,42,0640));
  CHECK(!sf_fs_getattr(&view,"/docs/note.txt",&attr));
- CHECK(attr.mode==0640u&&attr.uid==42&&attr.gid==42);
+ CHECK(attr.mode==0640u&&attr.uid==42&&attr.gid==42&&attr.ctime==wall);
+ wall+=100;
  int file=sf_nsc_open(&client,42,"/","/disk/docs/note.txt",OPEN_READ|OPEN_WRITE,0,0);
  CHECK(file>0&&sf_nsc_write(&client,42,(uint32_t)file,"hello",5)==5&&!sf_nsc_close(&client,42,(uint32_t)file));
  CHECK(disk_has("/docs/note.txt","hello",5));
+ CHECK(!sf_nsv_slot_attr((unsigned)note_slot,&nsattr));
+ CHECK(nsattr.mode==0640u&&nsattr.uid==42&&nsattr.gid==42&&nsattr.links==1);
+ CHECK(nsattr.mtime==wall&&nsattr.ctime==wall);
+ CHECK(nsattr.atime==1700000000ull); /* relatime：不足一天不刷新 atime */
+ CHECK(sf_nsv_slot_attr(9999,&nsattr)==SF_INVALID);
 
  /* 4. 读回、rename 与旧路径失效。 */
  file=sf_nsc_open(&client,42,"/","/disk/docs/note.txt",OPEN_READ,0,0);
@@ -90,6 +107,8 @@ int main(void){
  CHECK(!sf_nsc_create(&client,"/disk/docs/sub",NODE_DIR,0,0,0,0755));
  CHECK(!sf_nsc_rename(&client,42,"/disk/docs/note.txt","/disk/docs/renamed.txt",0,0));
  CHECK(sf_nsc_open(&client,42,"/","/disk/docs/note.txt",OPEN_READ,0,0)==SF_NOT_FOUND);
+ /* rename 后槽位路径随节点迁移，属性查询仍指向同一个 inode。 */
+ CHECK(!sf_nsv_slot_attr((unsigned)note_slot,&nsattr)&&nsattr.size==5&&nsattr.mtime==wall);
  file=sf_nsc_open(&client,42,"/","/disk/docs/renamed.txt",OPEN_READ,0,0);CHECK(file>0);
  memset(out,0,sizeof(out));
  CHECK(sf_nsc_read(&client,42,(uint32_t)file,out,5,0,0)==5&&!memcmp(out,"hello",5)&&!sf_nsc_close(&client,42,(uint32_t)file));
