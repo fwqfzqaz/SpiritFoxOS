@@ -31,9 +31,11 @@ typedef struct {
  uint8_t uuid[16];
 } SfExt2;
 
-/* 内存中的 inode 视图：只保留解析与读写需要的字段。 */
+/* 内存中的 inode 视图：只保留解析与读写需要的字段。时间戳为 32 位 Unix 秒，
+ * 由设备视图的可选墙钟提供，缺失时保持 0。 */
 typedef struct {
  uint32_t ino,sectors;
+ uint32_t atime,ctime,mtime;
  uint16_t mode,uid,gid,links;
  uint64_t size;
  int dirty;
@@ -41,6 +43,8 @@ typedef struct {
 } Ext2Node;
 
 static SfExt2*ext2(SfFsVolume*v){return(SfExt2*)v->state;}
+/* 墙钟由设备视图提供；没有时时间戳保持 0，驱动不自行猜测时间。 */
+static uint64_t now_sec(SfFsVolume*v){return sf_fs_dev_now(&v->dev);}
 static uint32_t u16(const uint8_t*p){return(uint32_t)p[0]|((uint32_t)p[1]<<8);}
 static uint32_t u32(const uint8_t*p){return(uint32_t)p[0]|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16)|((uint32_t)p[3]<<24);}
 
@@ -124,6 +128,7 @@ static int inode_read(SfFsVolume*v,uint32_t ino,Ext2Node*out){
  out->mode=(uint16_t)u16(in);out->uid=(uint16_t)u16(in+2);
  out->size=u32(in+4);out->gid=(uint16_t)u16(in+24);out->links=(uint16_t)u16(in+26);
  out->sectors=u32(in+28);out->dirty=0;
+ out->atime=u32(in+8);out->ctime=u32(in+12);out->mtime=u32(in+16);
  if((out->mode&EXT2_S_IFMT)==EXT2_S_IFREG)out->size|=((uint64_t)u32(in+108)<<32);
  memcpy(out->block,in+40,60);
  return 0;
@@ -434,6 +439,7 @@ static int inode_write(SfFsVolume*v,const Ext2Node*n){
  r=sf_fs_dev_read(&v->dev,lba,sector);if(r)return r;
  uint8_t*in=sector+within;
  put16(in,n->mode);put16(in+2,n->uid);put32(in+4,(uint32_t)n->size);
+ put32(in+8,n->atime);put32(in+12,n->ctime);put32(in+16,n->mtime);
  put16(in+24,n->gid);put16(in+26,n->links);put32(in+28,n->sectors);
  memcpy(in+40,n->block,60);
  put32(in+108,(uint32_t)(n->size>>32));
@@ -842,6 +848,7 @@ static int ext2_getattr(SfFsVolume*v,const char*path,SfFsAttr*out){
  out->size=dir?0:n.size;
  out->mode=n.mode&0777u;out->uid=n.uid;out->gid=n.gid;
  out->links=n.links?n.links:1;
+ out->atime=n.atime;out->mtime=n.mtime;out->ctime=n.ctime;
  out->kind=dir?SF_FS_KIND_DIR:SF_FS_KIND_FILE;
  if(!v->writable||!(n.mode&0222u))out->flags|=SF_FS_ATTR_READ_ONLY;
  return 0;
@@ -855,6 +862,8 @@ static int ext2_setattr(SfFsVolume*v,const char*path,const SfFsAttr*in){
  n.mode=(uint16_t)((n.mode&EXT2_S_IFMT)|(in->mode&0777u));
  n.uid=(uint16_t)in->uid;
  n.gid=(uint16_t)in->gid;
+ uint64_t now=now_sec(v);
+ if(now)n.ctime=(uint32_t)now;
  n.dirty=1;
  return inode_write(v,&n);
 }
@@ -907,6 +916,12 @@ static long ext2_read_op(SfFsVolume*v,const char*path,uint64_t offset,void*out,s
   else{r=block_read(v,phys,buf);if(r)return r;memcpy(dst,buf+within,chunk);}
   dst+=chunk;left-=chunk;offset+=chunk;
  }
+ /* relatime：一天内重复读不写 inode，避免只读负载把元数据反复落盘。 */
+ uint64_t now=now_sec(v);
+ if(v->writable&&now&&(uint32_t)now>=n.atime+86400u){
+  n.atime=(uint32_t)now;
+  inode_write(v,&n);
+ }
  return(long)bytes;
 }
 static long ext2_write_op(SfFsVolume*v,const char*path,uint64_t offset,const void*data,size_t bytes){
@@ -935,6 +950,8 @@ static long ext2_write_op(SfFsVolume*v,const char*path,uint64_t offset,const voi
   src+=chunk;left-=chunk;position+=chunk;
  }
  if(position>n.size)n.size=position;
+ uint64_t now=now_sec(v);
+ if(now){n.mtime=(uint32_t)now;n.ctime=(uint32_t)now;}
  r=inode_write(v,&n);if(r)return r;
  return(long)bytes;
 }
@@ -945,6 +962,8 @@ static int ext2_truncate(SfFsVolume*v,const char*path,uint64_t bytes){
  if((n.mode&EXT2_S_IFMT)==EXT2_S_IFDIR)return SF_INVALID;
  if((n.mode&EXT2_S_IFMT)!=EXT2_S_IFREG)return SF_BAD_FORMAT;
  if(bytes==n.size)return 0;
+ uint64_t now=now_sec(v);
+ if(now){n.mtime=(uint32_t)now;n.ctime=(uint32_t)now;}
  SfExt2*e=ext2(v);
  uint32_t spb=e->block_size/512u;
  if(bytes<n.size){
@@ -997,6 +1016,8 @@ static int ext2_create(SfFsVolume*v,const char*path,int directory){
  node.ino=ino;
  node.mode=(uint16_t)(directory?EXT2_S_IFDIR|0755u:EXT2_S_IFREG|0644u);
  node.links=directory?2u:1u;
+ uint64_t now=now_sec(v);
+ if(now)node.atime=node.mtime=node.ctime=(uint32_t)now;
  r=inode_zero(v,ino);
  if(!r&&directory){
   uint32_t block=0;

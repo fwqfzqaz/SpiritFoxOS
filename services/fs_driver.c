@@ -89,6 +89,10 @@ int sf_fs_dev_ok(const SfFsDev*dev){
  if(dev->logical_bytes&&dev->logical_bytes!=512u)return 0;
  return 1;
 }
+uint64_t sf_fs_dev_now(const SfFsDev*dev){
+ if(!dev||!dev->now)return 0;
+ return dev->now(dev->context);
+}
 static int dev_lba(const SfFsDev*dev,uint64_t lba,uint64_t*out){
  if(!sf_fs_dev_ok(dev)||lba>=dev->sectors)return SF_INVALID;
  if(dev->base>UINT64_MAX-lba)return SF_INVALID;

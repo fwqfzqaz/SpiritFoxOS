@@ -60,8 +60,12 @@ typedef struct {
  uint64_t sectors;   /* 卷长度，单位 512 字节扇区 */
  uint64_t base;      /* 卷在底层设备中的起始扇区 */
  uint32_t logical_bytes;
+ /* 可选墙钟：返回 Unix 秒，0 表示未知。驱动只用它填写格式自带的时间戳，
+  * 不在文件系统层猜测或维护时钟。 */
+ uint64_t (*now)(void*context);
 } SfFsDev;
 int sf_fs_dev_ok(const SfFsDev*);
+uint64_t sf_fs_dev_now(const SfFsDev*);
 int sf_fs_dev_read(const SfFsDev*,uint64_t lba,uint8_t out[512]);
 int sf_fs_dev_write(const SfFsDev*,uint64_t lba,const uint8_t in[512]);
 int sf_fs_dev_flush(const SfFsDev*);
@@ -78,10 +82,12 @@ typedef struct {
  uint32_t block_bytes,flags,reserved[2];
 } SfFsStatFs;
 /* 属性：size 与目录游标一律 64 位。mode 只包含九位权限；没有 POSIX 元数据
- * 的格式把 mode/uid/gid 置 0，由命名空间 sidecar 维护。 */
+ * 的格式把 mode/uid/gid 置 0，由命名空间 sidecar 维护。时间戳为 Unix 秒，
+ * 0 表示该格式不记录（FAT32）；驱动只报告 inode 里的事实。 */
 typedef struct {
  uint64_t size;
- uint32_t mode,uid,gid,links,kind,flags,reserved;
+ uint32_t mode,uid,gid,links,kind,flags;
+ uint64_t atime,mtime,ctime;
 } SfFsAttr;
 
 typedef struct SfFsVolume SfFsVolume;

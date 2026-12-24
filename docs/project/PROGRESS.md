@@ -2,6 +2,19 @@
 
 更新日期：2026-12-24（Asia/Shanghai）。
 
+## 多文件系统框架 F2 时间戳里程碑（2026-12-24）
+
+- `SfFsDev` 增加可选墙钟回调 `now`（Unix 秒，0 表示未知）与 `sf_fs_dev_now()`；
+  `sf-fs` 用 `SYS_CLOCK_GET` 接时钟服务，服务未就绪时驱动不猜时间。
+- `SfFsAttr` 的 `reserved` 换成 `atime/mtime/ctime`；`ext2` 解析并回写 inode 的
+  `i_atime/i_ctime/i_mtime`：创建时三者同时置位，写入与截断更新 mtime/ctime，
+  `setattr` 更新 ctime，读取按 relatime（跨过一天才刷新 atime）避免读负载反复写
+  inode。FAT32 没有时间戳，保持 0。
+- 测试：`test_ext2` 增至 388 项（创建/写入/属性/relatime 的秒级断言），
+  `debugfs stat` 确认时间已写进 inode，写后 `e2fsck -fn` 零差异；
+  `test_vfs` 137、`test_namespace_ext2` 47 保持通过。
+- 仍待完成：命名空间与 ABI 暴露时间戳、目录项时间、时区处理。
+
 ## 多文件系统框架 F2 一致性里程碑 1（2026-12-24）
 
 - rename 支持 `SF_FS_RENAME_NOREPLACE`（目标已存在返回 `SF_BUSY`，不改动目标），

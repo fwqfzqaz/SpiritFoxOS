@@ -46,11 +46,14 @@ static int dev_write(void*context,uint64_t lba,const uint8_t in[512]){
  return 0;
 }
 static int dev_flush(void*context){(void)context;return 0;}
+/* 可控墙钟：驱动只用它填写时间戳，测试按需推进秒数。 */
+static uint64_t wall;
+static uint64_t test_now(void*context){(void)context;return wall;}
 
 static SfFsDev device(void){
  SfFsDev dev;memset(&dev,0,sizeof(dev));
  dev.read=dev_read;dev.write=dev_write;dev.flush=dev_flush;
- dev.context=0;dev.sectors=DISK_SECTORS;
+ dev.context=0;dev.sectors=DISK_SECTORS;dev.now=test_now;
  return dev;
 }
 static uint32_t get32(const uint8_t*p){return(uint32_t)p[0]|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16)|((uint32_t)p[3]<<24);}
@@ -69,6 +72,7 @@ static void dump_image(void){
 }
 
 int main(void){
+ wall=1700000000ull;
  /* 1. 生成夹具与镜像：两个层级的目录、空目录、小文件、跨间接块文件。 */
  const char text[]="ext2 read-only milestone\n";
  for(unsigned i=0;i<BIG_BYTES;i++)expected_b[i]=(uint8_t)(i*31u+7u);
@@ -167,7 +171,12 @@ int main(void){
  /* 7. 创建与写入：覆盖、空洞、跨块拼接、截断。 */
  CHECK(!sf_fs_create(&volume,"/etc/new.txt",0));
  CHECK(sf_fs_create(&volume,"/etc/new.txt",0)==SF_BUSY);
+ CHECK(!sf_fs_getattr(&volume,"/etc/new.txt",&attr));
+ CHECK(attr.atime==1700000000ull&&attr.mtime==1700000000ull&&attr.ctime==1700000000ull);
+ wall+=60;
  CHECK(sf_fs_write(&volume,"/etc/new.txt",0,"hello ext2 rw",13)==13);
+ CHECK(!sf_fs_getattr(&volume,"/etc/new.txt",&attr));
+ CHECK(attr.mtime==wall&&attr.ctime==wall&&attr.atime==1700000000ull);
  CHECK(sf_fs_read(&volume,"/etc/new.txt",0,back,13)==13&&!memcmp(back,"hello ext2 rw",13));
  CHECK(sf_fs_write(&volume,"/etc/new.txt",6,"EXT2",4)==4);
  CHECK(sf_fs_read(&volume,"/etc/new.txt",0,back,16)==13&&!memcmp(back,"hello EXT2 rw",13));
@@ -267,9 +276,21 @@ int main(void){
  SfFsAttr change;
  memset(&change,0,sizeof(change));
  change.mode=0600;change.uid=7;change.gid=5;
+ wall+=60;
  CHECK(!sf_fs_setattr(&volume,"/etc/mode.txt",&change));
  CHECK(!sf_fs_getattr(&volume,"/etc/mode.txt",&attr));
- CHECK(attr.mode==0600u&&attr.uid==7&&attr.gid==5);
+ CHECK(attr.mode==0600u&&attr.uid==7&&attr.gid==5&&attr.ctime==wall);
+ /* relatime：不足一天不更新时间，跨过一天后读取刷新 atime。 */
+ uint64_t atime_before=attr.atime;
+ wall+=3600;
+ CHECK(sf_fs_read(&volume,"/etc/mode.txt",0,back,1)==0);
+ CHECK(!sf_fs_getattr(&volume,"/etc/mode.txt",&attr)&&attr.atime==atime_before);
+ wall+=86400;
+ CHECK(!sf_fs_create(&volume,"/etc/hit.txt",0));
+ CHECK(sf_fs_write(&volume,"/etc/hit.txt",0,"h",1)==1);
+ CHECK(sf_fs_read(&volume,"/etc/hit.txt",0,back,1)==1);
+ CHECK(!sf_fs_getattr(&volume,"/etc/hit.txt",&attr)&&attr.atime==wall);
+ CHECK(!sf_fs_unlink(&volume,"/etc/hit.txt"));
  change.mode=0640;change.uid=0;change.gid=0;
  CHECK(!sf_fs_setattr(&volume,"/etc/mode.txt",&change));
  CHECK(!sf_fs_getattr(&volume,"/etc/mode.txt",&attr));

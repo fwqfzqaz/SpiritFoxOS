@@ -77,9 +77,18 @@ static int sector_flush(void*context){
  r=broker_call(&m);if(r)return r;
  return (m.offset||m.mode||m.length)?SF_BAD_FORMAT:0;
 }
+/* 墙钟来自 ring 3 时钟服务；服务未就绪或返回 0 时驱动把时间戳留空，
+ * 不在文件系统层猜测时间。 */
+static uint64_t wall_now(void*context){
+ (void)context;
+ SfClockTime clock;
+ if(sf_sys(SYS_CLOCK_GET,SF_CLOCK_REALTIME,(uint64_t)(uintptr_t)&clock,0))return 0;
+ return clock.seconds;
+}
 static SfFsDev disk_dev(void){
  SfFsDev dev;dev.read=sector_read;dev.write=sector_write;dev.flush=sector_flush;
- dev.context=0;dev.sectors=capacity/512;dev.base=0;dev.logical_bytes=512;return dev;
+ dev.context=0;dev.sectors=capacity/512;dev.base=0;dev.logical_bytes=512;
+ dev.now=wall_now;return dev;
 }
 static SfFsDev volume_dev(uint64_t base,uint64_t sectors){
  SfFsDev dev=disk_dev();dev.base=base;dev.sectors=sectors;return dev;
