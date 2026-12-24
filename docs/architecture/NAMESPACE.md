@@ -314,3 +314,15 @@ root 可执行 `file-peer-test`：由独立签名 `foreigncap.sfmod` 在活着�
 发送 64 次附加端点，逐次验证 Root 占用仅含一个临时控制端点，结束后回到原值。该模块
 使用既有服务端点授权，不能作为普通应用运行；失败路径有界终止探针并撤销控制端点。
 实际覆盖及完整/发布/托管状态见 PROGRESS 与 TESTING。
+
+## 卷内 POSIX 元数据传播（2026-12-24）
+
+`SfNsDirBackend` 增加 `assign` 钩子：`sf_ns_assign` 先对卷节点调用后端，成功后再
+更新命名空间节点表，避免磁盘与节点表各说一套。`namespace_runtime` 的
+`volume_assign` 只处理 `/disk` 前缀，把 chmod/chown 转成 `sf_fs_setattr`；只读挂载
+返回 `SF_READ_ONLY`。驱动声明 `SF_FS_CAP_POSIX_MODE` 时（ext2）mode/uid/gid 直接
+写入 inode；FAT32 没有该能力，钩子返回成功但只改 sidecar，权限事实来源仍是节点表。
+
+验收：`test_namespace_ext2` 47 项覆盖 chmod/chown 落盘与只读拒绝，并校验写后
+`e2fsck -fn`；`test_namespace_mutations` 331 项与 `test_namespace_fat32` 36 项确认
+无后端与 FAT 路径行为不变。

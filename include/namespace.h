@@ -33,6 +33,8 @@ typedef struct {
  int(*create)(void*,const char*,int,uint32_t,unsigned,uint32_t*);
  int(*remove)(void*,const char*,int,uint32_t);
  int(*rename)(void*,const char*,const char*,uint32_t);
+ /* assign() 把 chmod/chown 传播到卷；缺省时只改命名空间节点表。 */
+ int(*assign)(void*,const char*,uint32_t,uint32_t,unsigned);
  void*context;
 } SfNsDirBackend;
 /* One service-owned instance per process; initialise explicitly before use. */

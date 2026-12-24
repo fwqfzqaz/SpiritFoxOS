@@ -19,8 +19,8 @@
 > 宿主 `test_ext2` 368 项通过且写后镜像经 `e2fsck -fn` 零差异。
 > 剩余差距：命名空间 4096 路径与动态节点表、协议分块、1 MiB 级共享缓冲与 DMA
 > 环形队列（运行读写当前仍受 4 KiB 消息体约束）、每卷缓存与并发锁、`/persist`
-> 切到 GPT 分区（随 F2）、chmod/chown 向卷传播、100 GiB/100k 文件验收，以及
-> 原子 rename、事务提交与 fsync；`test_namespace_ext2` 已通过。真实行为以
+> 切到 GPT 分区（随 F2）、100 GiB/100k 文件验收，以及
+> 原子 rename、事务提交与 fsync；`test_namespace_ext2` 与 chmod/chown 传播已通过。真实行为以
 > [存储协议](../architecture/STORAGE.md) 为准。
 
 本文回答一个问题：SpiritFoxOS 如何从当前“单一 FAT32 + 固定双卷”演进为接近真实生产环境的多文件系统平台，同时避免每增加一种格式就重写一次命名空间、持久化与 ABI。

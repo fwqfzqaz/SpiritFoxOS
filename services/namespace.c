@@ -7,6 +7,7 @@ static int rw_dir(const SfNode*x){return x&&x->type==NODE_DIR&&rw_node(x);}
 void sf_ns_dir_backend(SfNamespace*n,const SfNsDirBackend*b){
  if(!n)return;
  n->dir_create=b?b->create:0;n->dir_remove=b?b->remove:0;n->dir_rename=b?b->rename:0;
+ n->dir_assign=b?b->assign:0;
  n->dir_context=b?b->context:0;
 }
 static int path_utf8(const uint8_t*p){while(*p){uint32_t c=*p++;if(c<32)return 0;if(c<128)continue;unsigned k;uint32_t min;if(c>=0xc2&&c<=0xdf){k=1;c&=31;min=128;}else if(c>=0xe0&&c<=0xef){k=2;c&=15;min=2048;}else if(c>=0xf0&&c<=0xf4){k=3;c&=7;min=65536;}else return 0;while(k--){if((*p&192)!=128)return 0;c=(c<<6)|(*p++&63);}if(c<min||c>0x10ffff||(c>=0xd800&&c<=0xdfff))return 0;}return 1;}
@@ -120,6 +121,11 @@ int sf_ns_create_owned(SfNamespace*n,const char*p,unsigned type,int ro,uint32_t 
 }
 int sf_ns_assign(SfNamespace*n,const char*path,uint32_t uid,uint32_t gid,unsigned mode){
  if(!path_ok(path)||mode>0777)return SF_INVALID;int i=node_find(n,path);if(i<0)return i;
+ /* 卷节点先落盘再改节点表：失败时两侧保持一致。 */
+ if(rw_node(&n->nodes[i])&&n->dir_assign){
+  int r=n->dir_assign(n->dir_context,path,uid,gid,mode);
+  if(r)return r;
+ }
  n->nodes[i].owner_uid=uid;n->nodes[i].owner_gid=gid;n->nodes[i].mode=(uint16_t)(mode&0777);return 0;
 }
 /* A projection is a read-only file whose bytes are produced on every read by

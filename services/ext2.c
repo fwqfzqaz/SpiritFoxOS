@@ -851,10 +851,10 @@ static int ext2_setattr(SfFsVolume*v,const char*path,const SfFsAttr*in){
  if(!in)return SF_INVALID;
  Ext2Node n;
  int r=resolve(v,path,&n);if(r)return r;
- /* 0 表示该字段不变；type 位永远由 inode 自身决定。 */
- if(in->mode)n.mode=(uint16_t)((n.mode&EXT2_S_IFMT)|(in->mode&0777u));
- if(in->uid)n.uid=(uint16_t)in->uid;
- if(in->gid)n.gid=(uint16_t)in->gid;
+ /* 三个字段都按给定值覆盖；文件类型位永远由 inode 自身决定。 */
+ n.mode=(uint16_t)((n.mode&EXT2_S_IFMT)|(in->mode&0777u));
+ n.uid=(uint16_t)in->uid;
+ n.gid=(uint16_t)in->gid;
  n.dirty=1;
  return inode_write(v,&n);
 }

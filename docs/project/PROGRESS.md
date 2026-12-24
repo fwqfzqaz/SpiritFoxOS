@@ -1,6 +1,20 @@
 # SpiritFoxOS 实施进度
 
-更新日期：2026-12-23（Asia/Shanghai）。
+更新日期：2026-12-24（Asia/Shanghai）。
+
+## 多文件系统框架 F2 元数据传播里程碑（2026-12-24）
+
+- `SfNsDirBackend` 增加 `assign` 钩子，`sf_ns_assign` 对卷节点先落盘再改命名空间
+  节点表；`namespace_runtime` 的 `volume_assign` 把 chmod/chown 转成
+  `sf_fs_setattr`，只读挂载返回 `SF_READ_ONLY`，无 `SF_FS_CAP_POSIX_MODE` 的
+  FAT32 保持"仅改 sidecar"语义。
+- ext2 `setattr` 改为按给定值覆盖 mode/uid/gid（类型位仍由 inode 决定），
+  chmod 0000 与 chown 到 0 都能真实生效；创建路径继续传播初始 mode/uid。
+- 测试：`test_namespace_ext2` 增至 47 项（新增 chmod/chown 落盘与只读拒绝），
+  `test_ext2` 370 项（属性覆盖语义）；`test_namespace_mutations` 331、
+  `test_namespace_fat32` 36、`test_vfs` 137、`test_storage` 83 保持通过。
+- 仍待完成：原子 rename 与事务提交、时间戳、`/persist` 迁移与 100 GiB/100k
+  文件验收。
 
 ## 多文件系统框架 F2 命名空间里程碑（2026-12-23）
 

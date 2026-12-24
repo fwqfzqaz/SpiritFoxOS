@@ -254,16 +254,18 @@ int main(void){
  CHECK(!sf_fs_rmdir(&volume,"/docs/movedir"));
  CHECK(sf_fs_stat(&volume,"/docs/movedir",&st)==SF_NOT_FOUND);
 
- /* 10. POSIX 属性：mode 与 gid 可改，0 表示保持。 */
+ /* 10. POSIX 属性：mode/uid/gid 都按给定值覆盖。 */
  CHECK(!sf_fs_create(&volume,"/etc/mode.txt",0));
  SfFsAttr change;
  memset(&change,0,sizeof(change));
- change.mode=0600;
+ change.mode=0600;change.uid=7;change.gid=5;
  CHECK(!sf_fs_setattr(&volume,"/etc/mode.txt",&change));
- CHECK(!sf_fs_getattr(&volume,"/etc/mode.txt",&attr)&&attr.mode==0600u);
- change.mode=0;change.gid=5;
+ CHECK(!sf_fs_getattr(&volume,"/etc/mode.txt",&attr));
+ CHECK(attr.mode==0600u&&attr.uid==7&&attr.gid==5);
+ change.mode=0640;change.uid=0;change.gid=0;
  CHECK(!sf_fs_setattr(&volume,"/etc/mode.txt",&change));
- CHECK(!sf_fs_getattr(&volume,"/etc/mode.txt",&attr)&&attr.mode==0600u&&attr.gid==5);
+ CHECK(!sf_fs_getattr(&volume,"/etc/mode.txt",&attr));
+ CHECK(attr.mode==0640u&&attr.uid==0&&attr.gid==0);
  CHECK(!sf_fs_unlink(&volume,"/etc/mode.txt"));
  CHECK(!sf_fs_unlink(&volume,"/etc/target.txt"));
 

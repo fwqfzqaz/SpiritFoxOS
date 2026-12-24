@@ -135,8 +135,8 @@ create / unlink / rmdir / rename(flags) / flush / fsync`。
 - 能力协商取代格式名分支：上层根据 `caps` 决定能否宣称原子 rename 或 POSIX 元数据。
 - `statfs` 报告总/空闲字节（FAT32 扫描 FAT 统计空闲簇）、块大小；`getattr` 返回
   64 位大小与类型，没有 POSIX 元数据的格式把 mode/uid/gid 置 0，由命名空间 sidecar
-  维护；FAT32 的 `setattr` 明确返回 `SF_READ_ONLY`，ext2 直接改写 inode 的
-  mode/uid/gid。
+  维护；FAT32 的 `setattr` 明确返回 `SF_READ_ONLY`，ext2 按给定值改写 inode 的
+  mode/uid/gid，命名空间的 chmod/chown 经 `SfNsDirBackend.assign` 传播到卷。
 - `rename` 带 `SF_FS_RENAME_NOREPLACE / EXCHANGE` 标志；驱动不支持时必须拒绝。
 
 `include/fs_mount.h` + `services/fs_mount.c` 提供挂载表骨架：挂载点按最长前缀匹配，
@@ -177,7 +177,7 @@ FAT32 是第一个驱动（`SF_FS_FORMAT_FAT32=4`，`services/fat32.c`，`state_
   与未 clean 的卷，统一返回 `SF_BAD_FORMAT`；只读挂载（`SF_FS_MNT_READ_ONLY`）下
   所有写入口返回 `SF_READ_ONLY`；
 - `statfs` 汇总块组描述符的空闲块/inode；`getattr` 直接暴露 inode 的
-  mode/uid/gid/links；`setattr` 中值为 0 的字段表示保持不变；
+  mode/uid/gid/links；`setattr` 按给定值覆盖 mode/uid/gid，类型位由 inode 决定；
 - 镜像由 `tools/package/mkext2.py` 生成（4 KiB 块、256 字节 inode、单块组）：
 
 ```bash
@@ -196,9 +196,9 @@ python3 tools/package/mkext2.py --out build/ext2.img --size-mib 8 \
 
 命名空间运行时已在 ext2 上验证：`test_namespace_ext2`（43 项）覆盖创建/写入/
 rename/删除校验/跨目录移动/只读拒绝与重挂载可见性，`volume_create` 在驱动声明
-`SF_FS_CAP_POSIX_MODE` 时把创建 mode/uid 写入 inode。`/persist` 仍用 FAT32，
-chmod/chown 传播、原子 rename 与事务提交、时间戳、100 GiB/100k 文件验收是 F2 的
-剩余项。
+`SF_FS_CAP_POSIX_MODE` 时把创建 mode/uid 写入 inode，chmod/chown 也经
+`SfNsDirBackend.assign` 落到 inode（只读挂载拒绝）。`/persist` 仍用 FAT32，原子
+rename 与事务提交、时间戳、100 GiB/100k 文件验收是 F2 的剩余项。
 
 ## 文件系统服务（sf-fs.sfmod）
 

@@ -74,6 +74,10 @@ int main(void){
  CHECK(!sf_nsc_create(&client,"/disk/docs/note.txt",NODE_FILE,0,0,0,0600));
  SfFsAttr attr;
  CHECK(!sf_fs_getattr(&view,"/docs/note.txt",&attr)&&attr.mode==0600u);
+ /* chmod/chown 走命名空间控制通道并真正落到 inode。 */
+ CHECK(!sf_nsc_assign(&client,"/disk/docs/note.txt",42,42,0640));
+ CHECK(!sf_fs_getattr(&view,"/docs/note.txt",&attr));
+ CHECK(attr.mode==0640u&&attr.uid==42&&attr.gid==42);
  int file=sf_nsc_open(&client,42,"/","/disk/docs/note.txt",OPEN_READ|OPEN_WRITE,0,0);
  CHECK(file>0&&sf_nsc_write(&client,42,(uint32_t)file,"hello",5)==5&&!sf_nsc_close(&client,42,(uint32_t)file));
  CHECK(disk_has("/docs/note.txt","hello",5));
@@ -110,6 +114,7 @@ int main(void){
  sf_nsv_detach();
  CHECK(!mount_rw(0));
  CHECK(sf_nsc_create(&client,"/disk/denied",NODE_DIR,0,0,0,0755)==SF_READ_ONLY);
+ CHECK(sf_nsc_assign(&client,"/disk/archive/docs/renamed.txt",0,0,0777)==SF_READ_ONLY);
  sf_nsv_detach();
 
  /* 8. 重挂载后目录树与内容仍在，删除后旧路径立即失效。 */

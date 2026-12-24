@@ -17,8 +17,8 @@
   特性拒绝，写后镜像经 `e2fsck -fn` 校验），镜像由 `package/mkext2.py` 生成。
 - `host/test_namespace_fat32.c`：经命名空间客户端的创建、跨目录移动、只读拒绝与
   重挂载。
-- `host/test_namespace_ext2.c`：同一流程跑在 ext2 卷上，并校验创建 mode 写入
-  inode 与写后 `e2fsck -fn` 一致性。
+- `host/test_namespace_ext2.c`：同一流程跑在 ext2 卷上，并校验创建 mode、chmod/chown
+  落盘与写后 `e2fsck -fn` 一致性。
 - `package/mkfat.py` 与内核驱动共用几何算法；`mkreadfs.py`/`mkpersist.py` 仅保留
   兼容入口。
 

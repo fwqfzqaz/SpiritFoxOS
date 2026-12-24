@@ -119,6 +119,16 @@ static int volume_remove(void*context,const char*path,int directory,uint32_t uid
  if(r)return r;
  slot_free(rel);return 0;
 }
+/* chmod/chown 落盘；FAT32 等无 POSIX 元数据的卷直接视为成功。 */
+static int volume_assign(void*context,const char*path,uint32_t uid,uint32_t gid,unsigned mode){
+ (void)context;
+ if(!service.writable)return SF_READ_ONLY;
+ const char*rel;int r=volume_rel(path,&rel);if(r)return r;
+ if(!(service.volume.ops->caps&SF_FS_CAP_POSIX_MODE))return 0;
+ SfFsAttr attr;memset(&attr,0,sizeof(attr));
+ attr.mode=mode&0777u;attr.uid=uid;attr.gid=gid;
+ return sf_fs_setattr(&service.volume,rel,&attr);
+}
 static int volume_rename(void*context,const char*from,const char*to,uint32_t uid){
  (void)context;(void)uid;
  if(!service.writable)return SF_READ_ONLY;
@@ -142,7 +152,7 @@ static int volume_rename(void*context,const char*from,const char*to,uint32_t uid
  }
  return 0;
 }
-static const SfNsDirBackend volume_dirs={volume_create,volume_remove,volume_rename,0};
+static const SfNsDirBackend volume_dirs={volume_create,volume_remove,volume_rename,volume_assign,0};
 static long projection_read(unsigned index,uint64_t offset,void*out,size_t bytes){
  return callback_read(OP_NS_CB_PROJECTION,index,offset,out,bytes);
 }

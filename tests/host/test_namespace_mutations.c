@@ -61,7 +61,7 @@ static long console_input(void*out,size_t bytes){
 }
 int main(void){
  Fake fake;memset(&fake,0,sizeof(fake));fake.inode=100;
- SfNsDirBackend backend={fake_create,fake_remove,fake_rename,&fake};
+ SfNsDirBackend backend={fake_create,fake_remove,fake_rename,0,&fake};
  sf_ns_init(&ns,0);
  /* 控制台读入：没有后端时保持 SF_WOULD_BLOCK，安装后一次回调搬运有界字节。 */
  CHECK(!sf_ns_create(&ns,"/console",NODE_CONSOLE,0));
