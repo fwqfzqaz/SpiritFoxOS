@@ -173,6 +173,12 @@ FAT32 是第一个驱动（`SF_FS_FORMAT_FAT32=4`，`services/fat32.c`，`state_
   空闲计数同步超级块与块组描述符，截断与删除回收数据块与空间接块；
 - 所有修改直接落盘，没有日志：崩溃可能留下需要 fsck 的位图，这与只读里程碑的
   取舍一致，也是后续引入提交语义时要补的部分；
+- 崩溃顺序：`unlink`/`rmdir`/rename 覆盖目标先摘目录项再释放 inode 与块；截断
+  收缩先发布更小的尺寸并清零块尾，再回收数据块与空间接块。崩溃最多留下 fsck
+  可回收的孤立 inode 或泄漏块，不会产生悬空引用；
+- `rename` 支持 `SF_FS_RENAME_NOREPLACE`（目标存在返回 `SF_BUSY`），
+  `SF_FS_RENAME_EXCHANGE` 明确拒绝；仍是先建后删的非原子操作；
+- `fsync` 解析路径后 flush 设备，元数据在操作内已同步写入；
 - 明确拒绝 journal（compat）、RECOVER/extents/64bit/meta_bg 等未知 incompat 特性
   与未 clean 的卷，统一返回 `SF_BAD_FORMAT`；只读挂载（`SF_FS_MNT_READ_ONLY`）下
   所有写入口返回 `SF_READ_ONLY`；
@@ -185,9 +191,9 @@ python3 tools/package/mkext2.py --out build/ext2.img --size-mib 8 \
   --dir /docs --file /etc/hello.txt=README.md
 ```
 
-宿主 `test_ext2`（368 项）覆盖自动探测与按名挂载、statfs、目录枚举、直接/一级/
+宿主 `test_ext2`（377 项）覆盖自动探测与按名挂载、statfs、目录枚举、直接/一级/
 二级间接块读取、写入/覆盖/空洞/跨块拼接/截断/删除、目录 create/rmdir、rename
-（含跨父目录移动目录与覆盖目标）、POSIX 属性、只读挂载拒绝、重启后持久化，以及
+（含 NOREPLACE/EXCHANGE、跨父目录移动目录与覆盖目标）、POSIX 属性、只读挂载拒绝、重启后持久化，以及
 坏 magic 与不兼容特性拒绝；写后的镜像必须通过 `e2fsck -fn`（无 e2fsprogs 时跳过）。
 另用 `mke2fs 1.47 -t ext2 -b 4096 -I 256` 生成的 16 MiB 镜像
 （`ext_attr/resize_inode/dir_index/large_file`）人工验证：挂载、目录枚举、200 KiB

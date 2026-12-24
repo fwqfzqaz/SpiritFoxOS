@@ -2,6 +2,20 @@
 
 更新日期：2026-12-24（Asia/Shanghai）。
 
+## 多文件系统框架 F2 一致性里程碑 1（2026-12-24）
+
+- rename 支持 `SF_FS_RENAME_NOREPLACE`（目标已存在返回 `SF_BUSY`，不改动目标），
+  `SF_FS_RENAME_EXCHANGE` 继续明确拒绝；整体仍是先建后删的非原子语义。
+- 崩溃顺序：`unlink`/`rmdir`/rename 覆盖目标改为先摘目录项，再释放 inode 与块；
+  截断收缩先发布更小的尺寸并清零块尾，再回收数据块与空间接块。崩溃最多留下
+  fsck 可回收的孤立 inode/泄漏块，不会出现指向已释放块的目录项或 inode。
+- `fsync` 保持“解析路径 + flush 设备”，元数据本身已同步落盘；新增示例断言。
+- 测试：`test_ext2` 增至 377 项（NOREPLACE/EXCHANGE、fsync、删除与截断顺序），
+  写后镜像仍通过 `e2fsck -fn`；`test_namespace_ext2` 47、`test_namespace_fat32` 36、
+  `test_namespace_mutations` 331、`test_vfs` 137、`test_storage` 83 保持通过。
+- 仍待完成：真正的原子 rename（需要日志或两阶段提交）、时间戳、`/persist` 迁移
+  与 100 GiB/100k 文件验收。
+
 ## 多文件系统框架 F2 元数据传播里程碑（2026-12-24）
 
 - `SfNsDirBackend` 增加 `assign` 钩子，`sf_ns_assign` 对卷节点先落盘再改命名空间

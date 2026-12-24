@@ -950,16 +950,11 @@ static int ext2_truncate(SfFsVolume*v,const char*path,uint64_t bytes){
  if(bytes<n.size){
   uint64_t old_blocks=(n.size+e->block_size-1)/e->block_size;
   uint64_t keep=(bytes+e->block_size-1)/e->block_size;
-  for(uint64_t index=keep;index<old_blocks;index++){
-   uint32_t phys=0;
-   r=bmap(v,&n,index,&phys);if(r)return r;
-   if(!phys)continue;
-   r=block_free(v,phys);if(r)return r;
-   n.sectors-=spb;
-   r=bmap_clear(v,&n,index);if(r)return r;
-  }
   n.size=bytes;n.dirty=1;
-  /* 截断后同一块内的尾部字节必须清零，否则将来扩展文件会读到旧数据。 */
+  /* 先发布更小的尺寸：崩溃时最多留下不可达的已分配块，而不是让 inode
+   * 指向已经释放的块。 */
+  r=inode_write(v,&n);if(r)return r;
+  /* 同一块内的尾部字节必须清零，否则将来扩展文件会读到旧数据。 */
   if(bytes&&bytes%e->block_size){
    uint32_t phys=0;
    r=bmap(v,&n,bytes/e->block_size,&phys);if(r)return r;
@@ -969,6 +964,14 @@ static int ext2_truncate(SfFsVolume*v,const char*path,uint64_t bytes){
     memset(buf+bytes%e->block_size,0,e->block_size-(uint32_t)(bytes%e->block_size));
     r=block_write(v,phys,buf);if(r)return r;
    }
+  }
+  for(uint64_t index=keep;index<old_blocks;index++){
+   uint32_t phys=0;
+   r=bmap(v,&n,index,&phys);if(r)return r;
+   if(!phys)continue;
+   r=bmap_clear(v,&n,index);if(r)return r;
+   r=block_free(v,phys);if(r)return r;
+   n.sectors-=spb;
   }
   r=prune_indirect(v,&n);if(r)return r;
  }else{
@@ -1032,11 +1035,12 @@ static int ext2_unlink(SfFsVolume*v,const char*path){
  Ext2Node node;
  r=inode_read(v,ino,&node);if(r)return r;
  if((node.mode&EXT2_S_IFMT)==EXT2_S_IFDIR)return SF_INVALID;
+ /* 先摘目录项再释放：崩溃只会留下待 fsck 回收的孤立 inode，
+  * 不会出现引用已释放块的目录项。 */
+ r=dir_remove(v,&parent,leaf);if(r)return r;
+ if(parent.dirty){r=inode_write(v,&parent);if(r)return r;}
  r=node_free_all(v,&node);if(r)return r;
- r=inode_free(v,ino);if(r)return r;
- r=dir_remove(v,&parent,leaf);
- if(!r&&parent.dirty)r=inode_write(v,&parent);
- return r;
+ return inode_free(v,ino);
 }
 static int ext2_rmdir(SfFsVolume*v,const char*path){
  if(!v->writable)return SF_READ_ONLY;
@@ -1050,17 +1054,16 @@ static int ext2_rmdir(SfFsVolume*v,const char*path){
  r=inode_read(v,ino,&node);if(r)return r;
  if((node.mode&EXT2_S_IFMT)!=EXT2_S_IFDIR)return SF_INVALID;
  r=dir_is_empty(v,&node);if(r)return r;
- r=node_free_all(v,&node);if(r)return r;
- r=inode_free(v,ino);if(r)return r;
  r=dir_remove(v,&parent,leaf);if(r)return r;
  parent.links--;parent.dirty=1;
- r=counters_adjust(v,(uint32_t)((parent.ino-1)/ext2(v)->inodes_per_group),0,0,-1);
- if(!r&&parent.dirty)r=inode_write(v,&parent);
- return r;
+ r=inode_write(v,&parent);if(r)return r;
+ r=node_free_all(v,&node);if(r)return r;
+ r=inode_free(v,ino);if(r)return r;
+ return counters_adjust(v,(uint32_t)((parent.ino-1)/ext2(v)->inodes_per_group),0,0,-1);
 }
 static int ext2_rename(SfFsVolume*v,const char*from,const char*to,unsigned flags){
- /* 先建后删不是原子提交，也没有 NOREPLACE/EXCHANGE 语义：带标志必须拒绝。 */
- if(flags)return SF_INVALID;
+ /* 非原子提交：只支持 NOREPLACE，EXCHANGE 仍明确拒绝。 */
+ if(flags&~(unsigned)SF_FS_RENAME_NOREPLACE)return SF_INVALID;
  if(!v->writable)return SF_READ_ONLY;
  if(!strcmp(from,to))return 0;
  Ext2Node source;
@@ -1078,14 +1081,16 @@ static int ext2_rename(SfFsVolume*v,const char*from,const char*to,unsigned flags
  r=dir_lookup(v,&new_parent,to_leaf,&dest);
  if(!r){
   if(dest==source.ino)return 0;
+  if(flags&SF_FS_RENAME_NOREPLACE)return SF_BUSY;
   Ext2Node victim;
   r=inode_read(v,dest,&victim);if(r)return r;
   int victim_dir=(victim.mode&EXT2_S_IFMT)==EXT2_S_IFDIR;
   if(victim_dir){r=dir_is_empty(v,&victim);if(r)return r;}
+  /* 与 unlink 相同：先移除目标名字，再回收 inode/块。 */
+  r=dir_remove(v,&new_parent,to_leaf);if(r)return r;
   r=node_free_all(v,&victim);if(r)return r;
   r=inode_free(v,dest);if(r)return r;
   if(victim_dir)counters_adjust(v,(uint32_t)((dest-1)/ext2(v)->inodes_per_group),0,0,-1);
-  r=dir_remove(v,&new_parent,to_leaf);if(r)return r;
  }else if(r!=SF_NOT_FOUND)return r;
  r=dir_insert(v,&new_parent,to_leaf,source.ino,directory?2u:1u);if(r)return r;
  r=dir_remove(v,&old_parent,leaf);if(r)return r;

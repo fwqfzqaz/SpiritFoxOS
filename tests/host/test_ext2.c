@@ -184,6 +184,8 @@ int main(void){
  CHECK(sf_fs_read(&volume,"/etc/new.txt",8000,back,8)==8);
  for(unsigned i=0;i<8;i++)CHECK(back[i]==0);
  CHECK(sf_fs_truncate(&volume,"/etc/new.txt",20)==0);
+ CHECK(!sf_fs_fsync(&volume,"/etc/new.txt"));
+ CHECK(sf_fs_fsync(&volume,"/etc/missing")==SF_NOT_FOUND);
 
  CHECK(!sf_fs_create(&volume,"/boot/payload.bin",0));
  CHECK(sf_fs_write(&volume,"/boot/payload.bin",0,payload,PAYLOAD_BYTES)==(long)PAYLOAD_BYTES);
@@ -240,7 +242,13 @@ int main(void){
  CHECK(!sf_fs_rename(&volume,"/etc/ren2.txt","/etc/target.txt",0));
  CHECK(sf_fs_read(&volume,"/etc/target.txt",0,back,8)==3&&!memcmp(back,"abc",3));
  CHECK(sf_fs_rename(&volume,"/etc/target.txt","/etc/target.txt",0)==0);
- CHECK(sf_fs_rename(&volume,"/etc/target.txt","/etc/y.txt",SF_FS_RENAME_NOREPLACE)==SF_INVALID);
+ /* NOREPLACE 明确拒绝已存在的目标；EXCHANGE 仍不支持。 */
+ CHECK(sf_fs_rename(&volume,"/etc/target.txt","/etc/y.txt",SF_FS_RENAME_EXCHANGE)==SF_INVALID);
+ CHECK(!sf_fs_create(&volume,"/etc/block.txt",0));
+ CHECK(sf_fs_write(&volume,"/etc/block.txt",0,"keep",4)==4);
+ CHECK(sf_fs_rename(&volume,"/etc/target.txt","/etc/block.txt",SF_FS_RENAME_NOREPLACE)==SF_BUSY);
+ CHECK(sf_fs_read(&volume,"/etc/block.txt",0,back,4)==4&&!memcmp(back,"keep",4));
+ CHECK(!sf_fs_unlink(&volume,"/etc/block.txt"));
  CHECK(!sf_fs_create(&volume,"/movedir",1));
  CHECK(!sf_fs_create(&volume,"/movedir/in.txt",0));
  CHECK(sf_fs_write(&volume,"/movedir/in.txt",0,"mv",2)==2);
