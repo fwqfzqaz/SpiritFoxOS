@@ -2,6 +2,21 @@
 
 更新日期：2026-12-24（Asia/Shanghai）。
 
+## 多文件系统框架 F2 稀疏与大文件里程碑（2026-12-24）
+
+- 声明 `SF_FS_CAP_SPARSE`：空洞不分配块，读取补零；文件可跨越 4 GiB 边界，
+  写入超过 2 GiB 时按需置 `s_feature_ro_compat` 的 `LARGE_FILE`（`mkext2.py`
+  生成时也置位）。
+- 删除与整文件清空改走指针树遍历（`node_free_data_all`/`free_data_tree`），
+  只访问已分配的块；5 GiB 稀疏文件的 `truncate(…,0)` 与 `unlink` 不再按文件
+  大小逐块扫描（测试整轮 0.2 s）。
+- 测试：`test_ext2` 增至 453 项（5 GiB 偏移写入落三级间接块、空洞补零、
+  EOF、清空后空闲计数回到基线、重新写入后由 `e2fsck -fn` 校验稀疏 inode），
+  `test_vfs` 137、`test_namespace_ext2` 47、`test_namespace_fat32` 36、
+  `test_storage` 83 保持通过。
+- 仍待完成：部分截断仍按块索引扫描（超大稀疏文件的部分截断是 O(size/块)）、
+  100 GiB/100k 文件验收。
+
 ## 多文件系统框架 F2 硬链接里程碑（2026-12-24）
 
 - `SfFsOps` 增加 `link(existing,newpath)` 与便捷入口 `sf_fs_link`；没有该入口的

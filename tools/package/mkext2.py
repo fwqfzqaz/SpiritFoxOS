@@ -10,7 +10,8 @@
     之后      数据块
 
 只使用 ext2 的兼容子集：不建日志、不启用 extent/64bit/meta_bg，
-feature_incompat 只含 FILETYPE，与 services/ext2.c 的验收范围一致。
+feature_incompat 只含 FILETYPE；ro_compat 置 LARGE_FILE 以允许 >2 GiB 的文件，
+与 services/ext2.c 的验收范围一致。
 
 用法：
     python3 tools/package/mkext2.py --out build/ext2.img --size-mib 8 \
@@ -278,7 +279,7 @@ class _Image:
         put16(90, 0)
         put32(92, 0)                       # s_feature_compat：无日志
         put32(96, INCOMPAT_FILETYPE)
-        put32(100, 0)                      # s_feature_ro_compat
+        put32(100, 2)                      # s_feature_ro_compat：LARGE_FILE
         sb[104:120] = UUID
         sb[120:136] = b'spiritfox\x00\x00\x00\x00\x00\x00\x00'
         sb[136:152] = b'/\x00' * 8

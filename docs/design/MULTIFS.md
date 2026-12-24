@@ -20,8 +20,8 @@
 > 剩余差距：命名空间 4096 路径与动态节点表、协议分块、1 MiB 级共享缓冲与 DMA
 > 环形队列（运行读写当前仍受 4 KiB 消息体约束）、每卷缓存与并发锁、`/persist`
 > 切到 GPT 分区（随 F2）、100 GiB/100k 文件验收，以及
-> 日志或两阶段提交才可行的原子 rename、符号链接、时间戳的命名空间/ABI 暴露
-> 与 /persist 迁移；
+> 日志或两阶段提交才可行的原子 rename、符号链接、时间戳的命名空间/ABI 暴露、
+> 超大稀疏文件的部分截断优化与 /persist 迁移；
 > `test_namespace_ext2`、chmod/chown 传播、rename NOREPLACE 与删除/截断的安全
 > 顺序已通过。真实行为以
 > [存储协议](../architecture/STORAGE.md) 为准。

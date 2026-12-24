@@ -329,6 +329,29 @@ int main(void){
  /* 留一个跨目录硬链给重挂载与 e2fsck 验证 nlink 落盘。 */
  CHECK(!sf_fs_link(&volume,"/etc/new.txt","/docs/newlink.txt"));
 
+ /* 10c. 稀疏与大文件：5 GiB 偏移落到三级间接块，空洞读取补零，清空走指针树。 */
+ CHECK(ops->caps&SF_FS_CAP_SPARSE);
+ const uint64_t far=5ull*1024ull*1024ull*1024ull+12345ull;
+ SfFsStatFs sparse_before;
+ CHECK(!sf_fs_statfs(&volume,&sparse_before));
+ CHECK(!sf_fs_create(&volume,"/boot/sparse.bin",0));
+ CHECK(sf_fs_write(&volume,"/boot/sparse.bin",far,"Z",1)==1);
+ CHECK(!sf_fs_stat(&volume,"/boot/sparse.bin",&st)&&st.bytes==far+1);
+ SfFsStatFs sparse_after;
+ CHECK(!sf_fs_statfs(&volume,&sparse_after));
+ CHECK(sparse_before.free_bytes-sparse_after.free_bytes==4u*4096u);
+ CHECK(sf_fs_read(&volume,"/boot/sparse.bin",far,back,1)==1&&back[0]=='Z');
+ CHECK(sf_fs_read(&volume,"/boot/sparse.bin",3ull*1024ull*1024ull*1024ull,back,16)==16);
+ for(unsigned i=0;i<16;i++)CHECK(back[i]==0);
+ CHECK(sf_fs_read(&volume,"/boot/sparse.bin",far+1,back,4)==0);
+ CHECK(!sf_fs_truncate(&volume,"/boot/sparse.bin",0));
+ CHECK(!sf_fs_stat(&volume,"/boot/sparse.bin",&st)&&st.bytes==0);
+ SfFsStatFs cleared;
+ CHECK(!sf_fs_statfs(&volume,&cleared)&&cleared.free_bytes==sparse_before.free_bytes);
+ /* 重新写入后保留到主 e2fsck，验证三级间接 inode 本身的一致性。 */
+ CHECK(sf_fs_write(&volume,"/boot/sparse.bin",far,"Z",1)==1);
+ CHECK(!sf_fs_stat(&volume,"/boot/sparse.bin",&st)&&st.bytes==far+1);
+
  /* 11. 卸载后用只读挂载：读可用，全部写入口拒绝。 */
  CHECK(!sf_fs_unmount(&volume)&&!volume.mounted&&!volume.state);
  SfFsVolume readonly;
@@ -360,7 +383,9 @@ int main(void){
  for(unsigned i=8;i<20;i++)CHECK(back[i]==0);
  CHECK(sf_fs_read(&again,"/etc/new.txt",20,back,4)==0);
  CHECK(sf_fs_stat(&again,"/etc/target.txt",&st)==SF_NOT_FOUND);
- CHECK(!sf_fs_statfs(&again,&fs)&&fs.free_objects==base.free_objects-1);
+ CHECK(!sf_fs_statfs(&again,&fs)&&fs.free_objects==base.free_objects-2);
+ CHECK(sf_fs_read(&again,"/boot/sparse.bin",far,back,1)==1&&back[0]=='Z');
+ CHECK(!sf_fs_unlink(&again,"/boot/sparse.bin"));
  CHECK(!sf_fs_getattr(&again,"/etc/new.txt",&attr)&&attr.links==2);
  CHECK(sf_fs_read(&again,"/docs/newlink.txt",0,back,20)==20&&!memcmp(back,"hello EX",8));
  CHECK(!sf_fs_unlink(&again,"/docs/newlink.txt"));

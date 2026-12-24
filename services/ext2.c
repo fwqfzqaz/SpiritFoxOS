@@ -18,6 +18,7 @@
 #define EXT2_MAGIC 0xEF53u
 #define EXT2_INCOMPAT_FILETYPE 0x0002u
 #define EXT2_COMPAT_JOURNAL 0x0004u
+#define EXT2_RO_COMPAT_LARGE_FILE 0x0002u /* s_feature_ro_compat 的 LARGE_FILE */
 #define EXT2_S_IFMT 0xF000u
 #define EXT2_S_IFDIR 0x4000u
 #define EXT2_S_IFREG 0x8000u
@@ -96,6 +97,19 @@ static int parse_super(SfExt2*e,SfFsDev*dev){
  e->groups=groups;
  memcpy(e->uuid,sb+104,16);
  return 0;
+}
+/* 置一个超级块特性位。superblock 固定在字节 1024 起，特性字段都在前 512
+ * 字节内，因此读改写第 2 个扇区即可。offset 为字段在超级块内的偏移：
+ * 92=s_feature_compat，100=s_feature_ro_compat。 */
+static int feature_set(SfFsVolume*v,uint32_t offset,uint32_t bit){
+ uint8_t sector[512];
+ int r=sf_fs_dev_read(&v->dev,2,sector);if(r)return r;
+ uint32_t value=u32(sector+offset);
+ if(value&bit)return 0;
+ value|=bit;
+ sector[offset]=(uint8_t)value;sector[offset+1]=(uint8_t)(value>>8);
+ sector[offset+2]=(uint8_t)(value>>16);sector[offset+3]=(uint8_t)(value>>24);
+ return sf_fs_dev_write(&v->dev,2,sector);
 }
 /* 块组描述符 32 字节，天然按 512 字节扇区对齐，不会跨扇区。 */
 static int gd_read(SfFsVolume*v,uint32_t group,uint8_t out[EXT2_GD_BYTES]){
@@ -618,43 +632,35 @@ static int prune_indirect(SfFsVolume*v,Ext2Node*n){
  }
  return 0;
 }
-/* 删除文件时只回收指针块；数据块已由 node_free_data 释放。 */
-static int free_pointer_tree(SfFsVolume*v,uint32_t block,unsigned level){
+/* 按指针树释放数据块：depth 为子树层数（0=直接数据指针，1/2 逐级向下）。
+ * 只访问已分配的块，稀疏文件的删除与整文件清空不会退化成按文件大小扫描。 */
+static int free_data_tree(SfFsVolume*v,uint32_t block,unsigned depth){
  if(!block)return 0;
- if(level<=1)return block_free(v,block);
  uint8_t buf[EXT2_BLOCK_MAX];
  int r=block_read(v,block,buf);if(r)return r;
  for(uint32_t i=0;i<ext2(v)->block_size/4u;i++){
   uint32_t child=u32(buf+i*4u);if(!child)continue;
-  r=free_pointer_tree(v,child,level-1);if(r)return r;
+  if(!depth)r=block_free(v,child);
+  else r=free_data_tree(v,child,depth-1);
+  if(r)return r;
  }
  return block_free(v,block);
 }
-static int node_free_data(SfFsVolume*v,Ext2Node*n){
- SfExt2*e=ext2(v);
- uint32_t spb=e->block_size/512u;
- uint64_t blocks=(n->size+e->block_size-1)/e->block_size;
- for(uint64_t index=0;index<blocks;index++){
-  uint32_t phys=0;
-  int r=bmap(v,n,index,&phys);if(r)return r;
-  if(!phys)continue;
-  r=block_free(v,phys);if(r)return r;
-  n->sectors-=spb;
+/* 释放全部数据块与指针树并清空 i_block；调用方负责尺寸字段。 */
+static int node_free_data_all(SfFsVolume*v,Ext2Node*n){
+ int r=0;
+ for(unsigned i=0;i<12;i++){
+  uint32_t block=u32(n->block+i*4u);
+  if(!block)continue;
+  r=block_free(v,block);if(r)return r;
  }
- return 0;
-}
-static int node_free_all(SfFsVolume*v,Ext2Node*n){
- uint32_t spb=ext2(v)->block_size/512u;
- int r=node_free_data(v,n);if(r)return r;
- uint32_t block=u32(n->block+48);
- if(block){r=free_pointer_tree(v,block,1);if(r)return r;n->sectors-=spb;}
- block=u32(n->block+52);
- if(block){r=free_pointer_tree(v,block,2);if(r)return r;n->sectors-=spb;}
- block=u32(n->block+56);
- if(block){r=free_pointer_tree(v,block,3);if(r)return r;n->sectors-=spb;}
+ r=free_data_tree(v,u32(n->block+48),0);if(r)return r;
+ r=free_data_tree(v,u32(n->block+52),1);if(r)return r;
+ r=free_data_tree(v,u32(n->block+56),2);if(r)return r;
  memset(n->block,0,60);n->size=0;n->sectors=0;n->dirty=1;
  return 0;
 }
+static int node_free_all(SfFsVolume*v,Ext2Node*n){return node_free_data_all(v,n);}
 
 /* ---------- 目录项写入 ---------- */
 static uint32_t dir_need(unsigned nlen){return(8u+nlen+3u)/4u*4u;}
@@ -949,6 +955,9 @@ static long ext2_write_op(SfFsVolume*v,const char*path,uint64_t offset,const voi
   r=block_write(v,phys,buf);if(r)return r;
   src+=chunk;left-=chunk;position+=chunk;
  }
+ if(position>0x7FFFFFFFull){
+  r=feature_set(v,100,EXT2_RO_COMPAT_LARGE_FILE);if(r)return r;
+ }
  if(position>n.size)n.size=position;
  uint64_t now=now_sec(v);
  if(now){n.mtime=(uint32_t)now;n.ctime=(uint32_t)now;}
@@ -967,6 +976,13 @@ static int ext2_truncate(SfFsVolume*v,const char*path,uint64_t bytes){
  SfExt2*e=ext2(v);
  uint32_t spb=e->block_size/512u;
  if(bytes<n.size){
+  if(!bytes){
+   /* 清空：先发布 0 尺寸，再按指针树释放；巨型稀疏文件也不需要逐块扫描。 */
+   n.size=0;n.dirty=1;
+   r=inode_write(v,&n);if(r)return r;
+   r=node_free_data_all(v,&n);if(r)return r;
+   return inode_write(v,&n);
+  }
   uint64_t old_blocks=(n.size+e->block_size-1)/e->block_size;
   uint64_t keep=(bytes+e->block_size-1)/e->block_size;
   n.size=bytes;n.dirty=1;
@@ -995,6 +1011,9 @@ static int ext2_truncate(SfFsVolume*v,const char*path,uint64_t bytes){
   r=prune_indirect(v,&n);if(r)return r;
  }else{
   /* 扩大只改大小，空洞读取补零，真正写入时再分配块。 */
+  if(bytes>0x7FFFFFFFull){
+   r=feature_set(v,100,EXT2_RO_COMPAT_LARGE_FILE);if(r)return r;
+  }
   n.size=bytes;n.dirty=1;
  }
  return inode_write(v,&n);
@@ -1181,7 +1200,7 @@ static int ext2_fsync(SfFsVolume*v,const char*path){
 
 const SfFsOps sf_ext2_ops={
  .name="ext2",.id=SF_FS_FORMAT_EXT2,
- .caps=SF_FS_CAP_POSIX_MODE|SF_FS_CAP_HARDLINK,
+ .caps=SF_FS_CAP_POSIX_MODE|SF_FS_CAP_HARDLINK|SF_FS_CAP_SPARSE,
  .state_size=sizeof(SfExt2),
  .probe=ext2_probe,.mount=ext2_mount,.unmount=ext2_unmount,
  .statfs=ext2_statfs,.getattr=ext2_getattr,.setattr=ext2_setattr,.stat=ext2_stat,
