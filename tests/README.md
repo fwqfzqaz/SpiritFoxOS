@@ -17,6 +17,9 @@
   特性拒绝，写后镜像经 `e2fsck -fn` 校验），镜像由 `package/mkext2.py` 生成。
 - `host/test_ext2_robust.c`：坏镜像加固（固定种子变异超级块/描述符/inode/目录/数据，
   断言不崩溃、不挂死且错误码在文档集合内；可在 ASan/UBSan 下运行）。
+- `host/test_ext2_power.c`：掉电注入。记录负载期间的每条扇区写，把写日志的
+  60 个前缀回放成“掉电瞬间”，再用 `e2fsck -fy` 修复、`e2fsck -fn` 复查并只读
+  遍历目录树；断言任何前缀都能修复到干净状态。
 - `host/test_namespace_fat32.c`：经命名空间客户端的创建、跨目录移动、只读拒绝与
   重挂载。
 - `host/test_namespace_ext2.c`：同一流程跑在 ext2 卷上，并校验创建 mode、chmod/chown

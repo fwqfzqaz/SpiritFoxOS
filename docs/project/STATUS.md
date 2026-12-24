@@ -156,6 +156,7 @@ guest 内延迟在 shell 执行 `bench` 测得（`tools/limits.py` 自动执行�
 
 ## 4. 最近交付
 
+- **2026-12-24**：多文件系统框架 F2 掉电注入里程碑（ext2）。新增宿主 `test_ext2_power`：设备写回调记录每条扇区写，跑创建/写入/硬链接/rename/截断/删除负载（3429 次写），回放 60 个写日志前缀模拟掉电；每个前缀经 `e2fsck -fy` 修复、`e2fsck -fn` 复查干净后只读挂载并遍历目录树（57 个前缀确为脏状态）。结果验证崩溃顺序把损坏限制在 fsck 可回收范围内，无不可修复或悬空目录引用。`test_ext2` 453、`test_ext2_robust` 120 例、`test_vfs` 137、`test_namespace_ext2` 47、`test_namespace_fat32` 36、`test_storage` 83 保持通过。剩余：日志/两阶段提交的原子 rename、真实块设备断电时序。
 - **2026-12-24**：多文件系统框架 F2 坏镜像加固里程碑（ext2）。新增宿主 `test_ext2_robust`：固定种子对合法镜像做 120 组确定性字节变异（超级块/块组描述符/inode/目录/数据区），每组执行挂载、statfs、目录枚举、属性、读取与写入，2 秒看门狗防挂死并要求错误码落在文档集合内；测试在 ASan/UBSan 下通过。驱动拒绝“目录尺寸大于整卷”的 inode，避免坏尺寸拖成海量块扫描。`test_ext2` 453、`test_vfs` 137、`test_namespace_ext2` 47、`test_namespace_fat32` 36、`test_storage` 83 保持通过。剩余：写路径掉电注入、更大 fuzz 语料。
 - **2026-12-24**：多文件系统框架 F2 稀疏与大文件里程碑（ext2）。声明 `SF_FS_CAP_SPARSE`：空洞读取补零，5 GiB 偏移写入落三级间接块；超过 2 GiB 时按需置 `s_feature_ro_compat` 的 `LARGE_FILE`（`mkext2.py` 也置位）。删除与整文件清空改走指针树遍历，稀疏文件 `truncate(…,0)`/`unlink` 不再按大小逐块扫描。`test_ext2` 增至 453 项（含稀疏 inode 的 `e2fsck -fn`），`test_vfs` 137、`test_namespace_ext2` 47、`test_namespace_fat32` 36、`test_storage` 83 保持通过。剩余：超大稀疏文件的部分截断仍是 O(size/块)、100 GiB/100k 验收。
 - **2026-12-24**：多文件系统框架 F2 硬链接里程碑（ext2）。`SfFsOps` 新增 `link` 与 `sf_fs_link`，ext2 支持同目录/跨目录硬链接并对 `i_links_count` 计数：`unlink` 与 rename 覆盖在计数大于 1 时只减计数、保留数据，最后一个名字消失才回收；目录、已存在目标与只读挂载分别拒绝，`caps` 增加 `SF_FS_CAP_HARDLINK`。`test_ext2` 增至 420 项并继续通过写后 `e2fsck -fn`，`test_vfs` 137、`test_namespace_ext2` 47、`test_namespace_fat32` 36 保持通过。剩余：符号链接、原子 rename、时间戳的命名空间暴露。

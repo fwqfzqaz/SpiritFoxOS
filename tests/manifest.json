@@ -1102,6 +1102,19 @@
         "include_services": false
       },
       {
+        "name": "test_ext2_power",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_ext2_power.c",
+          "services/ext2.c",
+          "services/fat32.c",
+          "services/fs_driver.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
         "name": "test_fat32",
         "kind": "host",
         "sources": [
