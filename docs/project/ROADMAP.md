@@ -301,6 +301,7 @@ U0 的“度量基础设施”已经收口：上限数字由 `tools/docs_facts.p
 - F2 时间戳里程碑（2026-12-24）：`SfFsDev.now` 墙钟（`sf-fs` 接 `SYS_CLOCK_GET`）与 `SfFsAttr.atime/mtime/ctime`；ext2 在创建、写入、截断、setattr、relatime 读取时更新 inode 时间，FAT32 保持 0。`test_ext2` 388 项，`debugfs stat` 与 `e2fsck -fn` 验证落盘。剩余：命名空间/ABI 暴露时间戳与时区。
 - F2 硬链接里程碑（2026-12-24）：新增 `SfFsOps.link` 与 `sf_fs_link`；ext2 支持硬链接计数，`unlink`/rename 覆盖按 `i_links_count` 只减计数，最后一个名字消失才回收；目录/已存在目标/只读拒绝，`caps` 增加 `SF_FS_CAP_HARDLINK`。`test_ext2` 420 项并通过 `e2fsck -fn`。剩余：符号链接与原子 rename。
 - F2 稀疏与大文件里程碑（2026-12-24）：声明 `SF_FS_CAP_SPARSE`，空洞补零、5 GiB 偏移落三级间接块，超过 2 GiB 按需置 `ro_compat.LARGE_FILE`；删除与清空改走指针树，稀疏文件 `truncate(0)`/`unlink` 不做逐块扫描。`test_ext2` 453 项并通过 `e2fsck -fn`。剩余：超大稀疏文件的部分截断、100 GiB/100k 验收。
+- F2 坏镜像加固里程碑（2026-12-24）：新增 `test_ext2_robust`（120 组固定种子变异、2 秒看门狗、错误码白名单，ASan/UBSan 通过）；驱动拒绝目录尺寸超过整卷的 inode。剩余：写路径掉电注入、更大 fuzz 语料。
 
 ### 5.8 R8（P2）失败语义目录与 QEMU 确定性
 

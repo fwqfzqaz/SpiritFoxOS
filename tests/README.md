@@ -15,6 +15,8 @@
 - `host/test_ext2.c`：ext2 驱动（自动探测、statfs、目录、间接块读写、写入/截断/
   删除、目录与 rename、POSIX 属性、只读挂载拒绝、重启持久化、坏 magic 与不兼容
   特性拒绝，写后镜像经 `e2fsck -fn` 校验），镜像由 `package/mkext2.py` 生成。
+- `host/test_ext2_robust.c`：坏镜像加固（固定种子变异超级块/描述符/inode/目录/数据，
+  断言不崩溃、不挂死且错误码在文档集合内；可在 ASan/UBSan 下运行）。
 - `host/test_namespace_fat32.c`：经命名空间客户端的创建、跨目录移动、只读拒绝与
   重挂载。
 - `host/test_namespace_ext2.c`：同一流程跑在 ext2 卷上，并校验创建 mode、chmod/chown

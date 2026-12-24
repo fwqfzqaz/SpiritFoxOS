@@ -179,6 +179,9 @@ FAT32 是第一个驱动（`SF_FS_FORMAT_FAT32=4`，`services/fat32.c`，`state_
 - `rename` 支持 `SF_FS_RENAME_NOREPLACE`（目标存在返回 `SF_BUSY`），
   `SF_FS_RENAME_EXCHANGE` 明确拒绝；仍是先建后删的非原子操作；
 - `fsync` 解析路径后 flush 设备，元数据在操作内已同步写入；
+- 坏镜像加固：目录遍历拒绝尺寸大于整卷的 inode，目录项 `rec_len`/`name_len`
+  越界一律 `SF_BAD_FORMAT`；宿主 `test_ext2_robust` 用固定种子变异镜像做
+  120 组“不崩溃、不挂死、错误码白名单”的 fuzz-lite 检查；
 - 支持稀疏文件与 >2 GiB 的大文件（`caps` 含 `SF_FS_CAP_SPARSE`）：空洞不分配
   块、读取补零，写入超过 2 GiB 时按需置 `s_feature_ro_compat.LARGE_FILE`；
   删除与 `truncate(…,0)` 按指针树释放，稀疏文件不按大小逐块扫描；

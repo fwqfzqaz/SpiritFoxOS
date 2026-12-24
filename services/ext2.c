@@ -243,6 +243,8 @@ static int split_leaf(const char*path,char prefix[SF_FS_PATH_MAX],char leaf[SF_F
 typedef int (*DirVisit)(void*,uint32_t,const char*,unsigned,unsigned);
 static int dir_iterate(SfFsVolume*v,const Ext2Node*dir,DirVisit visit,void*context){
  SfExt2*e=ext2(v);
+ /* 目录不可能比卷更大：坏 inode 的尺寸不能把遍历拖成海量块扫描。 */
+ if(dir->size>(uint64_t)e->blocks*e->block_size)return SF_BAD_FORMAT;
  uint64_t blocks=(dir->size+e->block_size-1u)/e->block_size;
  uint8_t buf[EXT2_BLOCK_MAX];
  for(uint64_t index=0;index<blocks;index++){
