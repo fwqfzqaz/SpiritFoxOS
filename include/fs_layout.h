@@ -1,5 +1,6 @@
 #ifndef SF_FS_LAYOUT_H
 #define SF_FS_LAYOUT_H
+#include "fs_driver.h"
 /* 整盘布局：单块块设备切成两个等长 FAT32 卷。
  *
  *   [0, SF_FS_VOLUME_SECTORS)              /disk    系统与只读资源
@@ -19,4 +20,16 @@
 #ifndef SF_FS_PERSIST_LBA
 #define SF_FS_PERSIST_LBA SF_FS_VOLUME_SECTORS
 #endif
+/* 选择结果：GPT 存在第二个基本数据分区时，按策略把它作为 ext2 持久卷；
+ * legacy 镜像没有分区表，继续使用上面的固定偏移与 FAT32。 */
+#define SF_LAYOUT_PERSIST_EXT2 (1u<<0)
+typedef struct {
+ uint64_t system_base,system_sectors,persist_base,persist_sectors;
+ unsigned flags,using_gpt;
+} SfVolumeLayout;
+/* 解析整盘视图并给出两个卷的区域。没有 GPT 时返回 legacy 固定布局（0），
+ * GPT 损坏返回对应错误；GPT 存在但没有基本数据分区返回 SF_NOT_FOUND。
+ * 只有第二个分区存在时才置 SF_LAYOUT_PERSIST_EXT2；否则持久卷回退到
+ * legacy 偏移且保持 FAT32 语义。 */
+int sf_layout_select(const SfFsDev*disk,SfVolumeLayout*out);
 #endif

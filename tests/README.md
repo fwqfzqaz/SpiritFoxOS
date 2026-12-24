@@ -21,6 +21,10 @@
 - `host/test_ext2_htree.c`：目录索引读取。`mkext2.py --fanout` 生成 5000 文件的
   大目录，`e2fsck -D` 建 htree 后用设备读计数确认命中只扫描一个叶块；索引目录
   写入后标志清除、`e2fsck -fn` 仍干净（无 e2fsprogs 时跳过）。
+- `host/test_fs_layout.c`：整盘卷布局。`mkdisk.py --layout fat32:2M,ext2:2M` 生成
+  GPT 双分区镜像，`sf_layout_select` 选择系统卷与 ext2 持久卷并分别挂载；持久卷
+  写入重挂载读回，抽出分区镜像经 `e2fsck -fn`；另覆盖单分区回退、损坏 GPT 与
+  legacy 无分区表。
 - `host/test_ext2_power.c`：掉电注入。记录负载期间的每条扇区写，把写日志的
   60 个前缀回放成“掉电瞬间”，再用 `e2fsck -fy` 修复、`e2fsck -fn` 复查并只读
   遍历目录树；断言任何前缀都能修复到干净状态。

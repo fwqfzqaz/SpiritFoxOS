@@ -2,6 +2,24 @@
 
 更新日期：2026-12-24（Asia/Shanghai）。
 
+## 多文件系统框架 F2 GPT 布局选择里程碑（2026-12-24）
+
+- 新增 `include/fs_layout.h` 的 `SfVolumeLayout` 与 `services/fs_layout_select.c`：
+  把整盘区域选择抽成可宿主测试的单元。无 GPT 时返回 legacy 双 FAT32 固定偏移；
+  有 GPT 时第一个基本数据分区为系统卷、第二个为持久卷并置
+  `SF_LAYOUT_PERSIST_EXT2`；单分区 GPT 的持久卷回退 legacy 偏移；GPT 损坏
+  明确返回错误。`sf-fs` 的 `select_volume` 改为调用该单元，行为保持不变。
+- `mkdisk.py` 支持 `ext2:<大小>` 分区（内容交给 `mkext2.create`，要求整 MiB），
+  `--file <分区>:<路径>=<本地文件>` 对 ext2 分区同样生效。
+- 新增宿主 `test_fs_layout`（39 项）：GPT `fat32:2M,ext2:2M` 镜像上选择系统卷
+  与 ext2 持久卷、分别挂载（FAT32/ext2）、持久卷写入并重挂载读回、抽出分区镜像
+  经 `e2fsck -fn`；另覆盖单分区回退、损坏 GPT 与 legacy 无分区表。
+- 范围说明：`/persist` 的*数据层*仍由 `sf-persist` 以固定偏移挂载 FAT32；
+  本里程碑完成的是布局/选择单元与 GPT ext2 分区的格式化-挂载能力，数据层切换
+  留待后续（需要把 `SfFatStore` 的固定文件表迁移到通用卷接口）。
+- 仍待完成：`sf-persist` 数据层迁移到 ext2、镜像生成（`tools/build.py`）切换
+  到 GPT 双分区。
+
 ## 多文件系统框架 F2 部分截断里程碑（2026-12-24）
 
 - ext2 的稀疏文件部分截断改为按指针树裁剪（`truncate_indirect`）：以保留块数

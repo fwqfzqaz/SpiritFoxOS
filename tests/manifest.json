@@ -1170,6 +1170,21 @@
         "include_services": false
       },
       {
+        "name": "test_fs_layout",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_fs_layout.c",
+          "services/fs_layout_select.c",
+          "services/gpt.c",
+          "services/fat32.c",
+          "services/fs_driver.c",
+          "services/ext2.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
         "name": "test_block_write",
         "kind": "host",
         "sources": [

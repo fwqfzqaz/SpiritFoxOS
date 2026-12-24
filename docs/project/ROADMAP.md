@@ -307,6 +307,7 @@ U0 的“度量基础设施”已经收口：上限数字由 `tools/docs_facts.p
 - F2 属性查询里程碑（2026-12-24）：`namespace_runtime` 新增进程内 `sf_nsv_slot_attr`，转调驱动 `getattr` 暴露 mode/uid/gid/links 与 atime/mtime/ctime，线上 `SfFileStat` ABI 不变；`test_namespace_ext2` 增至 57 项并用可控墙钟校验创建/chmod/写入/rename 后的属性。剩余：应用侧 stat 时间戳暴露、时区。
 - F2 目录索引里程碑（2026-12-24）：ext2 读取 htree，`dx_entry` 二分选桶只扫命中叶块，支持 legacy/half_md4 与两层索引，异常回退线性；目录写入清除索引标志退回线性。`mkext2.py` 置 `DIR_INDEX`/`s_def_hash_version=1` 并新增 `--fanout`；新增 `test_ext2_htree` 5041 项（读计数 <100、写后 `e2fsck -fn` 干净）。剩余：索引增量维护。
 - F2 部分截断里程碑（2026-12-24）：稀疏文件部分截断改按指针树裁剪，整棵在边界后的子树释放、之前跳过，仅跨边界子树递归，释放块数回写 `i_blocks`；`test_ext2` 519 项（10d 四级间接混合、读计数 <200、删除回到基线、写后 `e2fsck -fn`）。剩余：100 GiB/100k 验收。
+- F2 GPT 布局选择里程碑（2026-12-24）：`sf_layout_select` 抽成宿主可测单元（legacy 双 FAT32 / GPT 双分区 + ext2 持久卷标记 / 单分区回退 / 损坏报错），`sf-fs` 改用该单元；`mkdisk.py` 支持 ext2 分区；新增 `test_fs_layout` 39 项（双分区挂载、写入重挂载、分区 `e2fsck -fn`）。剩余：`sf-persist` 数据层迁到 ext2 与构建镜像切换。
 
 ### 5.8 R8（P2）失败语义目录与 QEMU 确定性
 

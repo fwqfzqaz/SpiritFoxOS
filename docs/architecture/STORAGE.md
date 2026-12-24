@@ -95,18 +95,23 @@ python3 tools/package/mkfat.py --out build/custom.img \
 `sf_fs_dev_read/write/flush`，卷内 LBA 0 对应分区起始扇区；跨分区访问在
 `sf_fs_dev_partition`/`sf_fs_dev_read` 处返回 `SF_INVALID`，驱动无法看到其它分区。
 
-镜像由 `tools/package/mkdisk.py` 生成（PMBR + 主/备 GPT + 多个 FAT32 分区，分区
-内容复用 `mkfat.build_volume`）：
+镜像由 `tools/package/mkdisk.py` 生成（PMBR + 主/备 GPT + 多个 FAT32/ext2 分区，
+FAT32 内容复用 `mkfat.build_volume`，ext2 复用 `mkext2.create`）：
 
 ```bash
 python3 tools/package/mkdisk.py --out build/disk.img \
-  --layout fat32:64M,fat32:64M \
-  --file 1:/etc/readme.txt=README.md
+  --layout fat32:64M,ext2:16M \
+  --file 1:/etc/readme.txt=README.md \
+  --file 2:/etc/hello.txt=README.md
 ```
 
-`sf-fs` 挂载时先解析 GPT：有分区表就按第一个 FAT32 分区的 `base+length` 建立
-`/disk`；没有分区表的 legacy 镜像继续使用固定偏移。`/persist` 仍由 `sf-persist`
-以固定偏移挂载，随 F2 数据卷迁移切换到 GPT 分区。
+`include/fs_layout.h` + `services/fs_layout_select.c` 把“整盘区域选择”抽成可宿主
+测试的单元 `sf_layout_select`：没有 GPT 时返回 legacy 固定双卷（均为 FAT32）；
+GPT 存在时第一个基本数据分区是系统卷，第二个是持久卷并置
+`SF_LAYOUT_PERSIST_EXT2`，单分区 GPT 的持久卷回退到 legacy 偏移。`sf-fs` 挂载
+时用该单元建立 `/disk`；`/persist` 的数据层仍由 `sf-persist` 以固定偏移挂载
+FAT32，切换到 ext2 分区是后续工作（格式化与挂载路径已由宿主
+`test_fs_layout` 覆盖：GPT 上的 ext2 分区可直接 `sf_fs_mount`、写入并重挂载）。
 
 ## 可插拔文件系统接口（VFS v2）
 

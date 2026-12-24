@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
-"""生成带 GPT 与多个 FAT32 分区的整盘镜像。
+"""生成带 GPT 与多个 FAT32/ext2 分区的整盘镜像。
 
-分区内容复用 mkfat.build_volume，工具与驱动因此共享同一套 FAT32 几何，
-不会出现"工具能建、驱动不能挂"。GPT 条目上限与本实现的驱动一致（16 项）。
+FAT32 分区复用 mkfat.build_volume，ext2 分区复用 mkext2.create，工具与驱动
+因此共享同一套几何，不会出现"工具能建、驱动不能挂"。GPT 条目上限与本实现的
+驱动一致（16 项）。
 
 用法：
     python3 tools/package/mkdisk.py --out build/disk.img \
-        --layout fat32:64M,fat32:64M \
-        --file 1:/etc/readme.txt=README.md
+        --layout fat32:64M,ext2:16M \
+        --file 1:/etc/readme.txt=README.md \
+        --file 2:/etc/hello.txt=README.md
 
-布局项格式为 `fat32:<大小>`，大小可用 K/M/G 后缀（字节）或纯数字（扇区）。
-`--file` 可重复，格式为 `<分区序号>:<卷内路径>=<本地文件>`，序号从 1 开始。
+布局项格式为 `fat32:<大小>` 或 `ext2:<大小>`，大小可用 K/M/G 后缀（字节）或
+纯数字（扇区）；ext2 分区必须是整 MiB。`--file` 可重复，格式为
+`<分区序号>:<卷内路径>=<本地文件>`，序号从 1 开始。
 """
 import argparse
 import struct
@@ -20,6 +23,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from mkfat import SECTOR, build_volume
+import mkext2
 
 ENTRY_COUNT = 16
 ENTRY_BYTES = 128
@@ -51,12 +55,14 @@ def parse_layout(text):
         if not item:
             continue
         name, _, size = item.partition(':')
-        if name != 'fat32':
-            raise ValueError('only fat32 partitions are supported: ' + item)
+        if name not in ('fat32', 'ext2'):
+            raise ValueError('only fat32/ext2 partitions are supported: ' + item)
         sectors = parse_size(size)
         if sectors < 2048:
-            raise ValueError('fat32 partition too small: ' + item)
-        parts.append({'sectors': sectors, 'files': {}, 'dirs': set()})
+            raise ValueError('partition too small: ' + item)
+        if name == 'ext2' and sectors * SECTOR % (1024 * 1024):
+            raise ValueError('ext2 partition must be a whole MiB: ' + item)
+        parts.append({'format': name, 'sectors': sectors, 'files': {}, 'dirs': set()})
     if not parts:
         raise ValueError('empty layout')
     return parts
@@ -134,7 +140,11 @@ def create(layout):
     disk[SECTOR:2 * SECTOR] = build_header(disk_sectors, ENTRY_LBA, crc)
     disk[ENTRY_LBA * SECTOR:(ENTRY_LBA + ENTRY_SECTORS) * SECTOR] = entries
     for part in parts:
-        volume = build_volume(part['sectors'], part['files'], sorted(part['dirs']))
+        if part.get('format') == 'ext2':
+            mib = part['sectors'] * SECTOR // (1024 * 1024)
+            volume = mkext2.create(mib, sorted(part['files'].items()), sorted(part['dirs']))
+        else:
+            volume = build_volume(part['sectors'], part['files'], sorted(part['dirs']))
         offset = part['first'] * SECTOR
         disk[offset:offset + len(volume)] = volume
     # 备份条目与备份头，保证常规 GPT 工具也能识别。

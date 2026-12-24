@@ -93,19 +93,20 @@ static SfFsDev disk_dev(void){
 static SfFsDev volume_dev(uint64_t base,uint64_t sectors){
  SfFsDev dev=disk_dev();dev.base=base;dev.sectors=sectors;return dev;
 }
-/* 有 GPT 时按第一个 FAT32 分区挂载 /disk；legacy 镜像没有 0xEE 保护分区，
- * 沿用固定偏移。GPT 存在但分区不可用时明确失败，不回退到裸盘。 */
+/* 有 GPT 时按分区表选卷；legacy 镜像没有 0xEE 保护分区时用固定偏移。
+ * 选择逻辑在 fs_layout_select 中可宿主测试；这里的全局只保留系统卷区域，
+ * 持久卷仍由 sf-persist 按自己的策略挂载。 */
 static uint64_t system_base,system_sectors=SF_FS_VOLUME_SECTORS;
 static int using_gpt;
 static int select_volume(void){
  system_base=0;system_sectors=SF_FS_VOLUME_SECTORS;using_gpt=0;
- SfFsDev disk=disk_dev();SfGpt gpt;int r=sf_gpt_parse(&disk,&gpt);
- if(r==SF_NOT_FOUND)return 0;
+ SfFsDev disk=disk_dev();
+ SfVolumeLayout layout;
+ int r=sf_layout_select(&disk,&layout);
  if(r)return r;
- uint8_t type[16];r=sf_gpt_guid(SF_GPT_GUID_BASIC_DATA,type);if(r)return r;
- unsigned index=0;r=sf_gpt_find(&gpt,type,0,&index);if(r)return SF_NOT_FOUND;
- const SfPartition*part=sf_gpt_at(&gpt,index);if(!part)return SF_BAD_FORMAT;
- system_base=part->base;system_sectors=part->length;using_gpt=1;
+ system_base=layout.system_base;
+ system_sectors=layout.system_sectors;
+ using_gpt=layout.using_gpt?1:0;
  return 0;
 }
 static int64_t disk_dispatch(SfMessage*m){
