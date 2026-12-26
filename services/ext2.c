@@ -8,12 +8,16 @@
  * 描述符，i_blocks 与间接块在截断/删除时一并回收。所有修改直接落盘，没有
  * 日志：写路径崩溃可能留下不一致的位图，需要 fsck，与只读里程碑的取舍一致。
  *
+ * 符号链接遵循 ext2 的 fast/slow 约定：目标不超过 60 字节且 i_blocks 为 0 时
+ * 直接内联在 i_block，更长的目标写入数据块。目标长度限制为 SF_FS_NAME_MAX，
+ * 解析最多跟随 8 层链接，超过按 SF_INVALID 拒绝，避免环导致无限递归。 *
  * 明确拒绝：journal（ext3 兼容特性）、需要恢复的卷、extents、64bit、meta_bg
  * 等任何未知 incompat 特性。解析失败统一报 SF_BAD_FORMAT，避免把不支持的
  * 卷误当成可读镜像。
  *
  * 所有 I/O 经 sf_fs_dev_read/sf_fs_dev_write 完成，偏移按卷内扇区换算。 */
 #include "ext2.h"
+#include <string.h>
 
 #define EXT2_MAGIC 0xEF53u
 #define EXT2_INCOMPAT_FILETYPE 0x0002u
@@ -22,6 +26,10 @@
 #define EXT2_S_IFMT 0xF000u
 #define EXT2_S_IFDIR 0x4000u
 #define EXT2_S_IFREG 0x8000u
+#define EXT2_S_IFLNK 0xA000u
+#define EXT2_FT_SYMLINK 7u
+#define EXT2_LINK_MAX 8u
+#define EXT2_FAST_LINK 60u
 #define EXT2_GD_BYTES 32u
 #define EXT2_BLOCK_MAX 4096u
 #define EXT2_INODE_MAX 256u
@@ -282,8 +290,8 @@ static int dir_lookup(SfFsVolume*v,const Ext2Node*dir,const char*name,uint32_t*o
  if(r==1){*out=l.ino;return 0;}
  return r?r:SF_NOT_FOUND;
 }
-static int resolve(SfFsVolume*v,const char*path,Ext2Node*out){
- if(!path_ok(path))return SF_INVALID;
+/* 不解析符号链接的路径走查：base 由调用方保证已规范化且不含链接。 */
+static int plain_resolve(SfFsVolume*v,const char*path,Ext2Node*out){
  int r=inode_read(v,2,out);if(r)return r;
  if((out->mode&EXT2_S_IFMT)!=EXT2_S_IFDIR)return SF_BAD_FORMAT;
  if(!strcmp(path,"/"))return 0;
@@ -291,8 +299,10 @@ static int resolve(SfFsVolume*v,const char*path,Ext2Node*out){
  for(size_t i=1;i<len;){
   size_t j=i;while(j<len&&path[j]!='/')j++;
   if((out->mode&EXT2_S_IFMT)!=EXT2_S_IFDIR)return SF_NOT_FOUND;
+  size_t n=j-i;
+  if(!n||n>SF_FS_NAME_MAX)return SF_NOT_FOUND;
   char leaf[SF_FS_NAME_MAX+1];
-  size_t n=j-i;memcpy(leaf,path+i,n);leaf[n]=0;
+  memcpy(leaf,path+i,n);leaf[n]=0;
   uint32_t ino=0;
   r=dir_lookup(v,out,leaf,&ino);if(r)return r;
   r=inode_read(v,ino,out);if(r)return r;
@@ -300,6 +310,107 @@ static int resolve(SfFsVolume*v,const char*path,Ext2Node*out){
  }
  return 0;
 }
+/* 读取符号链接目标，成功时以 0 结尾并返回字节数。目标过长视为坏镜像。 */
+static int symlink_target(SfFsVolume*v,const Ext2Node*n,char*out,size_t cap){
+ if((n->mode&EXT2_S_IFMT)!=EXT2_S_IFLNK)return SF_INVALID;
+ uint64_t len=n->size;
+ if(!len||len>=cap||len>SF_FS_NAME_MAX)return SF_BAD_FORMAT;
+ if(!n->sectors){
+  if(len>EXT2_FAST_LINK)return SF_BAD_FORMAT;
+  memcpy(out,n->block,(size_t)len);
+ }else{
+  SfExt2*e=ext2(v);
+  uint8_t buf[EXT2_BLOCK_MAX];
+  size_t left=(size_t)len,at=0;
+  while(left){
+   uint32_t phys=0;
+   int r=bmap(v,n,at/e->block_size,&phys);if(r)return r;
+   if(!phys)return SF_BAD_FORMAT;
+   r=block_read(v,phys,buf);if(r)return r;
+   size_t within=at%e->block_size,chunk=e->block_size-within;
+   if(chunk>left)chunk=left;
+   memcpy(out+at,buf+within,chunk);
+   at+=chunk;left-=chunk;
+  }
+ }
+ out[len]=0;
+ return (int)len;
+}
+/* 路径解析：follow_last=0 时最后一段即使是链接也返回链接 inode（readlink、
+ * unlink、rmdir、link、rename 使用）；否则跟随到底。中间段链接总是跟随。
+ * ".." 只允许出现在链接目标里，通过目录路径前缀弹栈定位真实目录。 */
+static int resolve_mode(SfFsVolume*v,const char*path,int follow_last,Ext2Node*out){
+ if(!path_ok(path))return SF_INVALID;
+ Ext2Node dir;
+ int r=inode_read(v,2,&dir);if(r)return r;
+ if((dir.mode&EXT2_S_IFMT)!=EXT2_S_IFDIR)return SF_BAD_FORMAT;
+ if(!strcmp(path,"/")){*out=dir;return 0;}
+ char work[SF_FS_PATH_MAX],base[SF_FS_PATH_MAX];
+ size_t plen=strlen(path);
+ if(plen>=sizeof(work))return SF_INVALID;
+ memcpy(work,path,plen+1);
+ base[0]='/';base[1]=0;
+ size_t blen=1,pos=0;
+ unsigned follows=0;
+ for(;;){
+  while(work[pos]=='/')pos++;
+  if(!work[pos]){*out=dir;return 0;}
+  size_t start=pos;
+  while(work[pos]&&work[pos]!='/')pos++;
+  size_t nlen=pos-start;
+  if(nlen>SF_FS_NAME_MAX)return SF_INVALID;
+  char name[SF_FS_NAME_MAX+1];
+  memcpy(name,work+start,nlen);name[nlen]=0;
+  size_t probe=pos;
+  while(work[probe]=='/')probe++;
+  int last=work[probe]==0;
+  if(!strcmp(name,".")){
+   if(last){*out=dir;return 0;}
+   continue;
+  }
+  if(!strcmp(name,"..")){
+   while(blen>1&&base[blen-1]!='/')blen--;
+   if(blen>1)blen--;
+   if(!blen){base[0]='/';blen=1;}
+   base[blen]=0;
+   r=plain_resolve(v,base,&dir);if(r)return r;
+   if(last){*out=dir;return 0;}
+   continue;
+  }
+  if((dir.mode&EXT2_S_IFMT)!=EXT2_S_IFDIR)return SF_NOT_FOUND;
+  uint32_t ino=0;
+  r=dir_lookup(v,&dir,name,&ino);if(r)return r;
+  Ext2Node node;
+  r=inode_read(v,ino,&node);if(r)return r;
+  if((node.mode&EXT2_S_IFMT)==EXT2_S_IFLNK&&(follow_last||!last)){
+   char target[SF_FS_NAME_MAX+1];
+   int tlen=symlink_target(v,&node,target,sizeof(target));if(tlen<0)return tlen;
+   if(++follows>EXT2_LINK_MAX)return SF_INVALID;
+   if(target[0]=='/'){
+    r=inode_read(v,2,&dir);if(r)return r;
+    base[0]='/';base[1]=0;blen=1;
+   }
+   size_t rest=probe;
+   while(work[rest]=='/')rest++;
+   size_t remaining=strlen(work+rest);
+   if((size_t)tlen+1u+remaining>=sizeof(work))return SF_INVALID;
+   memmove(work+(size_t)tlen+1u,work+rest,remaining+1u);
+   memcpy(work,target,(size_t)tlen);
+   if(remaining)work[tlen]='/';else work[tlen]=0;
+   pos=0;
+   continue;
+  }
+  if(last){*out=node;return 0;}
+  if((node.mode&EXT2_S_IFMT)!=EXT2_S_IFDIR)return SF_NOT_FOUND;
+  dir=node;
+  if(blen+1u+nlen>=sizeof(base))return SF_INVALID;
+  if(blen>1)base[blen++]='/';
+  memcpy(base+blen,name,nlen);
+  blen+=nlen;base[blen]=0;
+ }
+}
+static int resolve(SfFsVolume*v,const char*path,Ext2Node*out){return resolve_mode(v,path,1,out);}
+static int resolve_nofollow(SfFsVolume*v,const char*path,Ext2Node*out){return resolve_mode(v,path,0,out);}
 
 /* ---------- 写路径：位图、inode 与块映射 ---------- */
 static int block_write(SfFsVolume*v,uint32_t block,const uint8_t*in){
@@ -648,8 +759,12 @@ static int free_data_tree(SfFsVolume*v,uint32_t block,unsigned depth){
  }
  return block_free(v,block);
 }
-/* 释放全部数据块与指针树并清空 i_block；调用方负责尺寸字段。 */
+/* 释放全部数据块与指针树并清空 i_block；调用方负责尺寸字段。
+ * fast symlink 的 i_block 内联的是目标文本而不是块号，必须跳过块解析。 */
 static int node_free_data_all(SfFsVolume*v,Ext2Node*n){
+ if((n->mode&EXT2_S_IFMT)==EXT2_S_IFLNK&&!n->sectors){
+  memset(n->block,0,60);n->size=0;n->sectors=0;n->dirty=1;return 0;
+ }
  int r=0;
  for(unsigned i=0;i<12;i++){
   uint32_t block=u32(n->block+i*4u);
@@ -1093,11 +1208,11 @@ static int ext2_unlink(SfFsVolume*v,const char*path){
  return inode_free(v,ino);
 }
 /* 硬链接：inode 计数加一后把新名字插进目标目录。任何一步失败都回滚计数，
- * 避免留下“计数虚高但只有一个名字”的 inode。 */
+ * 避免留下“计数虚高但只有一个名字”的 inode。按 link(2) 语义不跟随末尾链接。 */
 static int ext2_link(SfFsVolume*v,const char*existing,const char*newpath){
  if(!v->writable)return SF_READ_ONLY;
  Ext2Node node;
- int r=resolve(v,existing,&node);if(r)return r;
+ int r=resolve_nofollow(v,existing,&node);if(r)return r;
  if((node.mode&EXT2_S_IFMT)==EXT2_S_IFDIR)return SF_INVALID;
  Ext2Node parent;
  char leaf[SF_FS_NAME_MAX+1];
@@ -1120,7 +1235,78 @@ static int ext2_link(SfFsVolume*v,const char*existing,const char*newpath){
   inode_write(v,&node);
   return r;
  }
+ if(parent.dirty)return inode_write(v,&parent);
  return 0;
+}
+/* 符号链接：目标 ≤60 字节时内联到 i_block（fast symlink），更长写入数据块。
+ * 目标限制为可打印 ASCII 且不超过 SF_FS_NAME_MAX，不检查目标是否存在。 */
+static int ext2_symlink(SfFsVolume*v,const char*target,const char*linkpath){
+ if(!v->writable)return SF_READ_ONLY;
+ if(!target)return SF_INVALID;
+ size_t tlen=strlen(target);
+ if(!tlen||tlen>SF_FS_NAME_MAX)return SF_INVALID;
+ for(size_t i=0;i<tlen;i++){
+  unsigned c=(uint8_t)target[i];
+  if(c<32||c>126)return SF_INVALID;
+ }
+ Ext2Node parent;
+ char leaf[SF_FS_NAME_MAX+1];
+ int r=parent_of(v,linkpath,&parent,leaf);if(r)return r;
+ uint32_t clash=0;
+ r=dir_lookup(v,&parent,leaf,&clash);
+ if(!r)return SF_BUSY;
+ if(r!=SF_NOT_FOUND)return r;
+ SfExt2*e=ext2(v);
+ uint32_t ino=0;
+ r=inode_alloc(v,&ino);if(r)return r;
+ Ext2Node node;
+ memset(&node,0,sizeof(node));
+ node.ino=ino;node.mode=EXT2_S_IFLNK|0777u;node.links=1;node.size=tlen;
+ uint64_t now=now_sec(v);
+ if(now)node.atime=node.mtime=node.ctime=(uint32_t)now;
+ r=inode_zero(v,ino);
+ if(!r&&tlen<=EXT2_FAST_LINK)memcpy(node.block,target,tlen);
+ if(!r&&tlen>EXT2_FAST_LINK){
+  uint8_t buf[EXT2_BLOCK_MAX];
+  size_t left=tlen,at=0;
+  while(left&&!r){
+   uint64_t index=at/e->block_size;
+   if(index>=12u){r=SF_NO_SPACE;break;}
+   uint32_t phys=0;
+   r=block_alloc(v,&phys);
+   if(r)break;
+   size_t chunk=e->block_size;
+   if(chunk>left)chunk=left;
+   memset(buf,0,sizeof(buf));memcpy(buf,target+at,chunk);
+   r=block_write(v,phys,buf);
+   if(r){block_free(v,phys);break;}
+   put32(node.block+index*4u,phys);
+   node.sectors+=e->block_size/512u;
+   at+=chunk;left-=chunk;
+  }
+ }
+ if(!r)r=inode_write(v,&node);
+ if(!r)r=dir_insert(v,&parent,leaf,ino,EXT2_FT_SYMLINK);
+ if(!r&&parent.dirty)r=inode_write(v,&parent);
+ if(r){
+  if(node.sectors)node_free_all(v,&node);
+  inode_free(v,ino);
+  return r;
+ }
+ return 0;
+}
+/* readlink(2)：不跟随末尾链接，缓冲区不足时截断且不补 0。 */
+static long ext2_readlink(SfFsVolume*v,const char*path,char*out,size_t size){
+ if(!out&&size)return SF_INVALID;
+ Ext2Node n;
+ int r=resolve_nofollow(v,path,&n);if(r)return r;
+ if((n.mode&EXT2_S_IFMT)!=EXT2_S_IFLNK)return SF_INVALID;
+ char target[SF_FS_NAME_MAX+1];
+ int tlen=symlink_target(v,&n,target,sizeof(target));if(tlen<0)return tlen;
+ size_t bytes=(size_t)tlen;
+ if(bytes>size)bytes=size;
+ if(bytes)memcpy(out,target,bytes);
+ return(long)bytes;
 }
 static int ext2_rmdir(SfFsVolume*v,const char*path){
  if(!v->writable)return SF_READ_ONLY;
@@ -1147,7 +1333,7 @@ static int ext2_rename(SfFsVolume*v,const char*from,const char*to,unsigned flags
  if(!v->writable)return SF_READ_ONLY;
  if(!strcmp(from,to))return 0;
  Ext2Node source;
- int r=resolve(v,from,&source);if(r)return r;
+ int r=resolve_nofollow(v,from,&source);if(r)return r;
  if(!strcmp(from,"/"))return SF_INVALID;
  Ext2Node old_parent;
  char leaf[SF_FS_NAME_MAX+1];
@@ -1202,11 +1388,12 @@ static int ext2_fsync(SfFsVolume*v,const char*path){
 
 const SfFsOps sf_ext2_ops={
  .name="ext2",.id=SF_FS_FORMAT_EXT2,
- .caps=SF_FS_CAP_POSIX_MODE|SF_FS_CAP_HARDLINK|SF_FS_CAP_SPARSE,
+ .caps=SF_FS_CAP_POSIX_MODE|SF_FS_CAP_HARDLINK|SF_FS_CAP_SPARSE|SF_FS_CAP_SYMLINK,
  .state_size=sizeof(SfExt2),
  .probe=ext2_probe,.mount=ext2_mount,.unmount=ext2_unmount,
  .statfs=ext2_statfs,.getattr=ext2_getattr,.setattr=ext2_setattr,.stat=ext2_stat,
  .readdir=ext2_readdir,.read=ext2_read_op,.write=ext2_write_op,.truncate=ext2_truncate,
-.create=ext2_create,.link=ext2_link,.unlink=ext2_unlink,.rmdir=ext2_rmdir,.rename=ext2_rename,
+.create=ext2_create,.link=ext2_link,.symlink=ext2_symlink,.readlink=ext2_readlink,
+ .unlink=ext2_unlink,.rmdir=ext2_rmdir,.rename=ext2_rename,
  .flush=ext2_flush,.fsync=ext2_fsync
 };

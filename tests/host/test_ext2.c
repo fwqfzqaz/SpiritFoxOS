@@ -329,6 +329,63 @@ int main(void){
  /* 留一个跨目录硬链给重挂载与 e2fsck 验证 nlink 落盘。 */
  CHECK(!sf_fs_link(&volume,"/etc/new.txt","/docs/newlink.txt"));
 
+ /* 10b-2. 符号链接：fast/slow 落盘、绝对/相对目标、目录目标、悬空与环。 */
+ CHECK(ops->caps&SF_FS_CAP_SYMLINK);
+ char lbuf[300];
+ CHECK(!sf_fs_symlink(&volume,"/etc/hello.txt","/etc/fastlink"));
+ memset(lbuf,0,sizeof(lbuf));
+ CHECK(sf_fs_readlink(&volume,"/etc/fastlink",lbuf,sizeof(lbuf))==(long)sizeof("/etc/hello.txt")-1);
+ CHECK(!memcmp(lbuf,"/etc/hello.txt",sizeof("/etc/hello.txt")-1));
+ CHECK(sf_fs_read(&volume,"/etc/fastlink",0,back,sizeof(back))==(long)sizeof(text)-1);
+ CHECK(!memcmp(back,text,sizeof(text)-1));
+ CHECK(!sf_fs_getattr(&volume,"/etc/fastlink",&attr));
+ CHECK(attr.kind==SF_FS_KIND_FILE&&attr.size==sizeof(text)-1);
+ CHECK(!sf_fs_symlink(&volume,"readme.txt","/docs/rel"));
+ memset(lbuf,0,sizeof(lbuf));
+ CHECK(sf_fs_readlink(&volume,"/docs/rel",lbuf,sizeof(lbuf))==10&&!memcmp(lbuf,"readme.txt",10));
+ CHECK(sf_fs_read(&volume,"/docs/rel",0,back,4)==4&&!memcmp(back,text,4));
+ CHECK(!sf_fs_symlink(&volume,"/docs","/dirlink"));
+ CHECK(!sf_fs_readdir(&volume,"/dirlink",0,name,sizeof(name),&kind)&&!strcmp(name,"readme.txt"));
+ CHECK(sf_fs_read(&volume,"/dirlink/readme.txt",0,back,4)==4&&!memcmp(back,text,4));
+ /* 悬空链接：readlink 可见，stat/read 按不存在处理。 */
+ CHECK(!sf_fs_symlink(&volume,"/missing/target","/etc/dead"));
+ memset(lbuf,0,sizeof(lbuf));
+ CHECK(sf_fs_readlink(&volume,"/etc/dead",lbuf,sizeof(lbuf))==(long)sizeof("/missing/target")-1
+       &&!memcmp(lbuf,"/missing/target",sizeof("/missing/target")-1));
+ CHECK(sf_fs_stat(&volume,"/etc/dead",&st)==SF_NOT_FOUND);
+ CHECK(sf_fs_read(&volume,"/etc/dead",0,back,4)==SF_NOT_FOUND);
+ /* 目标超过 60 字节走 slow symlink；readlink 缓冲区不足时截断。 */
+ char deep[80];
+ memcpy(deep,"/etc/",5);
+ for(unsigned i=5;i<75;i++)deep[i]=(char)('a'+(i%26));
+ deep[75]=0;
+ CHECK(!sf_fs_create(&volume,deep,0));
+ CHECK(sf_fs_write(&volume,deep,0,"slow",4)==4);
+ CHECK(!sf_fs_symlink(&volume,deep,"/etc/slowlink"));
+ memset(lbuf,0,sizeof(lbuf));
+ CHECK(sf_fs_readlink(&volume,"/etc/slowlink",lbuf,sizeof(lbuf))==75&&!memcmp(lbuf,deep,75));
+ CHECK(sf_fs_read(&volume,"/etc/slowlink",0,back,4)==4&&!memcmp(back,"slow",4));
+ memset(lbuf,'X',sizeof(lbuf));
+ CHECK(sf_fs_readlink(&volume,"/etc/slowlink",lbuf,8)==8&&!memcmp(lbuf,deep,8));
+ CHECK(sf_fs_symlink(&volume,"x","/etc/fastlink")==SF_BUSY);
+ CHECK(sf_fs_symlink(&volume,"","/etc/empty")==SF_INVALID);
+ CHECK(sf_fs_symlink(&volume,"bad\x01target","/etc/ctl")==SF_INVALID);
+ CHECK(sf_fs_readlink(&volume,"/etc/hello.txt",lbuf,sizeof(lbuf))==SF_INVALID);
+ /* 环：解析在层数上限处拒绝，readlink 仍能看到原始目标。 */
+ CHECK(!sf_fs_symlink(&volume,"/etc/bloop","/etc/aloop"));
+ CHECK(!sf_fs_symlink(&volume,"/etc/aloop","/etc/bloop"));
+ CHECK(sf_fs_stat(&volume,"/etc/aloop",&st)==SF_INVALID);
+ memset(lbuf,0,sizeof(lbuf));
+ CHECK(sf_fs_readlink(&volume,"/etc/aloop",lbuf,sizeof(lbuf))==10&&!memcmp(lbuf,"/etc/bloop",10));
+ /* 删除链接只移除名字；rename 作用于链接自身（nofollow）。 */
+ CHECK(!sf_fs_unlink(&volume,"/etc/dead"));
+ CHECK(!sf_fs_unlink(&volume,"/dirlink"));
+ CHECK(!sf_fs_rename(&volume,"/docs/rel","/docs/rel2",0));
+ CHECK(sf_fs_readlink(&volume,"/docs/rel2",lbuf,sizeof(lbuf))==10&&!memcmp(lbuf,"readme.txt",10));
+ CHECK(!sf_fs_unlink(&volume,"/docs/rel2"));
+ CHECK(!sf_fs_unlink(&volume,"/etc/aloop"));
+ CHECK(!sf_fs_unlink(&volume,"/etc/bloop"));
+
  /* 10c. 稀疏与大文件：5 GiB 偏移落到三级间接块，空洞读取补零，清空走指针树。 */
  CHECK(ops->caps&SF_FS_CAP_SPARSE);
  const uint64_t far=5ull*1024ull*1024ull*1024ull+12345ull;
@@ -367,6 +424,8 @@ int main(void){
  CHECK(sf_fs_rename(&readonly,"/etc/new.txt","/etc/x.txt",0)==SF_READ_ONLY);
  CHECK(sf_fs_setattr(&readonly,"/etc/new.txt",&change)==SF_READ_ONLY);
  CHECK(sf_fs_link(&readonly,"/etc/new.txt","/etc/other.txt")==SF_READ_ONLY);
+ CHECK(sf_fs_symlink(&readonly,"x","/etc/rolink")==SF_READ_ONLY);
+ CHECK(sf_fs_readlink(&readonly,"/etc/slowlink",lbuf,sizeof(lbuf))==75&&!memcmp(lbuf,deep,75));
  CHECK(!sf_fs_unmount(&readonly));
 
  /* 12. 写后的镜像必须通过 e2fsck（系统无 e2fsprogs 时跳过）。 */
@@ -383,8 +442,13 @@ int main(void){
  for(unsigned i=8;i<20;i++)CHECK(back[i]==0);
  CHECK(sf_fs_read(&again,"/etc/new.txt",20,back,4)==0);
  CHECK(sf_fs_stat(&again,"/etc/target.txt",&st)==SF_NOT_FOUND);
- CHECK(!sf_fs_statfs(&again,&fs)&&fs.free_objects==base.free_objects-2);
+ CHECK(!sf_fs_statfs(&again,&fs)&&fs.free_objects==base.free_objects-5);
  CHECK(sf_fs_read(&again,"/boot/sparse.bin",far,back,1)==1&&back[0]=='Z');
+ CHECK(sf_fs_readlink(&again,"/etc/fastlink",lbuf,sizeof(lbuf))==(long)sizeof("/etc/hello.txt")-1
+       &&!memcmp(lbuf,"/etc/hello.txt",sizeof("/etc/hello.txt")-1));
+ CHECK(sf_fs_read(&again,"/etc/fastlink",0,back,4)==4&&!memcmp(back,text,4));
+ CHECK(sf_fs_readlink(&again,"/etc/slowlink",lbuf,sizeof(lbuf))==75&&!memcmp(lbuf,deep,75));
+ CHECK(sf_fs_read(&again,"/etc/slowlink",0,back,4)==4&&!memcmp(back,"slow",4));
  CHECK(!sf_fs_unlink(&again,"/boot/sparse.bin"));
  CHECK(!sf_fs_getattr(&again,"/etc/new.txt",&attr)&&attr.links==2);
  CHECK(sf_fs_read(&again,"/docs/newlink.txt",0,back,20)==20&&!memcmp(back,"hello EX",8));

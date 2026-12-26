@@ -126,7 +126,7 @@ typedef struct {
 只读、目录索引）与 `state_size`；`SfFsMountOptions{writable,flags}` 表达只读、
 NOEXEC、OVERLAY。vtable 为 `name / id / caps / state_size / probe / mount / unmount /
 format / statfs / getattr / setattr / stat / readdir / read / write / truncate /
-create / unlink / rmdir / rename(flags) / flush / fsync`。
+create / link / symlink / readlink / unlink / rmdir / rename(flags) / flush / fsync`。
 
 - `state_size` 替代内联的 4 KiB 状态数组：`sf_fs_mount` 在挂载时从调用方提供的
   `SfFsPool` 按卷分配，`sf_fs_unmount` 归还并调用驱动的 `unmount`。
@@ -191,6 +191,12 @@ FAT32 是第一个驱动（`SF_FS_FORMAT_FAT32=4`，`services/fat32.c`，`state_
 - 支持硬链接：`link` 让两个名字共享 inode，`i_links_count` 大于 1 时
   `unlink`/rename 覆盖只减计数、不释放数据，最后一个名字消失才回收；
   目录不能硬链接，`caps` 声明 `SF_FS_CAP_HARDLINK`；
+- 支持符号链接（`SF_FS_CAP_SYMLINK`）：目标 ≤60 字节且 `i_blocks=0` 时内联在
+  `i_block`（fast symlink），更长目标写入数据块；`readlink` 不跟随末尾链接、
+  缓冲区不足截断不补 0。解析跟随中间段与末尾链接，支持绝对/相对目标与 `..`，
+  最多 8 层，成环返回 `SF_INVALID`；`unlink`/`rmdir`/`rename`/`link` 走 nofollow。
+  目标长度限制为 `SF_FS_NAME_MAX`；删除 fast symlink 时不会把内联目标误当块号
+  释放；
 - 时间戳来自 `SfFsDev.now`（`sf-fs` 接 `SYS_CLOCK_GET`；不可用时保持 0）：
   创建置 atime/mtime/ctime，写入与截断更新 mtime/ctime，`setattr` 更新 ctime，
   读取按 relatime 规则（跨过一天）刷新 atime；

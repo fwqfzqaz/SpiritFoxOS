@@ -13,8 +13,9 @@
 - `host/test_fat32.c`：FAT32 驱动与固定文件存储（格式化、LFN、跨簇 I/O、截断、
   重命名、清单校验）。
 - `host/test_ext2.c`：ext2 驱动（自动探测、statfs、目录、间接块读写、写入/截断/
-  删除、目录与 rename、POSIX 属性、只读挂载拒绝、重启持久化、坏 magic 与不兼容
-  特性拒绝，写后镜像经 `e2fsck -fn` 校验），镜像由 `package/mkext2.py` 生成。
+  删除、目录与 rename、POSIX 属性、硬链接与符号链接（fast/slow、悬空与环）、
+  只读挂载拒绝、重启持久化、坏 magic 与不兼容特性拒绝，写后镜像经
+  `e2fsck -fn` 校验），镜像由 `package/mkext2.py` 生成。
 - `host/test_ext2_robust.c`：坏镜像加固（固定种子变异超级块/描述符/inode/目录/数据，
   断言不崩溃、不挂死且错误码在文档集合内；可在 ASan/UBSan 下运行）。
 - `host/test_ext2_power.c`：掉电注入。记录负载期间的每条扇区写，把写日志的

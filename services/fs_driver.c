@@ -216,6 +216,15 @@ int sf_fs_link(SfFsVolume*v,const char*from,const char*to){
  if(!v||!v->mounted)return SF_DEVICE_GONE;
  return v->ops->link?v->ops->link(v,from,to):SF_INVALID;
 }
+int sf_fs_symlink(SfFsVolume*v,const char*target,const char*linkpath){
+ if(!v||!v->mounted)return SF_DEVICE_GONE;
+ if(!v->writable)return SF_READ_ONLY;
+ return v->ops->symlink?v->ops->symlink(v,target,linkpath):SF_INVALID;
+}
+long sf_fs_readlink(SfFsVolume*v,const char*path,char*out,size_t size){
+ if(!v||!v->mounted)return SF_DEVICE_GONE;
+ return v->ops->readlink?v->ops->readlink(v,path,out,size):SF_INVALID;
+}
 int sf_fs_unlink(SfFsVolume*v,const char*path){return v&&v->mounted&&v->ops->unlink?v->ops->unlink(v,path):SF_DEVICE_GONE;}
 int sf_fs_rmdir(SfFsVolume*v,const char*path){return v&&v->mounted&&v->ops->rmdir?v->ops->rmdir(v,path):SF_DEVICE_GONE;}
 int sf_fs_rename(SfFsVolume*v,const char*from,const char*to,unsigned flags){return v&&v->mounted&&v->ops->rename?v->ops->rename(v,from,to,flags):SF_DEVICE_GONE;}
