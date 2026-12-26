@@ -27,9 +27,9 @@ static int candidate_read(void*context,uint64_t lba,uint8_t out[512]){
 }
 
 static void load_live_image(void){
- FILE*f=fopen("build/persistent.img","rb");
- CVCHECK(f&&!fseek(f,64*1024*1024,SEEK_SET)&&fread(media,1,sizeof(media),f)==sizeof(media));
- CVCHECK(!fclose(f));
+ /* 夹具卷固定为 2 MiB；从 64 MiB 的 build/persistent.img 直接截取会被
+  * BPB 总扇区校验拒绝。用生产格式化器建立同尺寸的独立卷后再提交。 */
+ format_media();
  persist_fixture_device(1);
  CVCHECK(!sf_trust_init(&sf_trust,&sf_trust_store));
  uint64_t notes=UINT64_MAX;CVCHECK(!persist_mount(&notes));
@@ -156,7 +156,7 @@ static void malformed_volume_cases(void){
   }
   memcpy(candidate_media,media,sizeof(media));
   if(kind==0)candidate_media[82]^=0x80;
-  if(kind==1)candidate_media[96*512]^=0x80; /* 卷根目录首项 */
+  if(kind==1)candidate_media[96*512]=0; /* 根目录首字节 0：枚举立即结束 */
   candidate_fresh();
   memset(&out,0xa5,sizeof(out));before=out;before_call();
   if(kind==2||kind==3)CVCHECK(!sf_trust_init(&sf_trust,&sf_trust_store));

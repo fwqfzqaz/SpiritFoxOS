@@ -2,28 +2,25 @@
 
 版本 0.1 · 2026-12-17 · 目标规范（F0 已实现，见下方状态说明）
 
-> 状态（2026-12-19）：F0 框架已落地，F1 分区层部分落地。VFS v2 类型、能力位、
-> `state_size` 状态池、64 个驱动、8 个挂载点、挂载表与跨挂载 `SF_EXDEV` 已在
-> `include/fs_driver.h`、`services/fs_driver.c`、`include/fs_mount.h`、
-> `services/fs_mount.c` 实现；命名空间节点上限 128→256、路径 96→256。F1 已完成
-> GPT 解析（`include/gpt.h`、`services/gpt.c`）、`SfFsDev{base,sectors}` 分区视图
-> （FAT32 的 BPB 与扇区 I/O 全部经 `sf_fs_dev_*`）、`tools/package/mkdisk.py` 与
-> 宿主 `test_gpt`，`sf-fs` 挂载时优先按 GPT 第一个 FAT32 分区建立 `/disk`；
-> `OP_BLOCK_WRITE_RUN`/`OP_FS_BLOCK_WRITE_RUN` 与 `sf-fs` 写合并缓冲也已落地
-> （宿主 `test_block_write`、`test_block_reply` 覆盖运行写与回退）。
-> F2 的只读与可写里程碑已落地：`include/ext2.h`/`services/ext2.c` 提供 ext2
-> rev0/rev1 驱动（1/2/4 KiB 块、128/256 字节 inode、直接与一/二/三级间接块、
-> inode 权限/uid/gid），可写子集覆盖 create/unlink/rmdir/rename（非原子）、
-> write/truncate 与 setattr(mode,uid,gid)，位图与空闲计数同步写回、截断回收
-> 间接块；`tools/package/mkext2.py` 生成 4 KiB 块、256 字节 inode 的镜像，
-> 宿主 `test_ext2` 368 项通过且写后镜像经 `e2fsck -fn` 零差异。
-> 剩余差距：命名空间 4096 路径与动态节点表、协议分块、1 MiB 级共享缓冲与 DMA
-> 环形队列（运行读写当前仍受 4 KiB 消息体约束）、每卷缓存与并发锁、`/persist`
-> 切到 GPT 分区（随 F2）、100 GiB/100k 文件验收，以及
-> 日志或两阶段提交才可行的原子 rename、符号链接、时间戳的命名空间/ABI 暴露、
-> 超大稀疏文件的部分截断优化与 /persist 迁移；
-> `test_namespace_ext2`、chmod/chown 传播、rename NOREPLACE 与删除/截断的安全
-> 顺序已通过。真实行为以
+> 状态（2026-12-25）：F2 ext2 数据卷阶段完成，F0/F1 仍有若干框架上限项未收尾。
+> F0 框架已落地：VFS v2 类型、能力位、`state_size` 状态池、64 个驱动、8 个挂载点、
+> 挂载表与跨挂载 `SF_EXDEV`，命名空间节点上限 128→256、路径 96→256。F1 已完成
+> GPT 解析、`SfFsDev{base,sectors}` 分区视图、`mkdisk.py`/`test_gpt`、`sf-fs` 按
+> GPT 第一个 FAT32 分区挂载 `/disk`、`OP_BLOCK_WRITE_RUN`/`OP_FS_BLOCK_WRITE_RUN`
+> 与写合并缓冲。F2 已完成：ext2 rev0/rev1 驱动支持 1/2/4 KiB 块、多块组与跨块
+> GDT、128/256 字节 inode、直接/一/二/三级间接块、权限/uid/gid/时间戳、硬链接、
+> 稀疏与大文件、fsync；rename 采用持久化意图文件的两阶段提交，可写挂载时重放，
+> 覆盖替换、跨目录和目录移动；`tools/package/mkext2.py` 支持多块组和稀疏
+> 100 GiB 输出；`/persist` 在 GPT 布局上使用 Linux 数据分区的 ext2 卷（legacy
+> 双 FAT32 仍可回退），持久化固定文件语义不变；`SfFileStat` 末尾追加
+> atime/mtime/ctime，命名空间 stat 经卷 inode 读取。宿主
+> `test_ext2`（453）、`test_namespace_ext2`（50）、`test_ext2_atomic`（逐写前缀重放）、
+> `test_ext2_large`（100 GiB/100k 文件）、`test_persist_ext2`、`test_gpt` 与
+> QEMU `qemu_persist_ext2_test` 通过；写后镜像经 `e2fsck -fn` 校验。
+> rename 意图不是完整元数据日志，其余元数据仍依赖崩溃安全顺序与 fsck；F4 的
+> journal/fsck/配额仍按原计划推进。剩余框架差距：命名空间 4096 路径与动态节点表、
+> 协议分块、1 MiB 级共享缓冲与 DMA 环形队列、每卷缓存与并发锁、符号链接、
+> 超大稀疏文件的部分截断优化。真实行为以
 > [存储协议](../architecture/STORAGE.md) 为准。
 
 本文回答一个问题：SpiritFoxOS 如何从当前“单一 FAT32 + 固定双卷”演进为接近真实生产环境的多文件系统平台，同时避免每增加一种格式就重写一次命名空间、持久化与 ABI。

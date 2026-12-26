@@ -13,6 +13,8 @@
 #define SF_PART_FLAG_READ_ONLY (1u<<0)
 /* Microsoft 基本数据分区（FAT32/exFAT 使用的类型 GUID）。 */
 #define SF_GPT_GUID_BASIC_DATA "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7"
+/* Linux 文件系统数据分区（ext2 数据卷 /persist 使用的类型 GUID）。 */
+#define SF_GPT_GUID_LINUX_DATA "0FC63DAF-8483-4772-8E79-3D69D8477DE4"
 
 typedef struct {
  uint64_t base,length;  /* 分区起始 LBA 与扇区数 */

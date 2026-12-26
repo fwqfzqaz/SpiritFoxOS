@@ -29,7 +29,7 @@ int64_t model_syscall(uint64_t op,uint64_t a,uint64_t b,uint64_t deadline){
  case OP_ROOT:case OP_OPEN:case OP_OPENAT:m->handle=0x201;break;
  case OP_READ:case OP_ENUMERATE:m->status=m->length=sent.length;for(unsigned i=0;i<m->length;i++)m->data[i]=(uint8_t)i;break;
  case OP_WRITE:m->status=sent.length;m->length=sent.length;break;
- case OP_STAT:{SfFileStat s={32,2,1,4,37,0};m->length=32;memcpy(m->data,&s,32);break;}
+ case OP_STAT:{SfFileStat s={sizeof(SfFileStat),2,1,4,37,0,0,0,0};m->length=sizeof(SfFileStat);memcpy(m->data,&s,sizeof(s));break;}
  case OP_SEEK:m->status=sent.offset;break;
  case OP_POLL:m->status=1;break;
  }
@@ -55,7 +55,7 @@ int main(void){
   CHECK(sf_file_openat(&c,0x201,"notes",SF_OPEN_READ)==0x201);CHECK(sent.handle==0x201&&sent.mode==1&&sent.length==6&&!strcmp((char*)sent.data,"notes"));
   memset(buffer,0xa5,sizeof(buffer));CHECK(sf_file_read(&c,0x201,buffer,sizeof(buffer))==SF_MSG_BYTES);for(unsigned i=0;i<SF_MSG_BYTES;i++)CHECK(buffer[i]==(uint8_t)i);for(unsigned i=SF_MSG_BYTES;i<sizeof(buffer);i++)CHECK(buffer[i]==0xa5);
   CHECK(sf_file_read(&c,0x201,0,0)==0);CHECK(sf_file_write(&c,0x201,buffer,sizeof(buffer))==SF_MSG_BYTES);CHECK(sent.length==SF_MSG_BYTES&&!memcmp(sent.data,buffer,SF_MSG_BYTES));CHECK(sf_file_write(&c,0x201,0,0)==0);
-  CHECK(sf_file_enumerate(&c,0x201,(char*)buffer,5)==5);CHECK(!sf_file_stat(&c,0x201,&info));CHECK(info.bytes==32&&info.type==SF_TYPE_FILE&&info.size==37);
+  CHECK(sf_file_enumerate(&c,0x201,(char*)buffer,5)==5);CHECK(!sf_file_stat(&c,0x201,&info));CHECK(info.bytes==sizeof(SfFileStat)&&info.type==SF_TYPE_FILE&&info.size==37);
   CHECK(sf_file_seek(&c,0x201,0x100000000ull)==0x100000000ll);CHECK(sf_file_poll(&c,0x201)==1);CHECK(!sf_file_truncate(&c,0x201,0x100000000ull)&&sent.offset==0x100000000ull);
   CHECK(!sf_file_unlink(&c,0x201,"old")&&sent.h.opcode==OP_UNLINK);CHECK(!sf_file_rmdir(&c,0x201,"empty")&&sent.h.opcode==OP_RMDIR);CHECK(!sf_file_close(&c,0x201));CHECK(!c.error);
  }

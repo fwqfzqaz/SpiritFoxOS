@@ -2,6 +2,31 @@
 
 > 历史条目说明：2026-12-16 之前的记录可能描述已删除的 SFRFS/SFRWFS/SFTXN 格式，仅作历史保留；当前状态以 FAT32 迁移验证一节与 [STORAGE](../architecture/STORAGE.md) 为准。
 
+## 多文件系统框架 F2（2026-12-25）
+
+- `python3 tools/test.py --host-only`：135 项宿主与集成用例通过（含新增
+  `test_ext2_atomic`、`test_ext2_large`、`test_persist_ext2`）。`test_ext2` 453、
+  `test_namespace_ext2` 50、`test_gpt` 83、`test_persist_ext2` 21、
+  `test_ext2_atomic` 6064 项检查、`test_ext2_large` 35 项检查；
+  写后镜像经 `e2fsck -fn`（无 e2fsprogs 时跳过）。
+- `test_ext2_atomic` 对替换目标、跨目录移动和目录移动记录写序列，逐条回放
+  359 个前缀；意图提交 flush 之前的任意前缀保留旧名字，之后的任意前缀必须
+  恢复为新名字，随后 `e2fsck -fy` 修复、`-fn` 复查。`test_ext2_large` 使用
+  100 GiB 稀疏卷、100k 文件、多块组和 99 GiB 偏移；Windows 宿主因无可移植
+  稀疏文件 API 跳过该 100 GiB 夹具。
+- QEMU `python3 tests/qemu/qemu_persist_ext2_test.py` 通过：GPT FAT32(/disk) +
+  ext2(/persist)，真实写入笔记、重启读回、`/disk` 分区未变化，分区
+  `e2fsck -fn` 干净。legacy persist 的启动自检和 `/persist/notes` 写入/读回
+  探针也通过。
+- `/persist` 的候选卷校验在 2 MiB 夹具上用生产格式化器重建，避免从 64 MiB
+  镜像截取；`sf_fs_mount`/`sf_fs_probe` 对设备读取错误不再伪装成
+  `SF_BAD_FORMAT`。宿主持久化/阶段/回复所有权测试的容量边界按当前卷大小
+  校验更新为 `SF_FS_VOLUME_SECTORS`。
+- ABI：`SfFileStat` 由 32 增至 56 字节，末尾追加 atime/mtime/ctime；ABI 参考
+  916 项，`python3 tools/abi.py check build/abi-current.json`、
+  `python3 tools/failure_semantics.py --check` 与
+  `python3 tools/doc_lint.py --check-generated` 通过。
+
 2026-11-18回复流所有权前置：Root私有ROOT/BORROWED/TAINTED门禁已接入真实块call，借用/隔离时先拒绝传输，精确seal/单调serial约束已知归还，未知/漂移保持隔离并撤销候选父权限。最终初始构建全宿主219.38秒、20次实际相关访客与三组实际门通过（批次588.77秒），ABI681保持。无候选driver RPC、真实驱动超时注入、普通后端或激活；完整新headCI/原始审计独立见PROGRESS。
 
 ## 失败语义目录与 QEMU 确定性（R8）
@@ -193,7 +218,7 @@ AHCI 的 4096 字节路径未在 QEMU 覆盖，需真实硬件确认。
 - 首次坏更新失败回到未安装；已有版本下，页故障、退出 42、死循环超时均回退原已确认包，笔记保留。
 - 拒绝不同应用身份，拒绝正确签名但不同摘要的候选替换；重算文件/选择记录摘要的坏签名包仍拒绝。
 - PENDING 可跨重启；TRYING 期间强制终止 QEMU，下一次挂载先持久回退，不自动重试坏更新。
-- 开始试运行写 EIO 时不执行；恢复写 EIO 时拒绝持久化挂载；应用已退出 0 但确认写 EIO 时不输出确认或成功。解除故障后重新启动恢复。
+- 开始试运行写 EIO 时不执行；恢复写 EIO 时拒绝持久化挂载；确认前清单写 EIO 时已落盘的选择记录令下一次挂载 fail-closed。扇区级故障无法区分试运行与确认对同址选择记录/清单的写入，确认提交被拒绝的语义由 `qemu_persist_fence_test` 的 unknown 诊断覆盖。
 - 旧单字节选择器经认证读取，下一次安装迁移；新记录非法保留字节即使卷摘要正确也拒绝挂载。
 
 最终源码已构建后，`python3 tools/test.py --skip-build` 完整通过，耗时 227.14 秒，输出为 `build/update-final-test.txt`。最新结果含 `update_fault_scenarios=3132`、`update_health_qemu=true`。打包门同时要求完整更新回归和精确镜像摘要；串口输出仍在 `qemu-persist-*.log`。协议和不包含的数据副作用回滚见 `../architecture/PERSISTENCE.md`。

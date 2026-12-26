@@ -371,6 +371,8 @@ static int mount_disk_view(void){
  if(sf_persist_fenced())return SF_DRAINING;
  int r=fs_start();if(r)return r;r=fs_attach();if(r)return r;
  if(capacity<SF_FS_DISK_BYTES)return SF_NO_SPACE;
+ /* 块服务只接受显式写入区间；可写挂载授予整盘范围，之后的 fs 写才能落地。 */
+ if(write_grant){r=sf_storage_write_range(0,capacity/512);if(r)return r;}
  SfMessage m;sf_message(&m,OP_FS_MOUNT,0);m.offset=0;m.handle=write_grant?1:0;r=fs_call(&m);if(r)return r;
  if(m.mode!=SF_FS_FORMAT_FAT32||m.handle){sf_ns_peer_lost();return SF_BAD_FORMAT;}
  fs_format_id=(int)m.mode;return 0;
@@ -426,6 +428,7 @@ int sf_storage_format(void){
  if(!write_grant)return SF_READ_ONLY;
  if(!capacity||capacity%512||capacity<SF_FS_DISK_BYTES)return SF_NO_SPACE;
  r=fs_start();if(r)return r;r=fs_attach();if(r)return r;
+ r=sf_storage_write_range(0,capacity/512);if(r)return r;
  SfMessage m;sf_message(&m,OP_FS_FORMAT,0);r=fs_call(&m);if(r)return r;
  if(m.mode!=SF_FS_FORMAT_FAT32||m.handle)return SF_BAD_FORMAT;
  return 0;

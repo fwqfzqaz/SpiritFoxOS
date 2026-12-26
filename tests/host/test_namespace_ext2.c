@@ -23,7 +23,9 @@ static int dev_write(void*c,uint64_t lba,const uint8_t in[512]){
  (void)c;if(lba>=SECTORS)return SF_INVALID;memcpy(store+lba*512,in,512);return 0;
 }
 static int dev_flush(void*c){(void)c;return 0;}
-static SfFsDev device(void){SfFsDev d={dev_read,dev_write,dev_flush,0,SECTORS};return d;}
+static uint64_t wall=1700000000ull;
+static uint64_t test_now(void*c){(void)c;return wall;}
+static SfFsDev device(void){SfFsDev d={dev_read,dev_write,dev_flush,0,SECTORS,0,512,test_now};return d;}
 static int64_t root_reply(void*context,SfMessage*m){
  (void)context;m->length=0;m->status=0;
  switch(m->h.opcode){
@@ -79,7 +81,12 @@ int main(void){
  CHECK(!sf_fs_getattr(&view,"/docs/note.txt",&attr));
  CHECK(attr.mode==0640u&&attr.uid==42&&attr.gid==42);
  int file=sf_nsc_open(&client,42,"/","/disk/docs/note.txt",OPEN_READ|OPEN_WRITE,0,0);
- CHECK(file>0&&sf_nsc_write(&client,42,(uint32_t)file,"hello",5)==5&&!sf_nsc_close(&client,42,(uint32_t)file));
+ CHECK(file>0&&sf_nsc_write(&client,42,(uint32_t)file,"hello",5)==5);
+ /* 命名空间 stat 经卷 inode 读取时间戳，不再维护第二份。 */
+ SfFileStat info;
+ CHECK(!sf_nsc_stat(&client,42,(uint32_t)file,&info));
+ CHECK(info.atime==wall&&info.mtime==wall&&info.ctime==wall);
+ CHECK(!sf_nsc_close(&client,42,(uint32_t)file));
  CHECK(disk_has("/docs/note.txt","hello",5));
 
  /* 4. 读回、rename 与旧路径失效。 */

@@ -209,8 +209,9 @@ enum { OP_WM_INPUT=110, OP_WM_STOP, OP_WM_STATUS, OP_WM_REGISTER, OP_WM_POINTER,
 #define SF_SURFACE_PRESENT_QUEUE 4u
 enum { OP_SURFACE_ATTACH=120, OP_SURFACE_PRESENT, OP_SURFACE_DETACH };
 enum { SF_FILE_READ_ONLY=1, SF_FILE_MOUNTED=2, SF_FILE_SEEKABLE=4 };
-typedef struct {uint32_t bytes,type,mode,flags;uint64_t size,offset;} SfFileStat;
-_Static_assert(sizeof(SfFileStat)==32,"file stat ABI");
+typedef struct {uint32_t bytes,type,mode,flags;uint64_t size,offset;uint64_t atime,mtime,ctime;} SfFileStat;
+/* 末尾追加 Unix 秒时间戳（0 表示格式不记录）；bytes 前 32 字节布局不变。 */
+_Static_assert(sizeof(SfFileStat)==56,"file stat ABI");
 
 typedef struct {
  uint32_t size,mode,owner,faults; uint64_t last_address,probe_address;

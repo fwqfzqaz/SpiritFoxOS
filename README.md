@@ -20,7 +20,7 @@
 | 私有池页面配额 | 根任务显式预算创建、上限/占用查询，默认4096页，计入私有页和新页表 |
 | 包格式 | 96 字节头 + 64 字节段描述符 + 确定性 CBOR + Ed25519 尾部，W^X 与段布局校验 |
 | 微内核边界 | 内核不解析路径、ELF、CBOR 或包格式；驱动与服务均为用户态模块 |
-| 存储 | legacy/modern `virtio-blk`、AHCI/SATA、NVMe 自动探测与多控制器回退、可插拔文件系统驱动（FAT32）、独立 `sf-fs.sfmod`、固定文件持久化存储 |
+| 存储 | legacy/modern `virtio-blk`、AHCI/SATA、NVMe 自动探测与多控制器回退、可插拔文件系统驱动（FAT32/ext2）、GPT 分区、ext2 原子 rename/时间戳/硬链接/稀疏文件、独立 `sf-fs.sfmod`、固定文件持久化存储 |
 | 更新与信任 | 应用 A/B 试运行、健康确认与回退、用途受限公钥、持久化密钥撤销、版本下限 |
 | DMA 隔离 | Intel VT-d（单 DRHD，QEMU q35 与真机）按设备授予有界 IOVA，拒绝越界 DMA；无 IOMMU 时回退受保护的物理 DMA |
 | native 运行时 | static 与 `relative-v1` 位置无关装载、私有映像、有界 argv/env、单一认证运行时库的按名导入与有界 POSIX 子集 |
@@ -48,7 +48,7 @@
 | 网络连接 `SF_NET_CONN_MAX` | 8 |
 | 网络载荷 `SF_NET_CONN_PAYLOAD_MAX` | 240 B |
 | 应用镜像上限 `SF_IMAGE_MAX` | 8 MiB |
-| ABI 快照条目 | 907 |
+| ABI 快照条目 | 916 |
 | POSIX 运行时导出 | 19 |
 | 包导入项上限 `native_imports` | 32 |
 | 包导出项上限 `native_exports` | 64 |
@@ -61,7 +61,7 @@ flowchart LR
     EFI --> CORE[Core 0 微内核<br/>内存 · IPC · 设备 · ACPI/VT-d]
     CORE <-->|能力 IPC| INIT[sf-init<br/>manager · session · process]
     INIT --> NATIVE[sf-native<br/>装载与运行]
-    INIT <-->|文件/持久化 RPC| FS[sf-fs.sfmod<br/>命名空间 · RAMFS · FAT32]
+    INIT <-->|文件/持久化 RPC| FS[sf-fs.sfmod<br/>命名空间 · RAMFS · FAT32/ext2]
     FS --> BLK[virtio-blk · AHCI · NVMe]
     INIT --> NET[virtio-net<br/>ARP · IPv4 · ICMP · UDP · TCP]
     INIT -->|framebuffer 授权 + 串口输入| WM[sf-wm.sfmod<br/>类 niri 平铺合成器]
@@ -217,7 +217,7 @@ python3 tools/package/sfpack.py trust --policy build/trust-policy.json
 ## 验证
 
 - 宿主：内核 IPC/内存/任务边界、文件 RPC、文件客户端 SDK、openat、截断、命名空间与只读系统投影、事务与更新故障、信任撤销、IOMMU、版本策略，以及以宿主 glibc 为独立参照的 libc SDK 检查。
-- 集成：包格式、FAT32 镜像与命名空间所有权、构建脚本。
+- 集成：包格式、FAT32/ext2 镜像与命名空间所有权、构建脚本。
 - QEMU：128/256/512 MiB 启动、签名验证、CPL3 服务、模块生命周期、持久化/更新/IOMMU/网络/只读系统投影场景。
 - 最近一次 `python3 tools/test.py --host-only` 在本机通过（约 50 秒）。
 
@@ -251,7 +251,7 @@ python3 tools/package/sfpack.py trust --policy build/trust-policy.json
 | --- | --- |
 | [设计说明 v0.2](docs/design/DESIGN-v0.2.md) | 目标架构、ABI 与安全模型 |
 | [实现边界](docs/architecture/IMPLEMENTATION.md) | 当前真实行为与未完成项 |
-| [命名空间](docs/architecture/NAMESPACE.md) / [存储](docs/architecture/STORAGE.md) | 文件对象、openat、截断、可插拔 FAT32 卷 |
+| [命名空间](docs/architecture/NAMESPACE.md) / [存储](docs/architecture/STORAGE.md) | 文件对象、openat、截断、可插拔 FAT32/ext2 卷与 GPT 分区 |
 | [持久化](docs/architecture/PERSISTENCE.md) / [信任策略](docs/architecture/TRUST.md) | 固定文件存储、A/B 更新、公钥用途与撤销 |
 | [调度与配额](docs/architecture/SCHEDULING.md) / [IPC](docs/architecture/IPC.md) | SMP/线程、FPU 隔离、页面配额、句柄上限与撤回 |
 | [应用接口](docs/architecture/APP_SDK.md) / [native](docs/architecture/NATIVE.md) | argv/环境、文件 RPC 客户端、装载格式 |

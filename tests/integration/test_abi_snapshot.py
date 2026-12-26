@@ -45,7 +45,7 @@ class AbiSnapshot(unittest.TestCase):
     def test_capture_and_independent_wire_sizes(self):
         self.assertEqual(self.current,self.reference)
         values=self.current['values']
-        self.assertEqual(len(values),907)
+        self.assertEqual(len(values),916)
         self.assertEqual(values['constant.SYS_BOOTLOG'],52)
         self.assertEqual(values['constant.SF_BOOTLOG_BYTES'],8192)
         self.assertEqual(values['constant.SYS_SPAWN_GRANT'],47)
@@ -122,7 +122,7 @@ class AbiSnapshot(unittest.TestCase):
         self.assertEqual(values['width.SfThreadRequest.clear_tid'],8)
         # These fixed little-endian formats are independent of C sizeof/offsetof.
         formats={'SfIpcStats':'<IIQQ','SfIpcHeader':'<IHHIIQIIQ','SfMessage':'<IHHIIQIIQqQQII4096s',
-                 'SfBootArgs':'<IHHQQ12IQQIHH','SfFileStat':'<IIIIQQ',
+                 'SfBootArgs':'<IHHQQ12IQQIHH','SfFileStat':'<IIIIQQQQQ',
                  'SfNetInfo':'<6sH6I','SfNetPacket':'<IHH248s','SfTrustKey':'<32sII'}
         for name,fmt in formats.items():
             with self.subTest(layout=name):self.assertEqual(values['size.'+name],struct.calcsize(fmt))

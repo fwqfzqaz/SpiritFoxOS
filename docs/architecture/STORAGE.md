@@ -1,8 +1,8 @@
 # 存储服务与通用文件系统
 
-2026-12-19。本项目不再使用自研磁盘格式。legacy 档位的整盘由两个 64 MiB FAT32 卷
-组成，新布局可用 GPT 把磁盘切成多个按角色分配的分区；文件系统实现为可插拔驱动，
-`sf-fs.sfmod` 只依赖通用卷接口。真正的块请求仍由独立 CPL3 驱动
+2026-12-25。本项目不再使用自研磁盘格式。legacy 档位的整盘由两个 64 MiB FAT32 卷
+组成，新布局用 GPT 把磁盘切成多个按角色分配的分区；F2 的 `/persist` 已是 GPT
+上的 ext2 数据卷。文件系统实现为可插拔驱动，`sf-fs.sfmod` 只依赖通用卷接口。真正的块请求仍由独立 CPL3 驱动
 `sf-virtio-blk.sfmod` 完成；`sf-init` 保留块代理与 `/disk` 投影。
 
 ## 硬件与授权
@@ -54,7 +54,7 @@ Q35 VT-d 模式使用 modern ACCESS_PLATFORM 和仅覆盖 arena 的设备页表�
 | BLOCK_WRITE (52) | 两个有序半块 | 只读模式拒绝；可写模式写入 |
 | BLOCK_STOP (53) | 无正文 | 设备复位/撤销结果 |
 | BLOCK_FLUSH (54) | 无正文 | 等待实际设备 FLUSH 完成 |
-| BLOCK_WRITE_RANGE (55) | offset=起始 LBA，handle=结束 LBA（不含） | 兼容接口；FAT32 双卷布局下不再使用 |
+| BLOCK_WRITE_RANGE (55) | offset=起始 LBA，handle=结束 LBA（不含） | 声明允许写入的区间；可写挂载/格式化时授予整盘范围 |
 | BLOCK_DMA_PROBE (56) | 根测试命令 | 仅在 ISOLATED 模式刻意触发硬件故障 |
 | BLOCK_READ_RUN (57) | offset 为 512 对齐；length 为 512 倍数且 ≤ `SF_BLOCK_RUN_BYTES` | 同一段连续扇区 |
 | BLOCK_WRITE_RUN (58) | offset/length 同上，且整段落在已声明写区间内 | 一次写入整段连续扇区 |
@@ -95,18 +95,21 @@ python3 tools/package/mkfat.py --out build/custom.img \
 `sf_fs_dev_read/write/flush`，卷内 LBA 0 对应分区起始扇区；跨分区访问在
 `sf_fs_dev_partition`/`sf_fs_dev_read` 处返回 `SF_INVALID`，驱动无法看到其它分区。
 
-镜像由 `tools/package/mkdisk.py` 生成（PMBR + 主/备 GPT + 多个 FAT32 分区，分区
-内容复用 `mkfat.build_volume`）：
+镜像由 `tools/package/mkdisk.py` 生成（PMBR + 主/备 GPT + FAT32/ext2 分区，分区
+内容分别复用 `mkfat.build_volume` 与 `mkext2`）：
 
 ```bash
 python3 tools/package/mkdisk.py --out build/disk.img \
-  --layout fat32:64M,fat32:64M \
+  --layout fat32:64M,ext2:64M \
   --file 1:/etc/readme.txt=README.md
 ```
 
 `sf-fs` 挂载时先解析 GPT：有分区表就按第一个 FAT32 分区的 `base+length` 建立
-`/disk`；没有分区表的 legacy 镜像继续使用固定偏移。`/persist` 仍由 `sf-persist`
-以固定偏移挂载，随 F2 数据卷迁移切换到 GPT 分区。
+`/disk`；没有分区表的 legacy 镜像继续使用固定偏移。`/persist` 由 `sf-persist`
+经 `services/persist_volume.c` 在 GPT 上定位 Linux 文件系统数据分区（类型 GUID
+`0FC63DAF-8483-4772-8E79-3D69D8477DE4`）并自动探测为 ext2；没有 GPT 时沿用
+legacy 固定偏移，GPT 存在但缺少数据分区时明确失败，不回退裸盘。`mkdisk.py` 的
+`--layout` 同时接受 `fat32:<大小>` 与 `ext2:<大小>`，整盘按需稀疏写出。
 
 ## 可插拔文件系统接口（VFS v2）
 
@@ -144,7 +147,9 @@ create / unlink / rmdir / rename(flags) / flush / fsync`。
 `/disk` 挂载，`sf-persist` 直接持有自己的卷对象。
 
 驱动通过格式名注册，内置表上限 64（`SF_FS_DRIVER_MAX`）。`sf_fs_mount` 在名称为空时
-依次调用已注册驱动的 `probe` 自动探测；`sf_fs_probe` 返回格式号。新增格式只需实现
+依次调用已注册驱动的 `probe` 自动探测；`sf_fs_probe` 返回格式号。自动探测只对格式
+不匹配（`SF_BAD_FORMAT`/`SF_NOT_FOUND`）尝试下一个驱动；设备读取或介质错误原样
+返回，不再伪装成“格式未知”。新增格式只需实现
 一份 `SfFsOps` 并加入 `services/fs_driver.c` 的内置表，命名空间、持久化存储与镜像
 工具均无需改动。
 
@@ -159,25 +164,29 @@ FAT32 是第一个驱动（`SF_FS_FORMAT_FAT32=4`，`services/fat32.c`，`state_
 `services/fs_driver.c` 是注册表、状态池与统一入口；`services/namespace_runtime.c` 只用
 `sf_fs_*` 封装；`services/fat_store.c` 只在持久化进程中使用同一接口，并自带状态池。
 
-### ext2 驱动（F2-1 只读、F2-2 可写）
+### ext2 数据卷驱动（F2）
 
 `include/ext2.h` + `services/ext2.c` 是第二个内置驱动（`SF_FS_FORMAT_EXT2=2`，
-`caps=SF_FS_CAP_POSIX_MODE`，`state_size=52`）：
+`caps=POSIX_MODE|HARDLINK|SPARSE|ATOMIC_RENAME`，`state_size=52`）：
 
 - 超级块位于字节 1024（扇区 2）、magic `0xEF53`；支持 1/2/4 KiB 块、rev0/rev1、
   128/256 字节 inode 与单/多块组；
 - 目录项按 `rec_len / name_len / file_type` 遍历，要求 `FILETYPE` 特性；
 - 读写支持 12 个直接块与一/二/三级间接块，空洞补零，大小与偏移均为 64 位；
-- 可写子集：`create`/`unlink`/`rmdir`/`rename`（先建后删，非原子）/
-  `write`/`truncate`/`setattr(mode,uid,gid)`；块位图与 inode 位图直接分配，
-  空闲计数同步超级块与块组描述符，截断与删除回收数据块与空间接块；
+- 可写子集：`create`/`unlink`/`rmdir`/`rename`/`write`/`truncate`/
+  `setattr(mode,uid,gid)`；块位图与 inode 位图直接分配，空闲计数同步超级块与
+  块组描述符，截断与删除回收数据块与空间接块；
 - 所有修改直接落盘，没有日志：崩溃可能留下需要 fsck 的位图，这与只读里程碑的
   取舍一致，也是后续引入提交语义时要补的部分；
 - 崩溃顺序：`unlink`/`rmdir`/rename 覆盖目标先摘目录项再释放 inode 与块；截断
   收缩先发布更小的尺寸并清零块尾，再回收数据块与空间接块。崩溃最多留下 fsck
   可回收的孤立 inode 或泄漏块，不会产生悬空引用；
 - `rename` 支持 `SF_FS_RENAME_NOREPLACE`（目标存在返回 `SF_BUSY`），
-  `SF_FS_RENAME_EXCHANGE` 明确拒绝；仍是先建后删的非原子操作；
+  `SF_FS_RENAME_EXCHANGE` 明确拒绝；支持原子替换、跨目录移动与目录移动。
+  两阶段提交把源/目标父目录、名字、inode 与最终链接计数写入根目录下的隐藏
+  intent 文件（名称含控制字符，`path_ok` 拒绝、readdir 隐藏），记录 flush 后
+  才修改目录项；挂载可写时重放并清理。`test_ext2_atomic` 对替换、跨目录和目录
+  移动逐条写前缀回放，断言提交屏障后的任何前缀都恢复为新名字，并经 fsck 复查；
 - `fsync` 解析路径后 flush 设备，元数据在操作内已同步写入；
 - 掉电注入：宿主 `test_ext2_power` 记录每条扇区写、回放 60 个前缀，
   `e2fsck -fy` 修复后复查干净并以只读方式遍历目录树；崩溃顺序保证损坏只落在
@@ -199,11 +208,14 @@ FAT32 是第一个驱动（`SF_FS_FORMAT_FAT32=4`，`services/fat32.c`，`state_
   所有写入口返回 `SF_READ_ONLY`；
 - `statfs` 汇总块组描述符的空闲块/inode；`getattr` 直接暴露 inode 的
   mode/uid/gid/links；`setattr` 按给定值覆盖 mode/uid/gid，类型位由 inode 决定；
-- 镜像由 `tools/package/mkext2.py` 生成（4 KiB 块、256 字节 inode、单块组）：
+- 镜像由 `tools/package/mkext2.py` 生成（4 KiB 块、256 字节 inode、多块组、
+  每块组备份超级块/GDT；大镜像稀疏写出，支持 `--inodes` 与 `--empty-files`）：
 
 ```bash
 python3 tools/package/mkext2.py --out build/ext2.img --size-mib 8 \
   --dir /docs --file /etc/hello.txt=README.md
+python3 tools/package/mkext2.py --out build/large.img --size-mib 102400 \
+  --inodes 131072 --empty-files 100000 --empty-dir /data
 ```
 
 宿主 `test_ext2`（453 项）覆盖自动探测与按名挂载、statfs、目录枚举、直接/一级/
@@ -215,11 +227,16 @@ python3 tools/package/mkext2.py --out build/ext2.img --size-mib 8 \
 文件读取，以及创建/写入/目录移动/删除后再 `e2fsck -fn` 零差异。驱动与 FAT32 并存，
 `sf_fs_mount(name=0)` 按 probe 自动选择。
 
-命名空间运行时已在 ext2 上验证：`test_namespace_ext2`（43 项）覆盖创建/写入/
-rename/删除校验/跨目录移动/只读拒绝与重挂载可见性，`volume_create` 在驱动声明
-`SF_FS_CAP_POSIX_MODE` 时把创建 mode/uid 写入 inode，chmod/chown 也经
-`SfNsDirBackend.assign` 落到 inode（只读挂载拒绝）。`/persist` 仍用 FAT32，原子
-rename 与事务提交、时间戳、100 GiB/100k 文件验收是 F2 的剩余项。
+命名空间运行时已在 ext2 上验证：`test_namespace_ext2`（50 项）覆盖创建/写入/
+rename/删除校验/跨目录移动/只读拒绝、重挂载可见性与 inode 时间戳经命名空间 stat
+读取；`volume_create` 在驱动声明 `SF_FS_CAP_POSIX_MODE` 时把创建 mode/uid 写入
+inode，chmod/chown 也经 `SfNsDirBackend.assign` 落到 inode（只读挂载拒绝）。
+`test_ext2_large` 在 100 GiB 稀疏卷、100k 空文件、多块组与 99 GiB 偏移上验证
+statfs、目录随机枚举/查找、三级间接块写入与写后 `e2fsck -fn`。`/persist` 的
+固定文件存储在 ext2 卷上由 `test_persist_ext2` 验证代次、提交、截断与重挂载；
+QEMU `qemu_persist_ext2_test` 在 GPT FAT32/ext2 磁盘上验证真实写入、重启读回、
+`/disk` 未改动与分区 fsck。F2 数据卷验收已完成；`/persist` 的 legacy FAT32
+仍作为回退保留。
 
 ## 文件系统服务（sf-fs.sfmod）
 
@@ -268,16 +285,18 @@ rename 与事务提交、时间戳、100 GiB/100k 文件验收是 F2 的剩余�
 宿主 `test_fat32` 覆盖格式化、嵌套目录、LFN、跨簇读写、截断补零、重命名、删除、
 只读挂载与固定文件存储的代次/摘要校验；`test_namespace_fat32` 覆盖经命名空间的
 创建、跨目录移动、非空目录拒绝与重挂载；`test_gpt` 覆盖 CRC/GUID 向量、正常与
-损坏 GPT、重叠/越界/条目超限、只读标志、分区视图隔离，以及 `mkdisk.py` 生成的
-镜像能被驱动解析并挂载。QEMU 用例继续断言只读镜像运行前后摘要一致，以及可写盘
-格式化、写入、重启恢复。
+损坏 GPT、重叠/越界/条目超限、只读标志、分区视图隔离、`/persist` 分区选择，以及
+`mkdisk.py` 生成的 FAT32/ext2 混合镜像能被驱动解析并挂载。QEMU 用例继续断言
+只读镜像运行前后摘要一致，以及可写盘格式化、写入、重启恢复；F2 新增
+`qemu_persist_ext2_test` 覆盖 GPT 上的 ext2 `/persist`。
 
 `tests/qemu/qemu_test.py` 的 `--storage badheader|badhash|badsignature` 通过重建
 FAT32 资源卷构造损坏镜像。`tools/package/mkfat.py` 同时供构建与测试使用，避免
 镜像与内核驱动出现几何差异。
 
-仍有限制：无电源故障下的原子多文件提交；`rename` 为先建后删；不实现 POSIX 权限、
-符号链接、硬链接、UTF-8 长文件名（仅 ASCII）或 4 GiB 以上文件；FAT32 卷不提供
+仍有限制：没有元数据日志，除 rename 意图外的元数据在掉电后需要 fsck；命名空间
+仍为 256 路径与静态节点表，1 MiB 块运行缓冲、每卷缓存/并发锁与 ext2 符号链接
+尚未完成。FAT32 不实现 POSIX 时间戳、符号链接或 4 GiB 以上文件；FAT32 卷不提供
 存储认证，包仍须独立通过 Ed25519 信任策略。
 
 接口实现依据 [OASIS virtio 1.1 legacy 规范](https://docs.oasis-open.org/virtio/virtio/v1.1/virtio-v1.1.html)、

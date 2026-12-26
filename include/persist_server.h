@@ -7,6 +7,8 @@
  * banks and update state live in that address space; sf-init talks to them
  * exclusively through include/persistence.h. */
 int persist_mount(uint64_t*notes_bytes);
+/* 由 sf-persist 在块设备 attach 后设置整盘容量，用于定位 GPT /persist。 */
+void persist_set_disk_capacity(uint64_t bytes);
 int persist_volume_ready(void);
 int persist_notes_size(uint64_t*);
 int persist_quiescent(void);

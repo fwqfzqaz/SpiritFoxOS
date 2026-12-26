@@ -1,7 +1,7 @@
 # 事务持久化与应用更新
 
-2026-12-16。持久化卷是独立的 FAT32 卷，固定文件存储 `services/fat_store.c` 在其上
-维护一组有界文件与版本清单。旧的双银行 SFTXN 格式已删除；应用更新的 A/B 槽与
+2026-12-25。持久化卷是独立的卷（F2 起为 GPT Linux 数据分区上的 ext2，legacy
+镜像仍可为 FAT32），固定文件存储 `services/fat_store.c` 在其上维护一组有界文件与版本清单。旧的双银行 SFTXN 格式已删除；应用更新的 A/B 槽与
 试运行状态机保持不变。
 
 ## 固定文件与版本清单
@@ -23,7 +23,7 @@
 | 0 | magic[8] = `SFSTOR01` |
 | 8 | version:u32 = 1 |
 | 12 | generation:u64 |
-| 20 | volume_id[16]，取自 FAT32 BPB 卷序列号 |
+| 20 | volume_id[16]，取自挂载卷的卷标识（FAT32 BPB 序列号或 ext2 UUID） |
 | 36 | count:u32 ≤ 6 |
 | 40 | count × 77 字节条目 |
 
@@ -48,18 +48,24 @@ SHA-256 必须全部一致；任何不一致都返回 `SF_BAD_FORMAT`，不提�
 空清单；清单缺失且卷只读时按空状态（generation=1）处理，供候选镜像校验使用。
 
 与旧双银行实现的差异：不再保留两份完整快照，因此不能保证崩溃后总是回到旧值。
-FAT32 没有原子 rename，提交是“尽力而为”的顺序写；这满足原型阶段的有界存储与
-快速挂载，但不提供硬件级事务保证。
+FAT32 没有原子 rename；ext2 的 rename 意图只覆盖目录项改名，固定文件提交仍是
+“数据 -> flush -> 清单 -> flush”的顺序写。这满足原型阶段的有界存储与快速挂载，
+但不提供硬件级多文件事务保证；完整日志与 fsck 属于 F4。
 
 ## 固定磁盘布局
+
+legacy 镜像仍是两个 64 MiB FAT32 卷：
 
 | 扇区 | 内容 |
 | --- | --- |
 | 0–131071 | 卷 1 `/disk`：FAT32 引导扇区、双 FAT、根目录与资源文件 |
 | 131072–262143 | 卷 2 `/persist`：FAT32 元数据、固定文件与 `SFSTOR01` 清单 |
 
-`sf-persist` 只挂载卷 2：`persist.c` 把卷内 LBA 加上 `SF_FS_PERSIST_LBA` 后转发给
-块驱动。`sf-fs` 只挂载卷 1。两者共享同一块设备的 broker，但不共享扇区。
+GPT 布局下（`mkdisk.py --layout fat32:..,ext2:..`），`sf-fs` 取第一个 Microsoft
+基本数据分区作为 `/disk`，`sf-persist` 取 Linux 文件系统数据分区作为 `/persist`
+并自动探测为 ext2。`persist_volume.c` 返回 `base+length`，`sf-persist` 把卷内 LBA
+换算到分区；GPT 存在但缺少数据分区时明确失败，没有 GPT 时回退 legacy 固定偏移。
+持久化固定文件、代次与 `SFSTOR01` 清单语义在 FAT32 与 ext2 上相同。
 
 ## 进程边界与持久化 RPC
 
@@ -101,10 +107,11 @@ RPC 的回复必须匹配发送者、请求号、完整协议头与操作码；�
 
 ## 候选卷校验
 
-`persist_candidate_verify_volume` 用只读块回调挂载候选卷的 FAT32 文件系统，重建
-`SfFatStore` 并校验清单；随后重放撤销集合并与预期快照逐字节比较。候选卷必须
+`persist_candidate_verify_volume` 用只读块回调挂载候选卷视图（卷内 LBA 0 起，
+自动探测 ext2 或 FAT32），重建 `SfFatStore` 并校验清单；随后重放撤销集合并与预期快照逐字节比较。候选卷必须
 通过同一 `sf_fat_store_mount` 路径，任何 FAT/清单/摘要不一致都拒绝。校验过程
-不写设备、不借用全局暂存缓冲。
+不写设备、不借用全局暂存缓冲。GPT 整盘的 `/persist` 定位只由挂载路径完成，
+候选卷校验仍以隔离读回调提供的卷视图为单位。
 
 ## 验证与限制
 
@@ -113,9 +120,12 @@ RPC 的回复必须匹配发送者、请求号、完整协议头与操作码；�
 - `test_fat32`：格式化、清单提交、代次递增、重挂载校验、数据篡改拒绝；
 - `test_persist_snapshot_volume`、`test_persist_candidate_volume`：快照结构与候选卷；
 - `test_persist_metadata`、`test_persist_quiescence`：RPC 元数据与静默判定；
-- `test_persist_verify`：读回调边界、超时与畸形卷。
+- `test_persist_verify`：读回调边界、超时与畸形卷；
+- `test_persist_ext2`：固定文件存储运行在 ext2 卷上的代次、提交、截断、重挂载与
+  `e2fsck -fn`；
+- `qemu_persist_ext2_test`：GPT FAT32/ext2 混合盘上的真实写入与重启读回。
 
 QEMU 用例使用镜像副本，覆盖笔记写入、重启读回、A/B 安装与回退、可写盘 mkfs。
 不再验证旧双银行的 261 个操作边界故障注入；`SF_COMMIT_UNCERTAIN` 语义仍保留，
-但 FAT32 不承诺崩溃后一定保留旧值。真实断电、磁盘固件缓存丢失与写完成未知
+但固定文件提交不承诺崩溃后一定保留旧值（ext2 的 rename 意图只覆盖单次 rename）。真实断电、磁盘固件缓存丢失与写完成未知
 仍需独立硬件测试。

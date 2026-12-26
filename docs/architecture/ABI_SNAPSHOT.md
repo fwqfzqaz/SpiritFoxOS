@@ -25,6 +25,12 @@ TLS/线程/futex 追加 `SYS_SET_FSBASE=43`、`SYS_FUTEX=44`、`SF_FUTEX_WAIT/SF
 无删改。`SfThreadRequest` 由 24 增至 40 字节，前 24 字节与 `entry/argument` 偏移不变，
 `size==24` 的旧调用方继续按旧布局解释（`tls/clear_tid` 视为 0）。
 
+F2 时间戳暴露在 `SfFileStat` 末尾追加 `atime/mtime/ctime` 三个 `uint64_t`，结构由
+32 增至 56 字节，原字段偏移与宽度保持不变；本次新增 9 项字段布局并修改
+`size.SfFileStat`，当前目录 916 项（旧 907 项无删除、无字段重排）。新增的
+`SfFileStat` 时间戳仍由卷 inode 提供，0 表示格式不记录。对应差异见
+`python3 tools/abi.py diff` 输出与本次提交审阅。
+
 ## 采集与离线比较
 
 在源码仓库根目录执行：

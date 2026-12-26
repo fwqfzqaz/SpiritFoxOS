@@ -545,10 +545,10 @@ def main(policy_path=None):
     if doom_wad.exists():
         # /etc/readme.txt 让带 SF_BOOT_SELFTEST 的启动也能通过只读挂载检查；
         # WAD 约 4 MiB，FAT32 卷 64 MiB；只进 doom.img，不占 bundle。
+        # 当前块设备层要求 legacy 镜像为双卷（128 MiB），第二个卷留空。
         Path('build/doom.img').write_bytes(create_fat32({'/etc/readme.txt': b'SpiritFoxOS doom disk\n',
                                                           '/games/doom.sfk': doom_package,
-                                                          '/games/doom1.wad': doom_wad.read_bytes()},
-                                                         image_bytes=64*1024*1024, format=2))
+                                                          '/games/doom1.wad': doom_wad.read_bytes()}))
     else:
         print('DOOM: build/doom1.wad missing; run "python3 tools/doom_asset.py --fetch" to install it', flush=True)
     fp_image = link_elf('fpprobe',shared+objects('fpprobe',['services/fpprobe.c']),'services/user.ld')
@@ -620,7 +620,7 @@ def main(policy_path=None):
     image = link_elf('sf-time', shared + objects('time', ['services/time_main.c', 'services/time_rtc.c']), 'services/user.ld')
     packages.append(('sf-time.sfmod', pack({'module_id': 'org.spiritfox.time', 'version': '0.1.0', 'category': 'service', 'requested_caps': ['platform.rtc.trusted'], 'resource_limits': {'memory': 131072}}, image, 1, seed)))
     # sf-persist：事务卷 + 更新状态机 + 块客户端，独立地址空间（约 296 KiB 常驻）。
-    image = link_elf('sf-persist', shared + objects('persist', ['services/persist.c', 'services/persist_terminal.c', 'services/persist_idle.c', 'services/persist_snapshot.c', 'services/persist_verify.c', 'services/persist_stage.c', 'services/persist_driver_info.c', 'services/persist_metadata.c', 'services/persistence.c', 'services/fs_driver.c', 'services/fat32.c', 'services/ext2.c', 'services/fat_store.c', 'services/update.c', 'services/version.c', *CRYPTO], extra=USER_SECTIONS), 'services/user.ld')
+    image = link_elf('sf-persist', shared + objects('persist', ['services/persist.c', 'services/persist_terminal.c', 'services/persist_idle.c', 'services/persist_snapshot.c', 'services/persist_verify.c', 'services/persist_stage.c', 'services/persist_driver_info.c', 'services/persist_metadata.c', 'services/persistence.c', 'services/persist_volume.c', 'services/fs_driver.c', 'services/fat32.c', 'services/ext2.c', 'services/gpt.c', 'services/fat_store.c', 'services/update.c', 'services/version.c', *CRYPTO], extra=USER_SECTIONS), 'services/user.ld')
     packages.append(('sf-persist.sfmod', pack({'module_id': 'org.spiritfox.persist', 'version': '0.1.0', 'category': 'service', 'requested_caps': [], 'resource_limits': {'memory': 524288}}, image, 1, seed)))
     # sf-fs：通用文件系统驱动层（FAT32）+ 命名空间与文件读取服务。
     # 块请求由 sf-init 的 broker 转发，模块自身不持有 virtio-blk 端点。

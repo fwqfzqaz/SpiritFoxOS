@@ -49,7 +49,7 @@ static int dispatch(SfMessage*m){
   if(!m->handle)break;
   if(driver_reply)sf_cap_close(driver_reply);
   /* handle 已被内核用作能力字段，capacity 由 offset 承载。 */
-  driver_reply=(uint32_t)m->handle;capacity=m->offset;writable=m->mode&1;driver_alive=1;return 0;
+  driver_reply=(uint32_t)m->handle;capacity=m->offset;writable=m->mode&1;driver_alive=1;persist_set_disk_capacity(capacity);return 0;
  case OP_PERSIST_DRIVER_DOWN:driver_alive=0;return 0;
  case OP_PERSIST_MOUNT:{
   uint64_t notes=0;int r=persist_mount(&notes);revoked_bytes=-1;

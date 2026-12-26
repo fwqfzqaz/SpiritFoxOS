@@ -20,6 +20,14 @@
 - `host/test_ext2_power.c`：掉电注入。记录负载期间的每条扇区写，把写日志的
   60 个前缀回放成“掉电瞬间”，再用 `e2fsck -fy` 修复、`e2fsck -fn` 复查并只读
   遍历目录树；断言任何前缀都能修复到干净状态。
+- `host/test_ext2_atomic.c`：原子 rename 的逐写前缀回放。替换、跨目录和目录移动
+  在提交屏障之前的任何前缀保留旧名字，屏障之后恢复为新名字，并经 `e2fsck -fn`。
+- `host/test_ext2_large.c`：100 GiB 稀疏卷、100k 文件、多块组与 99 GiB 偏移的
+  statfs/枚举/写入/读回/fsck 验收。
+- `host/test_persist_ext2.c`：固定文件持久化存储跑在 ext2 卷上（代次、提交、截断、
+  重挂载与 fsck）。
+- `qemu_persist_ext2_test.py`：GPT FAT32/ext2 混合盘上 `/persist` 的真实写入、
+  重启读回与分区校验。
 - `host/test_namespace_fat32.c`：经命名空间客户端的创建、跨目录移动、只读拒绝与
   重挂载。
 - `host/test_namespace_ext2.c`：同一流程跑在 ext2 卷上，并校验创建 mode、chmod/chown

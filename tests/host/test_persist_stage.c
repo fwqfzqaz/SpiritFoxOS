@@ -156,7 +156,7 @@ static void binding_validation_and_drift(void){
   fresh_failure(&m,1,now,1,&expected,41,SF_STALE_HANDLE);
  }
  {
-  SfPersistStageBinding bad=b;bad.capacity=(uint64_t)SF_FS_DISK_SECTORS*512u-512u;
+  SfPersistStageBinding bad=b;bad.capacity=(uint64_t)SF_FS_VOLUME_SECTORS*512u-512u;
   SfMessage m=request(&bad,SF_PERSIST_STAGE_SEND,1,332,now);
   fresh_failure(&m,1,now,1,&expected,41,SF_STALE_HANDLE);
  }

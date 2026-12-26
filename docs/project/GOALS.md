@@ -50,7 +50,7 @@ v1.0 前的一句话验收：**在随机抽取的受支持虚拟机与配置上�
 | CPU | ≥ 4 核 VM 稳定（随机矩阵），x2APIC 与中断亲和 | 最多 8 核；QEMU 2 核验证 |
 | 任务/线程 | ≥ 256 进程、≥ 1024 线程，按预算配置 | 256 任务槽 / 1024 线程槽，按启动页框预算伸缩 |
 | 物理内存 | 覆盖 ≥ 4 GiB 来宾内存，按需分配与回收 | 已验证 4 GiB QEMU 来宾；内核页池按任务预算 |
-| 存储 | ≥ 100 GiB 卷、≥ 100k 文件、原子重命名与 fsync | FAT32 单卷 64 MiB；rename 非原子 |
+| 存储 | ≥ 100 GiB 卷、≥ 100k 文件、原子重命名与 fsync | ext2 100 GiB/100k 与原子 rename 宿主验收（E1）；GPT ext2 `/persist` QEMU（E2）；FAT32 单卷仍 64 MiB |
 | 网络 | ≥ 64 并发连接、IPv6/DNS、≥ 500 Mbps | 8 连接、legacy virtio-net |
 | 性能 | 启动到 shell ≤ 10 s、到图形 ≤ 20 s；回退 > 10% 阻断合入 | `tools/limits.py` 入库基线与 PR 阈值门；nightly 全量 |
 | 可靠性 | 1000 次掉电、72h soak、升级回滚无变砖 | QEMU 故障注入与掉电采样 |
@@ -238,7 +238,7 @@ G5 不改变 G0–G4 的退出条件与 v1.0 验收矩阵；启用或取消该�
 | 网络连接 `SF_NET_CONN_MAX` | 8 |
 | 网络载荷 `SF_NET_CONN_PAYLOAD_MAX` | 240 B |
 | 应用镜像上限 `SF_IMAGE_MAX` | 8 MiB |
-| ABI 快照条目 | 907 |
+| ABI 快照条目 | 916 |
 | POSIX 运行时导出 | 19 |
 | 包导入项上限 `native_imports` | 32 |
 | 包导出项上限 `native_exports` | 64 |

@@ -5,6 +5,7 @@
 #include "fs_driver.h"
 #include "fat32.h"
 #include "gpt.h"
+#include "persist_volume.h"
 
 #define DISK_SECTORS 12288u
 #define PART_SECTORS 4096u
@@ -179,6 +180,29 @@ int main(void){
  CHECK(sf_fs_read(&volume,"/etc/readme.txt",0,readme,sizeof(readme))>0);
  CHECK(!sf_fs_unmount(&volume));
 
+ /* 8. /persist 选择：GPT 上的 Linux 数据分区；缺分区拒绝；legacy 回退。 */
+ uint64_t base=0,sectors=0;
+ build_disk(16);
+ CHECK(sf_persist_volume_bounds(&disk,1111,2222,&base,&sectors)==SF_NOT_FOUND);
+ memset(media,0,sizeof(media));
+ CHECK(!sf_persist_volume_bounds(&disk,1111,2222,&base,&sectors)&&base==1111&&sectors==2222);
+ build_disk(16);media[512+16]^=0xFF;
+ CHECK(sf_persist_volume_bounds(&disk,1111,2222,&base,&sectors)==SF_BAD_FORMAT);
+ status=system("python3 tools/package/mkdisk.py --out build/test-gpt-ext2.img"
+  " --layout fat32:2M,ext2:2M --file 2:/boot/current=README.md");
+ CHECK(status==0);
+ image=fopen("build/test-gpt-ext2.img","rb");CHECK(image);
+ CHECK(fread(media,1,sizeof(media),image)==sizeof(media));fclose(image);
+ SfGpt mixed;CHECK(!sf_gpt_parse(&disk,&mixed)&&mixed.count==2);
+ CHECK(!sf_persist_volume_bounds(&disk,1111,2222,&base,&sectors));
+ CHECK(base==mixed.parts[1].base&&sectors==mixed.parts[1].length);
+ SfFsDev persist_part;CHECK(!sf_fs_dev_partition(&persist_part,&disk,base,sectors));
+ fresh_pool(&pool,pool_memory,sizeof(pool_memory));
+ CHECK(!sf_fs_mount(&volume,0,&persist_part,0,&pool,0));
+ char marker_text[16];memset(marker_text,0,sizeof(marker_text));
+ CHECK(sf_fs_read(&volume,"/boot/current",0,marker_text,sizeof(marker_text))>0);
+ CHECK(marker_text[0]=='#');
+ CHECK(!sf_fs_unmount(&volume));
  printf("gpt: %u checks passed\n",checks);
  return 0;
 }

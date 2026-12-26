@@ -94,7 +94,7 @@ Root 对持久化 MOUNT/WRITE/TRUNCATE/INSTALL/BEGIN/FINISH/REVOKE 包围 DIRTY�
 
 ## 投影元数据与偏移返回（2026-11-12）
 
-服务端已有的 NODE_PROJECTION=6 现在由应用 SDK 的 SF_TYPE_PROJECTION=6 识别；目录权限与只读策略不变，stat 不再把合法类型 6 当成坏回复并永久停止客户端。元数据仍为原 32 字节 SfFileStat，投影 size=0、flags=1 保持。
+服务端已有的 NODE_PROJECTION=6 现在由应用 SDK 的 SF_TYPE_PROJECTION=6 识别；目录权限与只读策略不变，stat 不再把合法类型 6 当成坏回复并永久停止客户端。元数据在既有 32 字节布局末尾追加时间戳，现为 56 字节 SfFileStat；投影 size=0、flags=1 保持。
 
 sf_ns_seek、sf_file_dispatch 与 sf_file_dispatch_as 的 C 返回值和分发器局部状态使用 int64_t。原 Windows LLP64 宿主在合法定位至 UINT32_MAX 后，位置已改变却返回 -1；现在完整保留成功位置。freestanding x86_64 的消息 status 本来就是 64 位，操作号、消息布局和原有 guest 偏移边界没有改变。超过 UINT32_MAX 的投影 seek 仍拒绝且不改变共享偏移；定位读取不推进描述偏移。
 
@@ -131,7 +131,7 @@ sf-init 在创建进程前验证目录、保留打开描述和挂载引用；包
 | `OP_CREATE (16)` | handle=带 `OPEN_WRITE` 的目录；data=扁平文件名（含唯一末尾 NUL，不含 `/`）；mode=权限位 0001–0777 | status=0，handle 为以委派读/写位打开的新句柄；已存在返回 SF_BUSY |
 | `OP_ENUMERATE (18)` | handle=可读目录；length=输出容量，最多 256 | status 与 length 为实际字节数，data 为直接子节点名称，每项以换行结束 |
 | `OP_ENUMERATE_AT (27)` | handle=可读目录；offset=零基子项序号；length=输出容量 | status 与 length 为单个名称字节数（含末尾 NUL），0 表示目录结束；容量不足返回 SF_NO_SPACE |
-| `OP_STAT (23)` | handle=本进程有效句柄；length=0 | status=0，length=32，data为下述固定元数据；handle不变，错误length=0 |
+| `OP_STAT (23)` | handle=本进程有效句柄；length=0 | status=0，length=56，data为下述固定元数据；handle不变，错误length=0 |
 | `OP_RMDIR (24)` | handle=可写目录；data=规范相对路径；length含唯一末尾NUL | status=0并保留目录handle；仅回收无引用、无后代的未挂载RAM目录 |
 | `OP_UNLINK (22)` | handle=可写目录；data=规范相对路径；length 包含唯一末尾 NUL | status=0，保留原目录 handle；仅删除无打开引用的 RAM 普通文件 |
 | `OP_TRUNCATE (21)` | handle=可写普通文件；offset=新的 64 位长度 | status=0；只读目录派生的文件拒绝此操作，详见 `NAMESPACE.md` |
@@ -215,18 +215,21 @@ echo-channel-test 在等待两个文件应用前同步调用 echo，用于验证
 
 ### 句柄元数据与规范整数
 
-`OP_STAT` 只操作调用者已持有的句柄；只写描述也可查询，不授予额外读写权限。固定32字节 `SfFileStat` 在此x86_64协议中按小端整数编码：
+`OP_STAT` 只操作调用者已持有的句柄；只写描述也可查询，不授予额外读写权限。固定56字节 `SfFileStat` 在此x86_64协议中按小端整数编码（前 32 字节与旧布局一致）：
 
 | 字节偏移 | 字段 | 语义 |
 | --- | --- | --- |
-| 0 | bytes:u32 | 固定32 |
+| 0 | bytes:u32 | 固定56 |
 | 4 | type:u32 | 1目录、2RAM文件、3管道、4控制台、5磁盘文件、6只读系统投影 |
 | 8 | mode:u32 | 本打开描述的实际OPEN_*位，含权限与模式 |
 | 12 | flags:u32 | 1节点只读、2挂载对象、4可定位；其他位为零 |
 | 16 | size:u64 | 当前文件长度或管道排队字节；目录/控制台为零 |
 | 24 | offset:u64 | 此打开描述的当前位置，dup观察同一偏移 |
+| 32 | atime:u64 | 卷 inode 的访问时间（Unix 秒）；不记录或非卷节点为 0 |
+| 40 | mtime:u64 | 卷 inode 的修改时间；不记录时为 0 |
+| 48 | ctime:u64 | 卷 inode 的状态变更时间；不记录时为 0 |
 
-节点只读标志与描述权限分别报告：只读委派可以指向可写RAM节点，但mode没有OPEN_WRITE；不能借flags为零扩大权限。记录不包含所有者、对象索引、路径、地址或后端指针。查询不读取后端、不改变偏移、不取得新引用；磁盘数据是当前缓存的元数据，不能用成功返回判定设备仍在线。新开句柄仍受原有挂载准入限制。
+节点只读标志与描述权限分别报告：只读委派可以指向可写RAM节点，但mode没有OPEN_WRITE；不能借flags为零扩大权限。记录不包含所有者、对象索引、路径、地址或后端指针。时间戳以卷 inode 为唯一事实来源：卷节点的 atime/mtime/ctime 在 stat 时经 `SfNsDirBackend.times` 读取，因此查询卷节点可能访问后端并把设备错误返回给调用方；这发生在返回元数据、改动偏移或取得新引用之前。RAM/管道/控制台/投影节点不读取后端。磁盘数据是当前缓存的元数据，不能用成功返回判定设备仍在线。新开句柄仍受原有挂载准入限制。
 
 受信任shell提供 `stat <单个绝对路径>`，支持引号，打开只读描述，查询后关闭；错误也回收描述。输出为数值type/size/offset/mode/flags。普通应用不能通过此协议传入路径，只能查询自己的有效句柄。未知所有者、旧代次、关闭或回收的句柄返回SF_STALE_HANDLE，错误不输出元数据；非空STAT输入返回SF_INVALID且length=0。
 

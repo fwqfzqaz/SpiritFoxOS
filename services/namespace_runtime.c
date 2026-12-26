@@ -65,13 +65,22 @@ static int beneath(const char*root,const char*path){
  return strlen(path)>=n&&!memcmp(root,path,n)&&(!path[n]||path[n]=='/');
 }
 /* ---------- 本地 I/O 回调 ---------- */
+/* UINT32_MAX 是 Root 提供的 broker 节点（例如 /persist/notes）哨兵；它的
+ * 读写由 sf-init 的 external hook 处理，不能落入 /disk 的卷节点槽表。 */
 static long volume_read(unsigned index,uint64_t offset,void*out,size_t bytes){
+ if(index==UINT32_MAX)return callback_read(OP_NS_CB_READ,index,offset,out,bytes);
  if(!service.volume.mounted)return SF_DEVICE_GONE;
  unsigned slot=VOL_SLOT(index);
  if(!slot_ok(slot))return SF_INVALID;
  return sf_fs_read(&service.volume,service.paths[slot],offset,out,bytes);
 }
 static long volume_write(unsigned index,uint64_t offset,const void*data,size_t bytes){
+ if(index==UINT32_MAX){
+  if(bytes>SF_MSG_BYTES)return SF_INVALID;
+  SfMessage m={0};m.mode=index;m.offset=offset;m.length=(uint32_t)bytes;
+  memcpy(m.data,data,bytes);
+  return(long)broker(&m,OP_NS_CB_WRITE);
+ }
  if(!service.volume.mounted)return SF_DEVICE_GONE;
  if(!service.writable)return SF_READ_ONLY;
  unsigned slot=VOL_SLOT(index);
@@ -79,6 +88,10 @@ static long volume_write(unsigned index,uint64_t offset,const void*data,size_t b
  return sf_fs_write(&service.volume,service.paths[slot],offset,data,bytes);
 }
 static int volume_truncate(unsigned index,uint64_t bytes){
+ if(index==UINT32_MAX){
+  SfMessage m={0};m.mode=index;m.offset=bytes;
+  return(int)broker(&m,OP_NS_CB_TRUNCATE);
+ }
  if(!service.volume.mounted)return SF_DEVICE_GONE;
  if(!service.writable)return SF_READ_ONLY;
  unsigned slot=VOL_SLOT(index);
@@ -92,6 +105,15 @@ static int volume_rel(const char*path,const char**rel){
  const char*r=path+5;if(!*r)r="/";
  if(strlen(r)>=SF_NS_PATH_MAX)return SF_INVALID;
  *rel=r;return 0;
+}
+static int volume_times(void*context,const char*path,SfNsTimes*out){
+ (void)context;
+ if(!out)return SF_INVALID;
+ if(!service.volume.mounted)return SF_DEVICE_GONE;
+ const char*rel;int r=volume_rel(path,&rel);if(r)return r;
+ SfFsAttr attr;r=sf_fs_getattr(&service.volume,rel,&attr);if(r)return r;
+ out->atime=attr.atime;out->mtime=attr.mtime;out->ctime=attr.ctime;
+ return 0;
 }
 static int volume_create(void*context,const char*path,int directory,uint32_t uid,unsigned mode,uint32_t*inode){
  (void)context;int r=0;
@@ -152,7 +174,7 @@ static int volume_rename(void*context,const char*from,const char*to,uint32_t uid
  }
  return 0;
 }
-static const SfNsDirBackend volume_dirs={volume_create,volume_remove,volume_rename,volume_assign,0};
+static const SfNsDirBackend volume_dirs={volume_create,volume_remove,volume_rename,volume_assign,0,volume_times};
 static long projection_read(unsigned index,uint64_t offset,void*out,size_t bytes){
  return callback_read(OP_NS_CB_PROJECTION,index,offset,out,bytes);
 }

@@ -70,6 +70,7 @@ int main(void){
  F(SfMessage,length);F(SfMessage,mode);F(SfMessage,data);
  L(SfFileStat);F(SfFileStat,bytes);F(SfFileStat,type);F(SfFileStat,mode);F(SfFileStat,flags);
  F(SfFileStat,size);F(SfFileStat,offset);
+ F(SfFileStat,atime);F(SfFileStat,mtime);F(SfFileStat,ctime);
  L(SfDmaStatus);F(SfDmaStatus,size);F(SfDmaStatus,mode);F(SfDmaStatus,owner);F(SfDmaStatus,faults);
  F(SfDmaStatus,last_address);F(SfDmaStatus,probe_address);F(SfDmaStatus,source);F(SfDmaStatus,reason);
  F(SfDmaStatus,guard_intact);F(SfDmaStatus,active_mapping);

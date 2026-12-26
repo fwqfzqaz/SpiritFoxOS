@@ -126,11 +126,15 @@ int sf_fs_dev_partition(SfFsDev*out,const SfFsDev*disk,uint64_t base,uint64_t se
 int sf_fs_probe(SfFsDev*dev,unsigned*format){
  builtin();
  if(!dev||!dev->read||dev->sectors<2)return SF_INVALID;
+ int error=0;
  for(unsigned i=0;i<driver_count;i++){
   if(!drivers[i]->probe)continue;
-  if(!drivers[i]->probe(dev)){if(format)*format=drivers[i]->id;return 0;}
+  int r=drivers[i]->probe(dev);
+  if(!r){if(format)*format=drivers[i]->id;return 0;}
+  /* 格式不匹配继续探测；设备/解析 I/O 错误不能伪装成“格式未知”。 */
+  if(!error&&r!=SF_BAD_FORMAT&&r!=SF_NOT_FOUND)error=r;
  }
- return SF_BAD_FORMAT;
+ return error?error:SF_BAD_FORMAT;
 }
 static int options_ok(const SfFsMountOptions*o){
  return o&&!(o->flags&~(SF_FS_MNT_READ_ONLY|SF_FS_MNT_NOEXEC|SF_FS_MNT_OVERLAY));
@@ -164,13 +168,16 @@ int sf_fs_mount(SfFsVolume*volume,const char*name,SfFsDev*dev,const SfFsMountOpt
  if(name&&name[0]){
   ops=sf_fs_driver_find(name);
   if(!ops)return SF_NOT_FOUND;
-  if(ops->probe&&ops->probe(dev))return SF_BAD_FORMAT;
+  if(ops->probe){int pr=ops->probe(dev);if(pr)return pr;}
  }else{
+  int error=0;
   for(unsigned i=0;i<driver_count;i++){
-   if(!drivers[i]->probe||drivers[i]->probe(dev))continue;
-   ops=drivers[i];break;
+   if(!drivers[i]->probe)continue;
+   int r=drivers[i]->probe(dev);
+   if(!r){ops=drivers[i];break;}
+   if(!error&&r!=SF_BAD_FORMAT&&r!=SF_NOT_FOUND)error=r;
   }
-  if(!ops)return SF_BAD_FORMAT;
+  if(!ops)return error?error:SF_BAD_FORMAT;
  }
  int writable=options.flags&SF_FS_MNT_READ_ONLY?0:options.writable?1:0;
  volume_init(volume,ops,dev,writable,pool);

@@ -3,10 +3,11 @@
  * 验收范围：rev0/rev1、1 KiB 与 4 KiB 块、128/256 字节 inode、单/多块组、
  * 目录项的 file_type 特性，以及直接/一级/二级/三级间接块读写。
  *
- * 可写子集：create/link/unlink/rmdir/rename（非原子）、write/truncate、setattr
- * 的 mode/uid/gid，块位图与 inode 位图直接分配，空闲计数同步超级块与块组
- * 描述符，i_blocks 与间接块在截断/删除时一并回收。所有修改直接落盘，没有
- * 日志：写路径崩溃可能留下不一致的位图，需要 fsck，与只读里程碑的取舍一致。
+ * 可写子集：create/link/unlink/rmdir/rename、write/truncate、setattr 的
+ * mode/uid/gid，块位图与 inode 位图直接分配，空闲计数同步超级块与块组描述符，
+ * i_blocks 与间接块在截断/删除时一并回收。rename 采用两阶段提交：先写持久化
+ * 意图并 flush，再修改目录项，挂载时可写时重放；其余修改直接落盘，没有日志，
+ * 写路径崩溃可能留下不一致的位图或计数，需要 fsck。
  *
  * 明确拒绝：journal（ext3 兼容特性）、需要恢复的卷、extents、64bit、meta_bg
  * 等任何未知 incompat 特性。解析失败统一报 SF_BAD_FORMAT，避免把不支持的
@@ -25,6 +26,13 @@
 #define EXT2_GD_BYTES 32u
 #define EXT2_BLOCK_MAX 4096u
 #define EXT2_INODE_MAX 256u
+/* 原子 rename 的两阶段意图文件：名字含控制字符，path_ok 拒绝访问，readdir
+ * 隐藏它。记录写入成功并由设备 flush 后才修改目录项，挂载时可据此重放。 */
+#define EXT2_INTENT_NAME "\x01sfrename"
+#define EXT2_INTENT_BYTES 1024u
+#define EXT2_INTENT_MAGIC "SFRNM001"
+#define EXT2_INTENT_VERSION 1u
+#define EXT2_INTENT_CRC_OFF 580u
 
 typedef struct {
  uint32_t block_size,blocks,inodes,inodes_per_group,blocks_per_group;
@@ -88,7 +96,9 @@ static int parse_super(SfExt2*e,SfFsDev*dev){
  uint32_t groups=(blocks-first+bpg-1u)/bpg;
  if(!groups||groups>blocks)return SF_BAD_FORMAT;
  if((uint64_t)ipg*groups<inodes)return SF_BAD_FORMAT;
- if((uint64_t)groups*EXT2_GD_BYTES>((uint64_t)first+1u)*block)return SF_BAD_FORMAT;
+ /* 块组描述符表可跨多个块；大卷（如 100 GiB）需要多块 GDT。 */
+ uint64_t gdt_blocks=((uint64_t)groups*EXT2_GD_BYTES+block-1u)/block;
+ if((uint64_t)first+1u+gdt_blocks>blocks)return SF_BAD_FORMAT;
  if(inodes==0)return SF_BAD_FORMAT;
  memset(e,0,sizeof(*e));
  e->block_size=block;e->blocks=blocks;e->inodes=inodes;
@@ -384,6 +394,8 @@ static int block_free(SfFsVolume*v,uint32_t block){
  uint32_t bitmap=u32(gd);
  if(bitmap>=e->blocks)return SF_BAD_FORMAT;
  r=block_read(v,bitmap,buf);if(r)return r;
+ /* 幂等释放：掉电恢复可能重放已经清理过的块，位图已空闲时不再重复计数。 */
+ if(!(buf[bit/8]&(1u<<(bit%8))))return 0;
  buf[bit/8]&=(uint8_t)~(1u<<(bit%8));
  r=block_write(v,bitmap,buf);if(r)return r;
  return counters_adjust(v,group,1,0,0);
@@ -413,21 +425,22 @@ static int inode_alloc(SfFsVolume*v,uint32_t*out){
  return SF_NO_SPACE;
 }
 static int inode_zero(SfFsVolume*v,uint32_t ino);
-static int inode_free(SfFsVolume*v,uint32_t ino){
+static int inode_free(SfFsVolume*v,uint32_t ino,int directory){
  SfExt2*e=ext2(v);
  if(ino<e->first_ino||ino>e->inodes)return SF_BAD_FORMAT;
- /* 先清空 inode 再清位图：残留的 links/i_block 会被 fsck 判成未连接 inode。 */
- int r=inode_zero(v,ino);
- if(r)return r;
  uint32_t group=(ino-1)/e->inodes_per_group,bit=(ino-1)%e->inodes_per_group;
  uint8_t gd[EXT2_GD_BYTES],buf[EXT2_BLOCK_MAX];
- r=gd_read(v,group,gd);if(r)return r;
+ int r=gd_read(v,group,gd);if(r)return r;
  uint32_t bitmap=u32(gd+4);
  if(bitmap>=e->blocks)return SF_BAD_FORMAT;
  r=block_read(v,bitmap,buf);if(r)return r;
+ if(!(buf[bit/8]&(1u<<(bit%8))))return 0;
+ /* 先清空 inode 再清位图：残留的 links/i_block 会被 fsck 判成未连接 inode。 */
+ r=inode_zero(v,ino);
+ if(r)return r;
  buf[bit/8]&=(uint8_t)~(1u<<(bit%8));
  r=block_write(v,bitmap,buf);if(r)return r;
- return counters_adjust(v,group,0,1,0);
+ return counters_adjust(v,group,0,1,directory?-1:0);
 }
 static int inode_spot(SfFsVolume*v,uint32_t ino,uint64_t*lba,uint32_t*within){
  SfExt2*e=ext2(v);
@@ -803,6 +816,285 @@ static int parent_of(SfFsVolume*v,const char*path,Ext2Node*parent,char leaf[SF_F
  return 0;
 }
 
+/* ---------- 原子 rename：两阶段意图与挂载回放 ---------- */
+typedef struct {
+ uint64_t seq;
+ uint32_t src_parent,src_ino,src_links;
+ uint32_t dst_parent,dst_ino,dst_links;
+ uint32_t src_parent_links,dst_parent_links;
+ uint32_t is_dir,dst_is_dir,src_len,dst_len;
+ char src_name[SF_FS_NAME_MAX+1],dst_name[SF_FS_NAME_MAX+1];
+} Ext2Intent;
+
+static uint64_t get64(const uint8_t*p){return(uint64_t)u32(p)|((uint64_t)u32(p+4)<<32);}
+static void put64(uint8_t*p,uint64_t n){for(unsigned i=0;i<8;i++)p[i]=(uint8_t)(n>>(i*8));}
+static uint32_t crc32(const uint8_t*p,size_t bytes){
+ uint32_t crc=0xFFFFFFFFu;
+ for(size_t i=0;i<bytes;i++){
+  crc^=p[i];
+  for(unsigned bit=0;bit<8;bit++)crc=(crc&1u)?(crc>>1)^0xEDB88320u:(crc>>1);
+ }
+ return~crc;
+}
+static int intent_encode(const Ext2Intent*in,uint8_t out[EXT2_INTENT_BYTES]){
+ if(in->src_len==0||in->src_len>SF_FS_NAME_MAX||in->dst_len==0||in->dst_len>SF_FS_NAME_MAX)return SF_INVALID;
+ memset(out,0,EXT2_INTENT_BYTES);
+ memcpy(out,EXT2_INTENT_MAGIC,8);
+ put32(out+8,EXT2_INTENT_VERSION);put32(out+12,0);put64(out+16,in->seq);
+ put32(out+24,in->src_parent);put32(out+28,in->src_ino);put32(out+32,in->src_links);
+ put32(out+36,in->dst_parent);put32(out+40,in->dst_ino);put32(out+44,in->dst_links);
+ put32(out+48,in->src_parent_links);put32(out+52,in->dst_parent_links);
+ put32(out+56,in->is_dir);put32(out+60,in->dst_is_dir);
+ put32(out+64,in->src_len);put32(out+68,in->dst_len);
+ memcpy(out+72,in->src_name,in->src_len);
+ memcpy(out+328,in->dst_name,in->dst_len);
+ put32(out+EXT2_INTENT_CRC_OFF,crc32(out,EXT2_INTENT_CRC_OFF));
+ return 0;
+}
+/* 返回 SF_NOT_FOUND 表示没有可重放的意图（全零、撕裂写或损坏）。 */
+static int intent_decode(const uint8_t*in,Ext2Intent*out){
+ if(memcmp(in,EXT2_INTENT_MAGIC,8)||u32(in+8)!=EXT2_INTENT_VERSION)return SF_NOT_FOUND;
+ if(crc32(in,EXT2_INTENT_CRC_OFF)!=u32(in+EXT2_INTENT_CRC_OFF))return SF_NOT_FOUND;
+ memset(out,0,sizeof(*out));
+ out->seq=get64(in+16);out->src_parent=u32(in+24);out->src_ino=u32(in+28);out->src_links=u32(in+32);
+ out->dst_parent=u32(in+36);out->dst_ino=u32(in+40);out->dst_links=u32(in+44);
+ out->src_parent_links=u32(in+48);out->dst_parent_links=u32(in+52);
+ out->is_dir=u32(in+56);out->dst_is_dir=u32(in+60);out->src_len=u32(in+64);out->dst_len=u32(in+68);
+ if(!out->src_parent||!out->src_ino||!out->dst_parent||out->is_dir>1u||out->dst_is_dir>1u||
+    !out->src_len||out->src_len>SF_FS_NAME_MAX||!out->dst_len||out->dst_len>SF_FS_NAME_MAX)return SF_NOT_FOUND;
+ memcpy(out->src_name,in+72,out->src_len);out->src_name[out->src_len]=0;
+ memcpy(out->dst_name,in+328,out->dst_len);out->dst_name[out->dst_len]=0;
+ return 0;
+}
+static int intent_file_inode(SfFsVolume*v,uint32_t*ino){
+ Ext2Node root;int r=inode_read(v,2,&root);if(r)return r;
+ if((root.mode&EXT2_S_IFMT)!=EXT2_S_IFDIR)return SF_BAD_FORMAT;
+ return dir_lookup(v,&root,EXT2_INTENT_NAME,ino);
+}
+static int intent_create_file(SfFsVolume*v,uint32_t*out){
+ Ext2Node root;int r=inode_read(v,2,&root);if(r)return r;
+ uint32_t ino=0;r=inode_alloc(v,&ino);if(r)return r;
+ Ext2Node node;memset(&node,0,sizeof(node));
+ node.ino=ino;node.mode=(uint16_t)(EXT2_S_IFREG|0600u);node.links=1;
+ uint64_t now=now_sec(v);if(now)node.atime=node.mtime=node.ctime=(uint32_t)now;
+ r=inode_zero(v,ino);if(!r)r=inode_write(v,&node);
+ if(!r)r=dir_insert(v,&root,EXT2_INTENT_NAME,ino,1u);
+ if(r){inode_free(v,ino,0);return r;}
+ *out=ino;return 0;
+}
+static int intent_ensure(SfFsVolume*v,Ext2Node*file){
+ uint32_t ino=0;int r=intent_file_inode(v,&ino);
+ if(r==SF_NOT_FOUND){r=intent_create_file(v,&ino);if(r)return r;}
+ else if(r)return r;
+ r=inode_read(v,ino,file);if(r)return r;
+ if((file->mode&EXT2_S_IFMT)!=EXT2_S_IFREG)return SF_BAD_FORMAT;
+ return 0;
+}
+static int intent_reserve(SfFsVolume*v,Ext2Node*file){
+ SfExt2*e=ext2(v);
+ if(file->size<EXT2_INTENT_BYTES){file->size=EXT2_INTENT_BYTES;file->dirty=1;}
+ uint32_t blocks=(EXT2_INTENT_BYTES+e->block_size-1u)/e->block_size;
+ for(uint32_t i=0;i<blocks;i++){
+  uint32_t phys=0;int r=bmap_alloc(v,file,i,&phys);if(r)return r;
+ }
+ return inode_write(v,file);
+}
+static int intent_store(SfFsVolume*v,const uint8_t data[EXT2_INTENT_BYTES]){
+ Ext2Node file;int r=intent_ensure(v,&file);if(r)return r;
+ r=intent_reserve(v,&file);if(r)return r;
+ SfExt2*e=ext2(v);uint8_t buf[EXT2_BLOCK_MAX];
+ for(uint32_t off=0;off<EXT2_INTENT_BYTES;){
+  uint32_t index=off/e->block_size,within=off%e->block_size;
+  uint32_t chunk=e->block_size-within;
+  if(chunk>EXT2_INTENT_BYTES-off)chunk=EXT2_INTENT_BYTES-off;
+  uint32_t phys=0;r=bmap_alloc(v,&file,index,&phys);if(r)return r;
+  r=block_read(v,phys,buf);if(r)return r;
+  memcpy(buf+within,data+off,chunk);
+  r=block_write(v,phys,buf);if(r)return r;
+  off+=chunk;
+ }
+ uint64_t now=now_sec(v);if(now){file.mtime=(uint32_t)now;file.ctime=(uint32_t)now;}
+ return inode_write(v,&file);
+}
+static int intent_read(SfFsVolume*v,uint8_t data[EXT2_INTENT_BYTES]){
+ uint32_t ino=0;int r=intent_file_inode(v,&ino);
+ if(r)return r;
+ Ext2Node file;r=inode_read(v,ino,&file);if(r)return r;
+ if((file.mode&EXT2_S_IFMT)!=EXT2_S_IFREG||file.size<EXT2_INTENT_BYTES)return SF_NOT_FOUND;
+ SfExt2*e=ext2(v);uint8_t buf[EXT2_BLOCK_MAX];
+ memset(data,0,EXT2_INTENT_BYTES);
+ for(uint32_t off=0;off<EXT2_INTENT_BYTES;){
+  uint32_t index=off/e->block_size,within=off%e->block_size;
+  uint32_t chunk=e->block_size-within;
+  if(chunk>EXT2_INTENT_BYTES-off)chunk=EXT2_INTENT_BYTES-off;
+  uint32_t phys=0;r=bmap(v,&file,index,&phys);if(r)return r;
+  if(phys){r=block_read(v,phys,buf);if(r)return r;memcpy(data+off,buf+within,chunk);}
+  off+=chunk;
+ }
+ return 0;
+}
+static int intent_clear(SfFsVolume*v){
+ static const uint8_t zero[EXT2_INTENT_BYTES];
+ int r=intent_store(v,zero);if(r)return r;
+ r=sf_fs_dev_flush(&v->dev);if(r)return r;
+ /* 正常路径不留下隐藏文件：清空记录后再摘目录项、释放 inode 与数据块。
+  * 任何一步中断都只会留下无意图的孤立文件，fsck 可回收。 */
+ uint32_t ino=0;r=intent_file_inode(v,&ino);
+ if(r==SF_NOT_FOUND)return 0;
+ if(r)return r;
+ Ext2Node root;r=inode_read(v,2,&root);if(r)return r;
+ r=dir_remove(v,&root,EXT2_INTENT_NAME);if(r)return r;
+ r=inode_write(v,&root);if(r)return r;
+ Ext2Node file;r=inode_read(v,ino,&file);if(r)return r;
+ if((file.mode&EXT2_S_IFMT)==EXT2_S_IFREG){r=node_free_data_all(v,&file);if(r)return r;}
+ r=inode_free(v,ino,0);if(r)return r;
+ return sf_fs_dev_flush(&v->dev);
+}
+/* 目录插入前检查：已有可用槽位，或空闲块数足以承担扩展所需的数据块与
+ * 间接块。提交意图后不再因为空间不足而失败在半提交状态。 */
+static int bmap_alloc_cost(SfFsVolume*v,const Ext2Node*n,uint64_t index,unsigned*cost){
+ SfExt2*e=ext2(v);uint32_t per=e->block_size/4u;
+ uint8_t b1[EXT2_BLOCK_MAX],b2[EXT2_BLOCK_MAX],b3[EXT2_BLOCK_MAX];
+ int r;
+ if(index<12u){*cost=u32(n->block+index*4u)?0:1;return 0;}
+ index-=12u;
+ if(index<per){
+  uint32_t block=u32(n->block+48);
+  if(!block){*cost=2;return 0;}
+  r=block_read(v,block,b1);if(r)return r;
+  *cost=u32(b1+(size_t)index*4u)?0:1;return 0;
+ }
+ index-=per;
+ if(index<(uint64_t)per*per){
+  uint32_t dind=u32(n->block+52);
+  if(!dind){*cost=3;return 0;}
+  r=block_read(v,dind,b1);if(r)return r;
+  uint32_t ind=u32(b1+(size_t)(index/per)*4u);
+  if(!ind){*cost=2;return 0;}
+  r=block_read(v,ind,b2);if(r)return r;
+  *cost=u32(b2+(size_t)(index%per)*4u)?0:1;return 0;
+ }
+ index-=(uint64_t)per*per;
+ if(index<(uint64_t)per*per*per){
+  uint32_t tind=u32(n->block+56);
+  if(!tind){*cost=4;return 0;}
+  r=block_read(v,tind,b1);if(r)return r;
+  uint32_t mid=u32(b1+(size_t)(index/((uint64_t)per*per))*4u);
+  if(!mid){*cost=3;return 0;}
+  r=block_read(v,mid,b2);if(r)return r;
+  uint32_t leaf=u32(b2+(size_t)((index/per)%per)*4u);
+  if(!leaf){*cost=2;return 0;}
+  r=block_read(v,leaf,b3);if(r)return r;
+  *cost=u32(b3+(size_t)(index%per)*4u)?0:1;return 0;
+ }
+ return SF_INVALID;
+}
+static int dir_can_insert(SfFsVolume*v,const Ext2Node*dir,const char*name){
+ SfExt2*e=ext2(v);uint32_t need=dir_need((unsigned)strlen(name));
+ if(!dir->size||dir->size%e->block_size)return SF_BAD_FORMAT;
+ uint64_t blocks=dir->size/e->block_size;
+ uint8_t buf[EXT2_BLOCK_MAX];
+ for(uint64_t index=0;index<blocks;index++){
+  uint32_t phys=0;int r=bmap(v,dir,index,&phys);if(r)return r;
+  if(!phys)continue;
+  r=block_read(v,phys,buf);if(r)return r;
+  for(uint32_t off=0;off+8u<=e->block_size;){
+   uint32_t rec=u16(buf+off+4);
+   if(rec<8u||off+rec>e->block_size)return SF_BAD_FORMAT;
+   if(!u32(buf+off)&&rec>=need)return 0;
+   if(off+rec==e->block_size){
+    uint32_t taken=dir_need(buf[off+6]);
+    if(taken<rec&&rec-taken>=need)return 0;
+   }
+   off+=rec;
+  }
+ }
+ unsigned cost=0;int r=bmap_alloc_cost(v,dir,blocks,&cost);if(r)return r;
+ uint8_t sector[512];r=sf_fs_dev_read(&v->dev,2,sector);if(r)return r;
+ uint32_t free=u32(sector+12);
+ return cost>free?SF_NO_SPACE:0;
+}
+static int intent_apply(SfFsVolume*v,const Ext2Intent*in){
+ if(!in->src_ino||!in->src_parent||!in->dst_parent||in->is_dir>1||in->dst_is_dir>1)return SF_BAD_FORMAT;
+ Ext2Node src,p1,p2;
+ int r=inode_read(v,in->src_ino,&src);if(r)return r;
+ r=inode_read(v,in->src_parent,&p1);if(r)return r;
+ r=inode_read(v,in->dst_parent,&p2);if(r)return r;
+ if((p1.mode&EXT2_S_IFMT)!=EXT2_S_IFDIR||(p2.mode&EXT2_S_IFMT)!=EXT2_S_IFDIR)return SF_BAD_FORMAT;
+ int src_dir=(src.mode&EXT2_S_IFMT)==EXT2_S_IFDIR;
+ if((unsigned)src_dir!=in->is_dir)return SF_BAD_FORMAT;
+ int same=in->src_parent==in->dst_parent;
+ /* 1. 目标名字必须指向源 inode。 */
+ uint32_t have=0;
+ r=dir_lookup(v,&p2,in->dst_name,&have);
+ if(r==SF_NOT_FOUND){
+  r=dir_insert(v,&p2,in->dst_name,in->src_ino,in->is_dir?2u:1u);if(r)return r;
+  p2.dirty=1;
+ }else if(r)return r;
+ else if(have!=in->src_ino){
+  r=dir_remove(v,&p2,in->dst_name);if(r)return r;
+  r=dir_insert(v,&p2,in->dst_name,in->src_ino,in->is_dir?2u:1u);if(r)return r;
+  p2.dirty=1;
+ }
+ /* 同名目录项在同一父目录时，removal 也必须作用于包含插入结果的 p2。 */
+ Ext2Node*sp=same?&p2:&p1;
+ /* 2. 旧名字必须消失。 */
+ r=dir_lookup(v,sp,in->src_name,&have);
+ if(r==SF_NOT_FOUND){}
+ else if(r)return r;
+ else if(have==in->src_ino){r=dir_remove(v,sp,in->src_name);if(r)return r;sp->dirty=1;}
+ else return SF_BAD_FORMAT;
+ /* 3. 被覆盖的目标 inode：多于一个硬链接只减计数，最后一个名字释放。 */
+ if(in->dst_ino&&in->dst_ino!=in->src_ino){
+  Ext2Node victim;r=inode_read(v,in->dst_ino,&victim);
+  if(r==SF_NOT_FOUND){}
+  else if(r)return r;
+  else if((victim.mode&EXT2_S_IFMT)!=0){
+   int victim_dir=(victim.mode&EXT2_S_IFMT)==EXT2_S_IFDIR;
+   if((unsigned)victim_dir!=in->dst_is_dir)return SF_BAD_FORMAT;
+   if(!in->dst_links){
+    r=node_free_data_all(v,&victim);if(r)return r;
+    r=inode_free(v,in->dst_ino,victim_dir);if(r)return r;
+   }else{
+    victim.links=(uint16_t)in->dst_links;victim.dirty=1;
+    uint64_t now=now_sec(v);if(now)victim.ctime=(uint32_t)now;
+    r=inode_write(v,&victim);if(r)return r;
+   }
+  }
+ }
+ /* 4. 元数据：链接计数与目录的 .. 指针。 */
+ uint64_t now=now_sec(v);
+ if(src.links!=in->src_links){src.links=(uint16_t)in->src_links;src.dirty=1;}
+ if(in->is_dir&&!same){r=dir_update_dotdot(v,&src,p2.ino);if(r)return r;}
+ if(same){
+  if(p2.links!=in->src_parent_links){p2.links=(uint16_t)in->src_parent_links;p2.dirty=1;}
+  if(p2.dirty&&now)p2.ctime=(uint32_t)now;
+  if(p2.dirty){r=inode_write(v,&p2);if(r)return r;}
+ }else{
+  if(p1.links!=in->src_parent_links){p1.links=(uint16_t)in->src_parent_links;p1.dirty=1;}
+  if(p2.links!=in->dst_parent_links){p2.links=(uint16_t)in->dst_parent_links;p2.dirty=1;}
+  if(now){if(p1.dirty)p1.ctime=(uint32_t)now;if(p2.dirty)p2.ctime=(uint32_t)now;}
+  if(p1.dirty){r=inode_write(v,&p1);if(r)return r;}
+  if(p2.dirty){r=inode_write(v,&p2);if(r)return r;}
+ }
+ if(src.dirty){if(now)src.ctime=(uint32_t)now;r=inode_write(v,&src);if(r)return r;}
+ return sf_fs_dev_flush(&v->dev);
+}
+static int intent_recover(SfFsVolume*v){
+ if(!v->writable)return 0;
+ uint8_t data[EXT2_INTENT_BYTES];
+ int r=intent_read(v,data);
+ if(r==SF_NOT_FOUND)return 0;
+ if(r)return r;
+ Ext2Intent in;
+ r=intent_decode(data,&in);
+ if(r==SF_NOT_FOUND)return 0;
+ if(r)return r;
+ r=intent_apply(v,&in);
+ if(r)return r;
+ return intent_clear(v);
+}
+
 /* ---------- 只读操作 ---------- */
 static int ext2_probe(SfFsDev*dev){SfExt2 probe;return parse_super(&probe,dev);}
 static int ext2_mount(SfFsVolume*v,SfFsDev*dev,const SfFsMountOptions*options){
@@ -814,6 +1106,8 @@ static int ext2_mount(SfFsVolume*v,SfFsDev*dev,const SfFsMountOptions*options){
  if((root.mode&EXT2_S_IFMT)!=EXT2_S_IFDIR||!root.links)return SF_BAD_FORMAT;
  /* 只读介质、只读挂载与只读请求三者取与；ext2 没有日志，写是直接落盘。 */
  v->writable=options&&options->writable&&!(options->flags&SF_FS_MNT_READ_ONLY)&&dev->write?1u:0u;
+ /* 可写挂载先完成已提交的 rename；只读挂载不改盘，保留意图供下次可写挂载重放。 */
+ r=intent_recover(v);if(r)return r;
  memcpy(v->volume_id,e->uuid,sizeof(v->volume_id));
  return 0;
 }
@@ -884,7 +1178,7 @@ typedef struct {
 } EnumCtx;
 static int enum_visit(void*context,uint32_t ino,const char*name,unsigned nlen,unsigned type){
  EnumCtx*e=context;(void)ino;
- if(!strcmp(name,".")||!strcmp(name,".."))return 0;
+ if(!strcmp(name,".")||!strcmp(name,"..")||!strcmp(name,EXT2_INTENT_NAME))return 0;
  if(e->seen++!=e->want)return 0;
  if((size_t)nlen+1u>e->size)return SF_NO_SPACE;
  memcpy(e->name,name,(size_t)nlen+1u);
@@ -1057,7 +1351,7 @@ static int ext2_create(SfFsVolume*v,const char*path,int directory){
  if(!r)r=dir_insert(v,&parent,leaf,ino,directory?2u:1u);
  if(r){
   if(node.size)node_free_all(v,&node);
-  inode_free(v,ino);
+  inode_free(v,ino,directory);
   return r;
  }
  if(directory){
@@ -1090,7 +1384,7 @@ static int ext2_unlink(SfFsVolume*v,const char*path){
   return inode_write(v,&node);
  }
  r=node_free_all(v,&node);if(r)return r;
- return inode_free(v,ino);
+ return inode_free(v,ino,0);
 }
 /* 硬链接：inode 计数加一后把新名字插进目标目录。任何一步失败都回滚计数，
  * 避免留下“计数虚高但只有一个名字”的 inode。 */
@@ -1138,17 +1432,17 @@ static int ext2_rmdir(SfFsVolume*v,const char*path){
  parent.links--;parent.dirty=1;
  r=inode_write(v,&parent);if(r)return r;
  r=node_free_all(v,&node);if(r)return r;
- r=inode_free(v,ino);if(r)return r;
- return counters_adjust(v,(uint32_t)((parent.ino-1)/ext2(v)->inodes_per_group),0,0,-1);
+ return inode_free(v,ino,1);
 }
 static int ext2_rename(SfFsVolume*v,const char*from,const char*to,unsigned flags){
- /* 非原子提交：只支持 NOREPLACE，EXCHANGE 仍明确拒绝。 */
+ /* 两阶段提交：先持久化意图，再修改目录项；崩溃后挂载时按意图重放。
+  * EXCHANGE 仍明确拒绝，NOREPLACE 在目标名字存在时返回 SF_BUSY。 */
  if(flags&~(unsigned)SF_FS_RENAME_NOREPLACE)return SF_INVALID;
  if(!v->writable)return SF_READ_ONLY;
  if(!strcmp(from,to))return 0;
+ if(!strcmp(from,"/"))return SF_INVALID;
  Ext2Node source;
  int r=resolve(v,from,&source);if(r)return r;
- if(!strcmp(from,"/"))return SF_INVALID;
  Ext2Node old_parent;
  char leaf[SF_FS_NAME_MAX+1];
  r=parent_of(v,from,&old_parent,leaf);if(r)return r;
@@ -1159,39 +1453,43 @@ static int ext2_rename(SfFsVolume*v,const char*from,const char*to,unsigned flags
  if(directory&&!strncmp(to,from,strlen(from))&&to[strlen(from)]=='/')return SF_INVALID;
  uint32_t dest=0;
  r=dir_lookup(v,&new_parent,to_leaf,&dest);
+ Ext2Node victim;memset(&victim,0,sizeof(victim));
+ int victim_dir=0;
  if(!r){
-  if(dest==source.ino)return 0;
+  if(dest==source.ino){
+   if(flags&SF_FS_RENAME_NOREPLACE)return SF_BUSY;
+   return 0;
+  }
   if(flags&SF_FS_RENAME_NOREPLACE)return SF_BUSY;
-  Ext2Node victim;
   r=inode_read(v,dest,&victim);if(r)return r;
-  int victim_dir=(victim.mode&EXT2_S_IFMT)==EXT2_S_IFDIR;
+  victim_dir=(victim.mode&EXT2_S_IFMT)==EXT2_S_IFDIR;
+  if(victim_dir&&!directory)return SF_INVALID;
+  if(!victim_dir&&directory)return SF_INVALID;
   if(victim_dir){r=dir_is_empty(v,&victim);if(r)return r;}
-  /* 与 unlink 相同：先移除目标名字；仍有其它硬链接时只减计数。 */
-  r=dir_remove(v,&new_parent,to_leaf);if(r)return r;
-  if(victim.links>1){
-   victim.links--;
-   uint64_t now=now_sec(v);
-   if(now)victim.ctime=(uint32_t)now;
-   victim.dirty=1;
-   r=inode_write(v,&victim);if(r)return r;
-  }else{
-   r=node_free_all(v,&victim);if(r)return r;
-   r=inode_free(v,dest);if(r)return r;
-  }
-  if(victim_dir)counters_adjust(v,(uint32_t)((dest-1)/ext2(v)->inodes_per_group),0,0,-1);
  }else if(r!=SF_NOT_FOUND)return r;
- r=dir_insert(v,&new_parent,to_leaf,source.ino,directory?2u:1u);if(r)return r;
- r=dir_remove(v,&old_parent,leaf);if(r)return r;
- if(directory){
-  if(old_parent.ino!=new_parent.ino){
-   old_parent.links--;old_parent.dirty=1;
-   new_parent.links++;new_parent.dirty=1;
-  }
-  r=dir_update_dotdot(v,&source,new_parent.ino);if(r)return r;
+ Ext2Intent in;
+ memset(&in,0,sizeof(in));
+ in.seq=0;in.src_parent=old_parent.ino;in.src_ino=source.ino;in.src_links=source.links;
+ in.dst_parent=new_parent.ino;in.dst_ino=dest;
+ in.dst_links=dest?(victim_dir?0u:(victim.links>1?victim.links-1u:0u)):0u;
+ in.is_dir=directory?1u:0u;in.dst_is_dir=victim_dir?1u:0u;
+ in.src_len=(uint32_t)strlen(leaf);in.dst_len=(uint32_t)strlen(to_leaf);
+ memcpy(in.src_name,leaf,in.src_len);memcpy(in.dst_name,to_leaf,in.dst_len);
+ in.src_parent_links=old_parent.links;in.dst_parent_links=new_parent.links;
+ if(directory&&old_parent.ino!=new_parent.ino){
+  if(old_parent.links<3u)return SF_BAD_FORMAT;
+  in.src_parent_links=old_parent.links-1u;
+  in.dst_parent_links=new_parent.links+(dest?0u:1u);
  }
- if(!r&&old_parent.dirty)r=inode_write(v,&old_parent);
- if(!r&&new_parent.dirty)r=inode_write(v,&new_parent);
- return r;
+ if(!dest){r=dir_can_insert(v,&new_parent,to_leaf);if(r)return r;}
+ Ext2Node intent_file;
+ r=intent_ensure(v,&intent_file);if(r)return r;
+ uint8_t record[EXT2_INTENT_BYTES];
+ r=intent_encode(&in,record);if(r)return r;
+ r=intent_store(v,record);if(r)return r;
+ r=sf_fs_dev_flush(&v->dev);if(r)return r;
+ r=intent_apply(v,&in);if(r)return r;
+ return intent_clear(v);
 }
 static int ext2_flush(SfFsVolume*v){return sf_fs_dev_flush(&v->dev);}
 static int ext2_fsync(SfFsVolume*v,const char*path){
@@ -1202,7 +1500,7 @@ static int ext2_fsync(SfFsVolume*v,const char*path){
 
 const SfFsOps sf_ext2_ops={
  .name="ext2",.id=SF_FS_FORMAT_EXT2,
- .caps=SF_FS_CAP_POSIX_MODE|SF_FS_CAP_HARDLINK|SF_FS_CAP_SPARSE,
+ .caps=SF_FS_CAP_POSIX_MODE|SF_FS_CAP_HARDLINK|SF_FS_CAP_SPARSE|SF_FS_CAP_ATOMIC_RENAME,
  .state_size=sizeof(SfExt2),
  .probe=ext2_probe,.mount=ext2_mount,.unmount=ext2_unmount,
  .statfs=ext2_statfs,.getattr=ext2_getattr,.setattr=ext2_setattr,.stat=ext2_stat,

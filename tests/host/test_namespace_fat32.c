@@ -20,7 +20,7 @@ static int dev_write(void*c,uint64_t lba,const uint8_t in[512]){
  (void)c;if(lba>=SECTORS)return SF_INVALID;memcpy(store+lba*512,in,512);return 0;
 }
 static int dev_flush(void*c){(void)c;return 0;}
-static SfFsDev device(void){SfFsDev d={dev_read,dev_write,dev_flush,0,SECTORS};return d;}
+static SfFsDev device(void){SfFsDev d={dev_read,dev_write,dev_flush,0,SECTORS,0,512,0};return d;}
 static int64_t root_reply(void*context,SfMessage*m){
  (void)context;m->length=0;m->status=0;
  switch(m->h.opcode){

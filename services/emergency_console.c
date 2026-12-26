@@ -20,7 +20,7 @@ int64_t sf_emergency_console(SfEmergencyConsole*c,uint32_t*generation,uint32_t o
  case OP_CLOSE:
   if(length)break;c->handle=c->owner=0;status=0;break;
  case OP_STAT:{
-  if(length)break;SfFileStat info={32,NODE_CONSOLE,OPEN_WRITE,0,0,0};memcpy(m->data,&info,sizeof(info));m->length=sizeof(info);status=0;break;
+  if(length)break;SfFileStat info={sizeof(SfFileStat),NODE_CONSOLE,OPEN_WRITE,0,0,0,0,0,0};memcpy(m->data,&info,sizeof(info));m->length=sizeof(info);status=0;break;
  }
  case OP_POLL:if(!length)status=2;break;
  case OP_READ:case OP_PREAD:case OP_ENUMERATE:case OP_ENUMERATE_AT:status=SF_DENIED;break;

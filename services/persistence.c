@@ -7,6 +7,7 @@
 #include "version.h"
 #include "trust.h"
 #include "persist_snapshot.h"
+#include "persist_volume.h"
 #include "trust_fingerprint.h"
 #include "pkg.h"
 /* This file is linked only into sf-persist.sfmod. The persistent volume and
@@ -69,11 +70,30 @@ int persist_notes_truncate(uint64_t bytes){
  if(!sf_storage_writable()||!volume.ready)return SF_DEVICE_GONE;
  int r=sf_storage_transaction(1);if(r)return r;r=sf_fat_store_resize(&volume,"/notes/user",bytes);sf_storage_transaction(0);return r;
 }
-static int volume_sector_read(void*c,uint64_t lba,uint8_t out[512]){return sf_storage_sector_read(c,lba+SF_FS_PERSIST_LBA,out);}
-static int volume_sector_write(void*c,uint64_t lba,const uint8_t in[512]){return sf_storage_sector_write(c,lba+SF_FS_PERSIST_LBA,in);}
+/* legacy 镜像的两个 FAT32 卷位于固定偏移；GPT 镜像的 /persist 是 Linux
+ * 文件系统数据分区。每次挂载重新定位，避免沿用上一次启动的几何。 */
+static uint64_t persist_base=SF_FS_PERSIST_LBA,persist_sectors=SF_FS_VOLUME_SECTORS;
+static uint64_t disk_capacity;
+void persist_set_disk_capacity(uint64_t bytes){disk_capacity=bytes;}
+static int select_persist_volume(void){
+ /* 宿主夹具不经过块设备 attach，容量未知时沿用固定 legacy 双卷几何。 */
+ persist_base=SF_FS_PERSIST_LBA;persist_sectors=SF_FS_VOLUME_SECTORS;
+ if(!disk_capacity)return 0;
+ if(disk_capacity%512||disk_capacity/512<4)return SF_NO_SPACE;
+ SfFsDev disk;memset(&disk,0,sizeof(disk));
+ disk.read=sf_storage_sector_read;disk.write=sf_storage_sector_write;disk.flush=sf_storage_flush;
+ uint64_t bytes=disk_capacity;
+ disk.sectors=bytes/512;disk.logical_bytes=512;
+ uint64_t base=SF_FS_PERSIST_LBA,sectors=SF_FS_VOLUME_SECTORS;
+ int r=sf_persist_volume_bounds(&disk,base,sectors,&base,&sectors);if(r)return r;
+ persist_base=base;persist_sectors=sectors;return 0;
+}
+static int volume_sector_read(void*c,uint64_t lba,uint8_t out[512]){return sf_storage_sector_read(c,lba+persist_base,out);}
+static int volume_sector_write(void*c,uint64_t lba,const uint8_t in[512]){return sf_storage_sector_write(c,lba+persist_base,in);}
 int persist_mount(uint64_t*notes){
  volume.ready=0;export_bytes=-1;export_preview=-1;if(!sf_storage_writable())return SF_READ_ONLY;
- SfFsDev dev=(SfFsDev){volume_sector_read,volume_sector_write,sf_storage_flush,0,SF_FS_VOLUME_SECTORS};
+ int selected=select_persist_volume();if(selected)return selected;
+ SfFsDev dev=(SfFsDev){volume_sector_read,volume_sector_write,sf_storage_flush,0,persist_sectors,0,512,0};
  memset(&store_volume,0,sizeof(store_volume));store_volume.dev=dev;store_volume.writable=1;
  int r=sf_fat_store_mount(&volume,&store_volume);if(r)return r;
  /* Load persisted key revocations before any package is verified again, so
@@ -146,7 +166,7 @@ int persist_candidate_verify_volume(const SfPersistSnapshot*expected,SfFsReadSec
  if(volume.ready||stage_bytes||export_bytes>=0)return SF_BUSY;
  if(expected->size!=sizeof(*expected)||expected->version!=1||!expected->generation||expected->notes_bytes>SF_FAT_STORE_FILE_BYTES)return SF_INVALID;
  CandidateRead reader={read,context,0};
- SfFsDev dev=(SfFsDev){candidate_sector,candidate_no_write,candidate_no_flush,&reader,SF_FS_VOLUME_SECTORS};
+ SfFsDev dev=(SfFsDev){candidate_sector,candidate_no_write,candidate_no_flush,&reader,SF_FS_VOLUME_SECTORS,0,512,0};
  memset(&candidate_volume,0,sizeof(candidate_volume));candidate_volume.dev=dev;
  int r=sf_fat_store_mount(&volume,&candidate_volume);
  if(r){volume.ready=0;return r;}

@@ -1,6 +1,41 @@
 # SpiritFoxOS 实施进度
 
-更新日期：2026-12-24（Asia/Shanghai）。
+更新日期：2026-12-25（Asia/Shanghai）。
+
+## 多文件系统框架 F2 完成里程碑（2026-12-25）
+
+- ext2 rename 改为两阶段提交：`services/ext2.c` 把源/目标父目录、名字、inode、
+  最终链接计数写入根目录下的隐藏 intent 文件（控制字符名称，`path_ok` 拒绝、
+  readdir 隐藏），记录 flush 后才修改目录项；可写挂载时重放并删除 intent 文件。
+  支持覆盖替换、跨目录移动与目录移动，`SF_FS_CAP_ATOMIC_RENAME` 已声明；
+  目录/文件类型不匹配与 NOREPLACE 语义保持拒绝。
+- 新增 `test_ext2_atomic`：替换目标、跨目录和目录移动各记录写序列，逐条前缀回放；
+  第一道 flush（意图提交屏障）之后的任何前缀都必须恢复为新名字，并逐前缀
+  `e2fsck -fy`/`-fn` 与修复后状态复查（3 种场景共 359 个前缀、6064 项检查）。
+- ext2 支持多块组 GDT（解除旧实现 128 块组上限）；`mkext2.py` 重写为多块组
+  稀疏构建器，生成每块组备份超级块/GDT，支持 `--inodes`、`--empty-files`、
+  100 GiB 输出。新增 `test_ext2_large`：100 GiB 卷、100k 空文件、多块组、
+  99 GiB 偏移写入/读回与写后 `e2fsck -fn`（35 项检查）。
+- `/persist` 迁移：新增 `services/persist_volume.c` 在 GPT 上选择 Linux 文件系统
+  数据分区，`sf-persist` 自动探测为 ext2；legacy 双 FAT32 保留回退。`mkdisk.py`
+  支持 `ext2:<大小>` 布局、GPT 类型 GUID 与稀疏整盘输出。新增
+  `test_persist_ext2`（21 项）和 QEMU `qemu_persist_ext2_test`（GPT FAT32/ext2、
+  写入、重启读回、`/disk` 未改动、分区 fsck）；`test_gpt` 增至 83 项。
+- 恢复既有边界：可写挂载/格式化重新授予整盘块写区间（否则除挂载自检外所有
+  写入返回只读）；`sf-fs` 命名空间对 `UINT32_MAX` broker 节点（`/persist/notes`）
+  的 read/write/truncate 回调重新经 `OP_NS_CB_*` 转发；显式 `mount /disk` 后重新
+  attach/mount `/persist`；文件系统自动探测遇到设备读取错误原样返回，不伪装成
+  `SF_BAD_FORMAT`。
+- 时间戳暴露：`SfFileStat` 末尾追加 `atime/mtime/ctime`（32→56 字节，旧字段偏移
+  不变），`SfNsDirBackend.times` 从卷 inode 读取；ABI 目录 907→916 项，
+  `abi/x86_64-current.json` 与生成事实块同步。
+- 回归：`test_ext2` 453、`test_namespace_ext2` 50、`test_ext2_atomic` 6064 项、
+  `test_ext2_large` 35、`test_persist_ext2` 21、`test_gpt` 83、`test_file_client`、
+  `test_stat`、`test_namespace_mutations`、`test_persist_metadata`、
+  `test_persist_quiescence`、`test_namespace_fat32` 通过；QEMU
+  `qemu_persist_ext2_test` 与 legacy persist 启动自检/写入探针通过。剩余：完整
+  元数据日志与 fsck（F4）、配额、命名空间 4096 路径/动态节点、1 MiB 块缓冲、
+  每卷缓存/并发锁、符号链接、超大稀疏文件部分截断、真实块设备断电与真机验证。
 
 ## 多文件系统框架 F2 掉电注入里程碑（2026-12-24）
 

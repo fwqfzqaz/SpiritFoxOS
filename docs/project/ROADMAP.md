@@ -45,7 +45,7 @@
 | 网络连接 `SF_NET_CONN_MAX` | 8 |
 | 网络载荷 `SF_NET_CONN_PAYLOAD_MAX` | 240 B |
 | 应用镜像上限 `SF_IMAGE_MAX` | 8 MiB |
-| ABI 快照条目 | 907 |
+| ABI 快照条目 | 916 |
 | POSIX 运行时导出 | 19 |
 | 包导入项上限 `native_imports` | 32 |
 | 包导出项上限 `native_exports` | 64 |
@@ -58,8 +58,8 @@
 | 任务/线程 | 256 任务槽 / 1024 线程槽 | 按预算配置，≥ 256 进程 / ≥ 1024 线程 | E1/E2 |
 | 物理内存 | 4 GiB QEMU 来宾管理 4022 MiB；内核页表用到 4 GiB 边界处的物理页 | 覆盖整机 RAM ≥ 4 GiB，按需分配与回收 | E2 → E3 |
 | 能力/IPC | 每任务 32 句柄、64 端点、4096 B 正文 | 按任务预算配置；大消息走共享内存 | E1/E2 |
-| 存储 | 块协议 512 B；设备扇区 512–4096 B | 通用可写卷 ≥ 100 GiB、≥ 100k 文件 | E2 → E3/E4 |
-| 文件系统 | FAT32 单卷 64 MiB；持久化 5 × 16 KiB | 更大卷、配额、原子提交与恢复 | E1 |
+| 存储 | 块协议 512 B；设备扇区 512–4096 B；ext2 卷 100 GiB/100k 宿主验收 | 真机 ≥ 100 GiB、≥ 100k 文件与掉电恢复 | E1/E2 → E3/E4 |
+| 文件系统 | legacy FAT32 单卷 64 MiB；GPT ext2 `/persist`；ext2 原子 rename/时间戳/硬链接/稀疏文件 | 日志/fsck、配额、命名空间 4096 路径与符号链接 | E1/E2 |
 | 网络 | 8 连接、240 B 载荷、legacy virtio-net | ≥ 64 连接、IPv6/DNS、≥ 500 Mbps、现代网卡 | E2 → E3 |
 | 图形 | 单一 `sf-wm` 直写 framebuffer | 客户端 surface 协议、多窗口与文本输入 | E2 → E3 |
 | 应用 | 8 MiB 映像、单一运行时库、19 项 POSIX 子集 | ABI 1.0、SDK、第三方打包与分发 | E1/E2 → E3 |
@@ -80,28 +80,28 @@
 <!-- 由 `python3 tools/docs_facts.py --write` 生成；来源：tests/footprint-baseline.json。请勿手改；更新基线需显式提交 `python3 tools/footprint.py --write-baseline` 的产物。 -->
 | 足迹 | 基线值 |
 | --- | --- |
-| 内核 text | 211326 B |
-| 内核 rodata | 42236 B |
-| 内核 data | 5432 B |
-| 内核 BSS | 30714568 B |
-| 内核映射合计 | 30973562 B |
-| `sf-init` 映像 / 清单声明 | 343765 B / 2097152 B |
+| 内核 text | 213931 B |
+| 内核 rodata | 61592 B |
+| 内核 data | 6584 B |
+| 内核 BSS | 30713416 B |
+| 内核映射合计 | 30995523 B |
+| `sf-init` 映像 / 清单声明 | 1566546 B / 2097152 B |
 
 | 模块 | 代码段 | 常驻页 |
 | --- | --- | --- |
 | `sf-ahci.sfmod` | 4942 B | 3 |
-| `sf-fs.sfmod` | 64619 B | 75 |
+| `sf-fs.sfmod` | 65439 B | 76 |
 | `sf-gui-probe.sfmod` | 947 B | 1 |
-| `sf-init.sfmod` | 157765 B | 84 |
-| `sf-libsf.sfmod` | 19555 B | 7 |
-| `sf-native.sfmod` | 39061 B | 12 |
+| `sf-init.sfmod` | 258080 B | 383 |
+| `sf-libsf.sfmod` | 19875 B | 7 |
+| `sf-native.sfmod` | 39072 B | 12 |
 | `sf-nvme.sfmod` | 4644 B | 4 |
-| `sf-persist.sfmod` | 64245 B | 102 |
+| `sf-persist.sfmod` | 64304 B | 102 |
 | `sf-time.sfmod` | 5252 B | 2 |
-| `sf-usb.sfmod` | 9477 B | 3 |
-| `sf-virtio-blk.sfmod` | 5280 B | 3 |
-| `sf-virtio-net.sfmod` | 20659 B | 8 |
-| `sf-wm.sfmod` | 35923 B | 12 |
+| `sf-usb.sfmod` | 9833 B | 3 |
+| `sf-virtio-blk.sfmod` | 6160 B | 3 |
+| `sf-virtio-net.sfmod` | 20708 B | 8 |
+| `sf-wm.sfmod` | 45964 B | 14 |
 <!-- END GENERATED:footprint -->
 
 ## 3. 阶段计划
@@ -169,6 +169,13 @@
 - 1000 次随机掉电注入后 fsck 通过，已提交数据不丢。
 - AHCI/NVMe 真机验证；4K 逻辑扇区路径补真机证据。
 - 安装器：分区、格式化、写入系统、建立引导项、首次启动与救援模式。
+
+现状（2026-12-25）：F2 ext2 数据卷完成。ext2 驱动支持多块组、1/2/4 KiB 块、
+权限/uid/gid/时间戳、硬链接、稀疏文件与两阶段原子 rename；`mkext2.py` 可生成
+100 GiB 稀疏镜像与 100k 文件；宿主 `test_ext2_large` 覆盖 100 GiB/100k，QEMU
+`qemu_persist_ext2_test` 验证 GPT ext2 `/persist` 的真实写入与重启恢复。剩余：
+完整元数据日志与 fsck（F4）、配额、命名空间 4096 路径/动态节点、符号链接、
+真实块设备断电、安装器与真机路径。
 
 退出条件：
 
@@ -290,7 +297,7 @@ U0 的“度量基础设施”已经收口：上限数字由 `tools/docs_facts.p
 - 验收：宿主 `test_fat32` 与 `test_namespace_fat32` 通过；`test_namespace_ownership` 断言驱动与存储状态仍只在对应服务内；构建、QEMU mkfs、只读镜像与持久化重启场景由 CI 复核。
 - 后续：更大卷、UTF-8 LFN、POSIX 权限、原子 rename/多文件提交、fsck 与 100 GiB / 100k 文件目标仍待实现。
 - 重新规划（2026-12-17）：不再按“再加一种格式”推进，改为**上限优先**——先按生产级天花板搭 VFS v2、64 位对象/偏移、动态挂载表、GPT 分区与 1 MiB 级块 I/O，再按阶段填充 ext2 数据卷、只读系统镜像、journal/fsck、overlay 与 exFAT。上限分档、磁盘布局与 F0–F7 验收见[多文件系统框架规划](../design/MULTIFS.md)。
-- F0 进展（2026-12-19，已完成）：VFS v2 类型与能力位落地（4096 B 路径、255 B 名称、64 位偏移/目录游标、64 个驱动、8 个挂载点、`state_size` + `SfFsPool` 状态分配、`statfs/getattr/setattr/fsync`、带标志 rename）；新增挂载表骨架并实现最长前缀与跨挂载 `SF_EXDEV`；FAT32 驱动适配 v2 且 LFN 上限提到 255 码元；命名空间节点 128→256、路径 96→256，移除 v1 的静态上限外部依赖。新增宿主 `test_vfs`，`test_fat32`/`test_namespace_fat32` 全量回归通过。剩余：命名空间路径扩到 4096（动态节点表 + 协议分块）、同进程多挂载点在 `sf-fs` 内启用、F1 GPT/分区与 1 MiB 块 I/O。
+- F0 进展（2026-12-19，已完成）：VFS v2 类型与能力位落地（4096 B 路径、255 B 名称、64 位偏移/目录游标、64 个驱动、8 个挂载点、`state_size` + `SfFsPool` 状态分配、`statfs/getattr/setattr/fsync`、带标志 rename）；新增挂载表骨架并实现最长前缀与跨挂载 `SF_EXDEV`；FAT32 驱动适配 v2 且 LFN 上限提到 255 码元；命名空间节点上限提升到 256、路径 96→256，移除 v1 的静态上限外部依赖。新增宿主 `test_vfs`，`test_fat32`/`test_namespace_fat32` 全量回归通过。剩余：命名空间路径扩到 4096（动态节点表 + 协议分块）、同进程多挂载点在 `sf-fs` 内启用、F1 GPT/分区与 1 MiB 块 I/O。
 - F1 进展（2026-12-19）：分区层与块设备视图落地。新增 `include/gpt.h`/`services/gpt.c`（PMBR 保护分区、头与条目 CRC、重叠/越界/条目超限/只读诊断，16 分区上限）与 `tools/package/mkdisk.py`（PMBR + 主/备 GPT + 多 FAT32 分区，复用 `mkfat` 几何）；FAT32 的 BPB 解析与扇区读写统一经 `sf_fs_dev_*`，驱动只看到 `base+sectors` 的卷内视图；`sf-fs` 挂载时优先按 GPT 第一个 FAT32 分区建立 `/disk`，无 GPT 时回退固定双卷。新增宿主 `test_gpt`（67 项，含工具生成镜像的解析与挂载）。
 - F1 写路径进展（2026-12-23）：`OP_BLOCK_WRITE_RUN`/`OP_FS_BLOCK_WRITE_RUN` 生效，单条消息提交 8 个连续扇区（4 KiB）；`sf-fs` 增加 4 KiB 写合并缓冲，读/flush/挂载/卸载前先刷新，virtio-blk 直接运行写，AHCI/NVMe 由块代理退回半块写。新增宿主 `test_block_write`（43 项），`test_block_reply` 覆盖运行写契约与回退（persist 1992、storage 4144 项）。剩余：1 MiB 级共享缓冲/DMA 环形队列、AHCI/NVMe 原生运行写、每卷缓存与并发锁、`/persist` 切换到 GPT 分区（随 F2 数据卷迁移）。
 - F2 只读里程碑（2026-12-23）：新增 `include/ext2.h`/`services/ext2.c` 只读驱动（rev0/rev1、1/2/4 KiB 块、128/256 字节 inode、直接与一/二/三级间接块、inode 权限/uid/gid），拒绝 journal/recover/extents/64bit/meta_bg 与未 clean 卷；`tools/package/mkext2.py` 生成 4 KiB 块、256 字节 inode 的镜像；驱动注册进内置表，`sf_fs_mount(name=0)` 自动探测。新增宿主 `test_ext2`（228 项），`test_vfs`/`test_gpt`/`test_namespace_fat32`/`test_storage`/`test_block_write` 回归通过。剩余：可写 ext2（位图与 inode 分配、原子 rename、fsync）、时间戳、`/persist` 迁移、100 GiB/100k 文件验收与 `test_namespace_ext2`。
@@ -303,6 +310,7 @@ U0 的“度量基础设施”已经收口：上限数字由 `tools/docs_facts.p
 - F2 稀疏与大文件里程碑（2026-12-24）：声明 `SF_FS_CAP_SPARSE`，空洞补零、5 GiB 偏移落三级间接块，超过 2 GiB 按需置 `ro_compat.LARGE_FILE`；删除与清空改走指针树，稀疏文件 `truncate(0)`/`unlink` 不做逐块扫描。`test_ext2` 453 项并通过 `e2fsck -fn`。剩余：超大稀疏文件的部分截断、100 GiB/100k 验收。
 - F2 坏镜像加固里程碑（2026-12-24）：新增 `test_ext2_robust`（120 组固定种子变异、2 秒看门狗、错误码白名单，ASan/UBSan 通过）；驱动拒绝目录尺寸超过整卷的 inode。剩余：写路径掉电注入、更大 fuzz 语料。
 - F2 掉电注入里程碑（2026-12-24）：新增 `test_ext2_power`，记录每条扇区写并回放 60 个前缀，`e2fsck -fy` 修复 + `-fn` 复查 + 只读遍历目录树，任何前缀都可修复到干净状态（57 个脏前缀）。验证崩溃顺序有效。剩余：日志/两阶段提交、真实设备断电时序。
+- F2 完成里程碑（2026-12-25）：ext2 rename 改为持久化意图的两阶段提交并在可写挂载时重放；新增 `test_ext2_atomic`（3 种 rename、逐写前缀回放，提交屏障后的前缀必须为新名字）与 `test_ext2_large`（100 GiB/100k 文件、多块组、99 GiB 偏移）；`mkext2.py` 支持多块组与稀疏输出；驱动支持跨块 GDT。`/persist` 迁到 GPT Linux 数据分区上的 ext2（legacy 双 FAT32 回退），新增 `persist_volume.c`、宿主 `test_persist_ext2` 与 QEMU `qemu_persist_ext2_test`；`test_gpt` 覆盖混合布局与/persist 选择。`SfFileStat` 末尾追加 atime/mtime/ctime，`SfNsDirBackend.times` 经卷 inode 读取，ABI 目录 907→916。修复可写挂载未授予块写区间与 `/persist/notes` broker 节点回调丢失。`test_ext2` 453、`test_namespace_ext2` 50、`test_gpt` 83、`test_persist_ext2` 21 通过。剩余：元数据日志/fsck（F4）、命名空间 4096 路径与动态节点、1 MiB 块缓冲/每卷缓存并发、符号链接、超大稀疏文件部分截断、真实块设备断电与真机验证。
 
 ### 5.8 R8（P2）失败语义目录与 QEMU 确定性
 

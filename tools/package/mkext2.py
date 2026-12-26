@@ -1,21 +1,22 @@
 #!/usr/bin/env python3
-"""生成 ext2 rev1 卷镜像（F2 测试与后续迁移使用）。
+"""生成 ext2 rev1 卷镜像（F2 数据卷、测试与 /persist 迁移使用）。
 
-布局固定为 4 KiB 块、256 字节 inode、单个块组：
-    块 0     引导区 + 超级块（字节偏移 1024，magic 0xEF53）
-    块 1     块组描述符表
-    块 2     块位图
-    块 3     inode 位图
-    块 4..   inode 表
-    之后      数据块
+固定 4 KiB 块、256 字节 inode；支持多个块组与稀疏输出，因此可以生成
+100 GiB 级卷而不会把整卷读入内存。布局遵循 ext2 标准：
 
-只使用 ext2 的兼容子集：不建日志、不启用 extent/64bit/meta_bg，
-feature_incompat 只含 FILETYPE；ro_compat 置 LARGE_FILE 以允许 >2 GiB 的文件，
+    块 0                 引导区 + 超级块（字节偏移 1024，magic 0xEF53）
+    块 1..GDT           块组描述符表
+    每个块组            块位图、inode 位图、inode 表、数据块
+
+只使用 ext2 兼容子集：不建日志、不启用 extent/64bit/meta_bg，
+feature_incompat 只含 FILETYPE；ro_compat 置 LARGE_FILE 以允许 >2 GiB 文件，
 与 services/ext2.c 的验收范围一致。
 
 用法：
     python3 tools/package/mkext2.py --out build/ext2.img --size-mib 8 \
         --dir /docs --file /etc/hello.txt=README.md
+    python3 tools/package/mkext2.py --out build/large.img --size-mib 102400 \
+        --inodes 131072 --empty-files 100000 --empty-dir /data
 `--file` 与 `--dir` 均可重复；卷内路径必须是绝对路径。
 """
 import argparse
@@ -25,6 +26,8 @@ from pathlib import Path
 BLOCK = 4096
 INODE_SIZE = 256
 INODE_RATIO = 16384
+INODES_PER_BLOCK = BLOCK // INODE_SIZE
+BLOCKS_PER_GROUP = 8 * BLOCK
 MAGIC = 0xEF53
 INCOMPAT_FILETYPE = 0x0002
 S_IFDIR = 0o040000
@@ -91,32 +94,117 @@ def _dir_bytes(node, parent_ino):
     return blocks
 
 
+class _ByteSink:
+    """小镜像直接驻留内存，保留 create() 返回 bytes 的 API。"""
+
+    def __init__(self, total):
+        self.data = bytearray(total)
+
+    def write_at(self, offset, data):
+        self.data[offset:offset + len(data)] = data
+
+    def write_block(self, block, data):
+        if len(data) > BLOCK:
+            raise ValueError('block overrun')
+        self.write_at(block * BLOCK, data)
+
+    def finish(self):
+        return bytes(self.data)
+
+
+class _OffsetSink:
+    """在已有文件/整盘的 base 偏移处写入镜像内容。"""
+
+    def __init__(self, file, base, total):
+        self.file = file
+        self.base = base
+        self.total = total
+
+    def write_at(self, offset, data):
+        self.file.seek(self.base + offset)
+        self.file.write(data)
+
+    def write_block(self, block, data):
+        if len(data) > BLOCK:
+            raise ValueError('block overrun')
+        self.write_at(block * BLOCK, data)
+
+    def finish(self):
+        return None
+
+
+class _FileSink(_OffsetSink):
+    """大镜像按块 seek 写稀疏文件，未触及的块不占宿主磁盘。"""
+
+    def __init__(self, path, total):
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        file = open(path, 'wb')
+        file.truncate(total)
+        super().__init__(file, 0, total)
+
+    def finish(self):
+        self.file.truncate(self.total)
+        self.file.close()
+        return None
+
+
 class _Image:
-    def __init__(self, size_mib):
-        total = size_mib * 1024 * 1024
+    def __init__(self, size_mib, sink, inodes=None):
+        total = int(size_mib) * 1024 * 1024
         if total < 1 << 20 or total % BLOCK:
             raise ValueError('image size must be whole 4 KiB blocks and at least 1 MiB')
         self.blocks = total // BLOCK
-        if self.blocks > 8 * BLOCK:
-            raise ValueError('image too large for one block group (max 128 MiB)')
-        self.inodes = max(32, self.blocks * BLOCK // INODE_RATIO)
-        self.inode_table_blocks = self.inodes * INODE_SIZE // BLOCK
-        self.first_data = 4 + self.inode_table_blocks
-        if self.first_data + 2 > self.blocks:
-            raise ValueError('image too small for the inode table')
-        self.image = bytearray(total)
-        self.used = set(range(self.first_data))
-        self.next_block = self.first_data
+        self.block_size = BLOCK
+        self.sink = sink
+        # 单组时 blocks_per_group 取实际块数（与早期镜像一致）；多组时满组。
+        self.blocks_per_group = min(self.blocks, BLOCKS_PER_GROUP)
+        self.groups = (self.blocks + self.blocks_per_group - 1) // self.blocks_per_group
+        self.gdt_blocks = (self.groups * 32 + BLOCK - 1) // BLOCK
+        desired = max(32, total // INODE_RATIO) if inodes is None else int(inodes)
+        per_group = max(INODES_PER_BLOCK, (desired + self.groups - 1) // self.groups)
+        # 向上取整到每块 inode 数，inode 表才不会浪费半个槽位。
+        per_group = (per_group + INODES_PER_BLOCK - 1) // INODES_PER_BLOCK * INODES_PER_BLOCK
+        if per_group > BLOCKS_PER_GROUP:
+            raise ValueError('inode table too large for one block group')
+        self.inodes_per_group = per_group
+        self.inodes = per_group * self.groups
+        self.inode_table_blocks = (per_group * INODE_SIZE + BLOCK - 1) // BLOCK
+        self.block_bitmap = []
+        self.inode_bitmap = []
+        self.inode_table = []
+        self.data_start = []
+        self.used = {0}
+        self.used.update(range(1, 1 + self.gdt_blocks))
+        for group in range(self.groups):
+            start = group * self.blocks_per_group
+            if group == 0:
+                cursor = 1 + self.gdt_blocks
+            else:
+                # 每个块组的开头保留备份超级块与备份 GDT（与默认 ext2 行为一致）。
+                self.used.update(range(start, start + 1 + self.gdt_blocks))
+                cursor = start + 1 + self.gdt_blocks
+            self.block_bitmap.append(cursor)
+            self.inode_bitmap.append(cursor + 1)
+            self.inode_table.append(cursor + 2)
+            cursor += 2 + self.inode_table_blocks
+            group_end = min(self.blocks, start + self.blocks_per_group)
+            if cursor > group_end:
+                raise ValueError('image too small for block group metadata')
+            self.used.update(range(self.block_bitmap[-1], cursor))
+            self.data_start.append(cursor)
+        self.next_block = 0
         self.inode_used = set(range(1, FIRST_INO)) | {ROOT_INO}
         self.next_inode = FIRST_INO
         self.inodes_written = {}
+        self.dir_inodes = set()
         self.dir_count = 0
 
     def alloc_inode(self):
         while self.next_inode in self.inode_used:
             self.next_inode += 1
         if self.next_inode > self.inodes:
-            raise ValueError('out of inodes')
+            raise ValueError('out of inodes (raise --inodes)')
         ino = self.next_inode
         self.inode_used.add(ino)
         self.next_inode += 1
@@ -135,20 +223,19 @@ class _Image:
     def write_block(self, block, data):
         if len(data) > BLOCK:
             raise ValueError('block overrun')
-        at = block * BLOCK
-        self.image[at:at + len(data)] = data
+        self.sink.write_block(block, data)
 
     def _pointer_block(self, values):
         raw = struct.pack('<%dI' % len(values), *values)
         return raw + b'\0' * (BLOCK - len(raw))
 
     def place(self, blocks):
-        """把数据块号写进 i_block，必要时分配一级/二级间接块。"""
+        """把数据块号写进 i_block，必要时分配一级/二级/三级间接块。"""
         per = BLOCK // 4
-        if len(blocks) > 12 + per + per * per:
-            raise ValueError('file too large for this builder (needs triple indirect)')
+        if len(blocks) > 12 + per + per * per + per * per * per:
+            raise ValueError('file too large for this builder')
         ptr = [0] * 15
-        rest = blocks
+        rest = list(blocks)
         take = min(12, len(rest))
         ptr[:take] = rest[:take]
         rest = rest[take:]
@@ -160,15 +247,37 @@ class _Image:
             ptr[12] = ind
             extra += 1
         if rest:
+            chunk, rest = rest[:per], rest[per:]
             dind = self.alloc_block()
             refs = []
-            for at in range(0, len(rest), per):
+            for at in range(0, len(chunk), per):
                 ind = self.alloc_block()
-                self.write_block(ind, self._pointer_block(rest[at:at + per]))
+                self.write_block(ind, self._pointer_block(chunk[at:at + per]))
                 refs.append(ind)
             self.write_block(dind, self._pointer_block(refs))
             ptr[13] = dind
             extra += 1 + len(refs)
+        if rest:
+            # 三级间接：每个叶子指针块最多 per 个数据块。
+            chunk, rest = rest[:per * per * per], rest[per * per * per:]
+            if rest:
+                raise ValueError('file too large for this builder')
+            tind = self.alloc_block()
+            mids = []
+            for at in range(0, len(chunk), per * per):
+                mid = self.alloc_block()
+                slice_ = chunk[at:at + per * per]
+                refs = []
+                for leaf_at in range(0, len(slice_), per):
+                    leaf = self.alloc_block()
+                    self.write_block(leaf, self._pointer_block(slice_[leaf_at:leaf_at + per]))
+                    refs.append(leaf)
+                self.write_block(mid, self._pointer_block(refs))
+                mids.append(mid)
+            self.write_block(tind, self._pointer_block(mids))
+            ptr[14] = tind
+            extra += 1 + len(mids) + sum((len(chunk[at:at + per * per]) + per - 1) // per
+                                         for at in range(0, len(chunk), per * per))
         return ptr, len(blocks) + extra
 
     def _inode(self, ino, mode, size, sectors, links, ptr):
@@ -203,6 +312,7 @@ class _Image:
         subdirs = sum(1 for child in node['children'].values() if child['type'] == 'dir')
         self._inode(node['ino'], S_IFDIR | 0o755, len(contents) * BLOCK,
                     sectors * (BLOCK // 512), 2 + subdirs, ptr)
+        self.dir_inodes.add(node['ino'])
         self.dir_count += 1
 
     def emit(self, node, parent_ino):
@@ -217,35 +327,63 @@ class _Image:
                 self.write_dir(child, node['ino'])
 
     def finish(self):
-        table = self.inode_table_blocks * BLOCK
+        # 1. inode 表按块组定位，直接写到各自行表槽位。
         for ino, node in self.inodes_written.items():
-            at = (ino - 1) * INODE_SIZE
-            self.image[4 * BLOCK + at:4 * BLOCK + at + INODE_SIZE] = node
-        if len(self.inodes_written) * INODE_SIZE > table:
-            raise ValueError('inode table overflow')
-
-        block_bitmap = bytearray(BLOCK)
-        for block in self.used:
-            block_bitmap[block // 8] |= 1 << (block % 8)
-        for block in range(self.blocks, BLOCK * 8):
-            block_bitmap[block // 8] |= 1 << (block % 8)
-        self.write_block(2, bytes(block_bitmap))
-
-        inode_bitmap = bytearray(BLOCK)
-        # inode 位图的 bit i 表示 inode i+1；与块位图（bit i = block i）差一。
+            group = (ino - 1) // self.inodes_per_group
+            index = (ino - 1) % self.inodes_per_group
+            offset = self.inode_table[group] * BLOCK + index * INODE_SIZE
+            self.sink.write_at(offset, node)
+        # 2. 每个块组的块位图与 inode 位图。
+        block_groups = [bytearray(BLOCK) for _ in range(self.groups)]
+        for block in sorted(self.used):
+            group = block // self.blocks_per_group
+            if group >= self.groups:
+                raise ValueError('allocated block outside image')
+            bit = block - group * self.blocks_per_group
+            block_groups[group][bit // 8] |= 1 << (bit % 8)
+        for group in range(self.groups):
+            start = group * self.blocks_per_group
+            group_blocks = min(self.blocks_per_group, self.blocks - start)
+            limit = (self.blocks_per_group if self.groups > 1 else BLOCK * 8)
+            bitmap = block_groups[group]
+            for bit in range(group_blocks, min(limit, BLOCK * 8)):
+                bitmap[bit // 8] |= 1 << (bit % 8)
+            self.write_block(self.block_bitmap[group], bytes(bitmap))
+        inode_groups = [bytearray(BLOCK) for _ in range(self.groups)]
         for ino in self.inode_used:
             bit = ino - 1
-            inode_bitmap[bit // 8] |= 1 << (bit % 8)
-        for ino in range(self.inodes, BLOCK * 8):
-            bit = ino
-            inode_bitmap[bit // 8] |= 1 << (bit % 8)
-        self.write_block(3, bytes(inode_bitmap))
-
-        free_blocks = self.blocks - len(self.used)
-        free_inodes = self.inodes - len(self.inode_used)
-        gd = bytearray(64)
-        struct.pack_into('<IIIHHH', gd, 0, 2, 3, 4, free_blocks, free_inodes, self.dir_count)
-        self.write_block(1, bytes(gd))
+            group = bit // self.inodes_per_group
+            slot = bit % self.inodes_per_group
+            inode_groups[group][slot // 8] |= 1 << (slot % 8)
+        for group in range(self.groups):
+            bitmap = inode_groups[group]
+            for slot in range(self.inodes_per_group, BLOCK * 8):
+                bitmap[slot // 8] |= 1 << (slot % 8)
+            self.write_block(self.inode_bitmap[group], bytes(bitmap))
+        # 3. 块组描述符与超级块。计数按实际位图和 inode 集合重算。
+        gdt = bytearray(self.gdt_blocks * BLOCK)
+        total_free_blocks = 0
+        total_free_inodes = 0
+        used_blocks_by_group = [0] * self.groups
+        for block in self.used:
+            used_blocks_by_group[block // self.blocks_per_group] += 1
+        used_inodes_by_group = [0] * self.groups
+        for ino in self.inode_used:
+            used_inodes_by_group[(ino - 1) // self.inodes_per_group] += 1
+        for group in range(self.groups):
+            start = group * self.blocks_per_group
+            group_blocks = min(self.blocks_per_group, self.blocks - start)
+            free_blocks = group_blocks - used_blocks_by_group[group]
+            free_inodes = self.inodes_per_group - used_inodes_by_group[group]
+            dirs = sum(1 for ino in self.dir_inodes
+                       if (ino - 1) // self.inodes_per_group == group)
+            total_free_blocks += free_blocks
+            total_free_inodes += free_inodes
+            struct.pack_into('<IIIHHH', gdt, group * 32,
+                             self.block_bitmap[group], self.inode_bitmap[group],
+                             self.inode_table[group], free_blocks, free_inodes, dirs)
+        for index in range(self.gdt_blocks):
+            self.write_block(1 + index, bytes(gdt[index * BLOCK:(index + 1) * BLOCK]))
 
         sb = bytearray(1024)
 
@@ -258,14 +396,14 @@ class _Image:
         put32(0, self.inodes)
         put32(4, self.blocks)
         put32(8, self.blocks // 20)
-        put32(12, free_blocks)
-        put32(16, free_inodes)
+        put32(12, total_free_blocks)
+        put32(16, total_free_inodes)
         put32(20, 0)                       # first_data_block：4 KiB 块为 0
         put32(24, 2)                       # log_block_size = 4096
         put32(28, 2)
-        put32(32, self.blocks)             # blocks_per_group：单组
-        put32(36, self.blocks)
-        put32(40, self.inodes)
+        put32(32, self.blocks_per_group)
+        put32(36, self.blocks_per_group)
+        put32(40, self.inodes_per_group)
         put16(52, 0)                       # s_mnt_count
         put16(54, 0xFFFF)                  # s_max_mnt_count
         put16(56, MAGIC)
@@ -283,13 +421,25 @@ class _Image:
         sb[104:120] = UUID
         sb[120:136] = b'spiritfox\x00\x00\x00\x00\x00\x00\x00'
         sb[136:152] = b'/\x00' * 8
-        self.image[1024:2048] = sb
-        return bytes(self.image)
+        boot = bytearray(BLOCK)
+        boot[1024:2048] = sb
+        self.write_block(0, bytes(boot))
+        # 非零块组的备份超级块记录自己的组号；GDT 内容与主表一致。
+        for group in range(1, self.groups):
+            backup_sb = bytearray(sb)
+            struct.pack_into('<H', backup_sb, 90, group)
+            block = bytearray(BLOCK)
+            block[1024:2048] = backup_sb
+            base = group * self.blocks_per_group
+            self.write_block(base, bytes(block))
+            for index in range(self.gdt_blocks):
+                self.write_block(base + 1 + index,
+                                 bytes(gdt[index * BLOCK:(index + 1) * BLOCK]))
+        return self.sink.finish()
 
 
-def create(size_mib, files, dirs=()):
-    """按 `{卷内路径: bytes}` 构造镜像；dirs 为需要预建的空目录。"""
-    image = _Image(size_mib)
+def _populate(size_mib, files, dirs=(), inodes=None, empty_files=0, empty_dir='/data', sink=None):
+    image = _Image(size_mib, sink, inodes)
     root = {'type': 'dir', 'children': {}, 'ino': ROOT_INO}
     for path in dirs:
         _ensure_dir(root, path)
@@ -301,7 +451,13 @@ def create(size_mib, files, dirs=()):
         if name in parent['children']:
             raise ValueError('duplicate path: ' + path)
         parent['children'][name] = {'type': 'file', 'data': content}
-
+    if empty_files:
+        parent = _ensure_dir(root, empty_dir)
+        for index in range(empty_files):
+            name = 'f%08d' % index
+            if name in parent['children']:
+                raise ValueError('duplicate path: ' + name)
+            parent['children'][name] = {'type': 'file', 'data': b''}
     stack = [root]
     while stack:
         node = stack.pop()
@@ -311,16 +467,41 @@ def create(size_mib, files, dirs=()):
                 stack.append(child)
             else:
                 child['ino'] = image.alloc_inode()
-
     image.emit(root, ROOT_INO)
     image.write_dir(root, ROOT_INO)
     return image.finish()
 
 
+def create(size_mib, files, dirs=(), inodes=None, empty_files=0, empty_dir='/data'):
+    """按 `{卷内路径: bytes}` 构造镜像并返回 bytes；大镜像请用 create_image。"""
+    total = int(size_mib) * 1024 * 1024
+    if total > 512 * 1024 * 1024:
+        raise ValueError('use create_image() for images larger than 512 MiB')
+    return _populate(size_mib, files, dirs, inodes, empty_files, empty_dir, _ByteSink(total))
+
+
+def create_into(file, base_offset, size_mib, files, dirs=(), inodes=None,
+                empty_files=0, empty_dir='/data'):
+    """把镜像写入已打开文件/整盘的 base_offset 处，不截断或关闭文件。"""
+    total = int(size_mib) * 1024 * 1024
+    return _populate(size_mib, files, dirs, inodes, empty_files, empty_dir,
+                     _OffsetSink(file, int(base_offset), total))
+
+
+def create_image(path, size_mib, files, dirs=(), inodes=None, empty_files=0, empty_dir='/data'):
+    """把镜像直接写入稀疏文件；适合 100 GiB 级验收镜像。"""
+    total = int(size_mib) * 1024 * 1024
+    return _populate(size_mib, files, dirs, inodes, empty_files, empty_dir, _FileSink(path, total))
+
+
 def main():
-    parser = argparse.ArgumentParser(description='build a read-only ext2 rev1 image')
+    parser = argparse.ArgumentParser(description='build an ext2 rev1 image')
     parser.add_argument('--out', required=True)
     parser.add_argument('--size-mib', type=int, default=8)
+    parser.add_argument('--inodes', type=int, default=None)
+    parser.add_argument('--empty-files', type=int, default=0,
+                        help='create N empty files under --empty-dir for large-directory tests')
+    parser.add_argument('--empty-dir', default='/data')
     parser.add_argument('--file', action='append', default=[], metavar='PATH=SOURCE')
     parser.add_argument('--dir', action='append', default=[], metavar='PATH')
     args = parser.parse_args()
@@ -330,7 +511,8 @@ def main():
             parser.error('--file expects PATH=SOURCE, got ' + item)
         dest, src = item.split('=', 1)
         files.append((dest, Path(src).read_bytes()))
-    Path(args.out).write_bytes(create(args.size_mib, files, args.dir))
+    create_image(args.out, args.size_mib, files, args.dir, args.inodes,
+                 args.empty_files, args.empty_dir)
 
 
 if __name__ == '__main__':

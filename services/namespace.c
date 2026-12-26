@@ -8,6 +8,7 @@ void sf_ns_dir_backend(SfNamespace*n,const SfNsDirBackend*b){
  if(!n)return;
  n->dir_create=b?b->create:0;n->dir_remove=b?b->remove:0;n->dir_rename=b?b->rename:0;
  n->dir_assign=b?b->assign:0;
+ n->dir_times=b?b->times:0;
  n->dir_context=b?b->context:0;
 }
 static int path_utf8(const uint8_t*p){while(*p){uint32_t c=*p++;if(c<32)return 0;if(c<128)continue;unsigned k;uint32_t min;if(c>=0xc2&&c<=0xdf){k=1;c&=31;min=128;}else if(c>=0xe0&&c<=0xef){k=2;c&=15;min=2048;}else if(c>=0xf0&&c<=0xf4){k=3;c&=7;min=65536;}else return 0;while(k--){if((*p&192)!=128)return 0;c=(c<<6)|(*p++&63);}if(c<min||c>0x10ffff||(c>=0xd800&&c<=0xdfff))return 0;}return 1;}
@@ -142,8 +143,10 @@ int sf_ns_handoff(SfNamespace*n,uint32_t owner,uint32_t h,uint32_t next){
 }
 int sf_ns_stat(SfNamespace*n,uint32_t owner,uint32_t h,SfFileStat*out){
  if(!out)return SF_INVALID;SfDescription*d=description(n,owner,h);if(!d)return SF_STALE_HANDLE;SfNode*x=&n->nodes[d->node];
- /* Cached object metadata only: no backend I/O or new access authority. */
- SfFileStat value={sizeof(SfFileStat),x->type,d->mode,(x->readonly?SF_FILE_READ_ONLY:0)|(x->mount_tag?SF_FILE_MOUNTED:0)|((x->type==NODE_FILE||x->type==NODE_DISK)?SF_FILE_SEEKABLE:0),x->type==NODE_DIR||x->type==NODE_CONSOLE?0:x->size,d->offset};
+ SfNsTimes times={0,0,0};
+ /* 卷节点的 inode 时间是唯一事实来源；普通 RAMFS/投影节点保持 0。 */
+ if(rw_node(x)&&n->dir_times){int r=n->dir_times(n->dir_context,x->path,&times);if(r)return r;}
+ SfFileStat value={sizeof(SfFileStat),x->type,d->mode,(x->readonly?SF_FILE_READ_ONLY:0)|(x->mount_tag?SF_FILE_MOUNTED:0)|((x->type==NODE_FILE||x->type==NODE_DISK)?SF_FILE_SEEKABLE:0),x->type==NODE_DIR||x->type==NODE_CONSOLE?0:x->size,d->offset,times.atime,times.mtime,times.ctime};
  memcpy(out,&value,sizeof(value));return 0;
 }
 static int handle_new(SfNamespace*n,uint32_t owner,unsigned d){for(unsigned i=0;i<SF_NS_HANDLE_MAX;i++)if(!n->handles[i].description){SfFileHandle*h=&n->handles[i];if(h->generation>=0x7fffff)continue;h->generation++;h->owner=owner;h->description=d+1;n->descriptions[d].refs++;return(h->generation<<8)|(i+1);}return SF_NO_SPACE;}

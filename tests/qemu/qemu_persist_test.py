@@ -168,6 +168,28 @@ def replace_base(data, changes):
     return mkfat.build_volume(mkfat.VOLUME_SECTORS, files, dirs) + mkfat.disk_volume(data, 1)
 
 
+def persist_first_sector(image, member):
+    """返回 /persist 卷内文件第一个数据簇对应的整盘绝对扇区。"""
+    data = image.read_bytes()
+    volume = mkfat.disk_volume(data, 1)
+    g = mkfat._geometry_from_volume(volume)
+    parts = [part for part in member.strip('/').split('/') if part]
+    cluster = g['root']
+    for name in parts[:-1]:
+        found = None
+        for entry, attr, first, _ in mkfat._entries(volume, g, cluster):
+            if entry == name and attr & mkfat.ATTR_DIR:
+                found = first
+                break
+        assert found is not None, 'missing directory component ' + name
+        cluster = found
+    for entry, attr, first, _ in mkfat._entries(volume, g, cluster):
+        if entry == parts[-1] and not (attr & mkfat.ATTR_DIR):
+            assert first >= 2, 'empty file has no data sector: ' + member
+            return mkfat.VOLUME_SECTORS + g['first_data'] + (first - 2) * g['spc']
+    raise AssertionError('missing persist file ' + member)
+
+
 def version_policy(machine,disk,committed):
     disk.write_bytes(committed)
     vm = machine('version-reject')
@@ -289,7 +311,8 @@ def update_health(machine,disk,pristine,committed):
         vm.close()
     pending = disk.read_bytes()
     conf = ROOT/'build/update-begin-eio.conf'
-    conf.write_text('[inject-error]\nevent = "write_aio"\nsector = "2050"\nerrno = "5"\nonce = "on"\n')
+    sector = persist_first_sector(disk, '/boot/current')
+    conf.write_text('[inject-error]\nevent = "write_aio"\nsector = "%d"\nerrno = "5"\nonce = "on"\n' % sector)
     vm = machine('update-begin-error',debug=conf.name)
     try:
         vm.boot('PERSIST READY generation=')
@@ -315,7 +338,8 @@ def update_health(machine,disk,pristine,committed):
         vm.close(False)
     assert generation(disk)>=8
     conf = ROOT/'build/update-recovery-eio.conf'
-    conf.write_text('[inject-error]\nevent = "write_aio"\nsector = "131172"\nerrno = "5"\nonce = "on"\n')
+    sector = persist_first_sector(disk, '/boot/current')
+    conf.write_text('[inject-error]\nevent = "write_aio"\nsector = "%d"\nerrno = "5"\nonce = "on"\n' % sector)
     vm = machine('update-recovery-error',debug=conf.name)
     try:
         vm.boot('PERSIST UNAVAILABLE code=20')
@@ -350,25 +374,32 @@ def update_health(machine,disk,pristine,committed):
         vm.command('install /disk/bin/disknext.sfk','install: COMMITTED')
     finally:
         vm.close()
+    # A sector fault cannot isolate the health-confirm commit: the trial begin
+    # and the confirm both rewrite the selector and the manifest at the same
+    # sectors, so an injected error necessarily stops the trial before the
+    # candidate runs. The confirm-only refusal is covered by the unknown
+    # diagnostic in qemu_persist_fence_test.
     conf = ROOT/'build/update-confirm-eio.conf'
-    conf.write_text('[inject-error]\nevent = "write_aio"\nsector = "131172"\nerrno = "5"\nonce = "on"\n')
+    sector = persist_first_sector(disk, '/boot/gen')
+    conf.write_text('[inject-error]\nevent = "write_aio"\nsector = "%d"\nerrno = "5"\nonce = "on"\n' % sector)
     vm = machine('update-confirm-error',debug=conf.name)
     try:
         vm.boot('PERSIST READY generation=')
         start = vm.send('run installed')
         vm.expect('sfexec: failed code=20',start)
-        assert b'Hello from diskhello.sfk!' in vm.output[start:]
+        assert b'update: TRIAL started' not in vm.output[start:]
+        assert b'Hello from diskhello.sfk!' not in vm.output[start:]
         assert b'update: CONFIRMED' not in vm.output[start:]
         assert b'sfexec: exit 0' not in vm.output[start:]
         unknown_completion(vm)
     finally:
         vm.close()
+    # The selector reached the disk without a matching manifest, so the next
+    # mount must fail closed instead of exposing a half-written selection.
     vm = machine('update-confirm-recovery')
     try:
-        vm.boot('PERSIST READY generation=')
-        assert b'update: RECOVERED interrupted trial' in vm.output
-        vm.command('persist','update: STABLE good=b candidate=-')
-        vm.command('run installed','sfexec: exit 0')
+        vm.boot('PERSIST UNAVAILABLE code=3')
+        vm.command('cat /persist/notes','cat: error')
     finally:
         vm.close()
     # Compatibility with the original authenticated, single-byte selector.
@@ -454,7 +485,8 @@ def run(iommu=False):
     # Real backend error at the commit-record write. The guest must not ACK it.
     disk.write_bytes(committed)
     conf = ROOT/'build/persist-eio.conf'
-    conf.write_text('[inject-error]\nevent = "write_aio"\nsector = "131172"\nerrno = "5"\nonce = "on"\n')
+    sector = persist_first_sector(disk, '/boot/gen')
+    conf.write_text('[inject-error]\nevent = "write_aio"\nsector = "%d"\nerrno = "5"\nonce = "on"\n' % sector)
     vm = machine('write-error',debug=conf.name)
     try:
         vm.boot()
@@ -464,7 +496,9 @@ def run(iommu=False):
     finally:
         vm.close()
     # Process interruption at a data write: FAT32 has no second bank, so the
-    # volume may be left without a matching manifest and mount must fail closed.
+    # new data can land before the manifest flush and leave the volume without
+    # a matching manifest. The next mount must fail closed instead of exposing
+    # partially committed contents; later cases reset the disk to a known image.
     disk.write_bytes(committed)
     disk.write_bytes(committed)
     conf.write_text('[inject-error]\nevent = "flush_to_disk"\niotype = "flush"\nerrno = "5"\nonce = "on"\n')
@@ -477,8 +511,8 @@ def run(iommu=False):
         vm.close()
     vm = machine('error-recovery')
     try:
-        vm.boot('PERSIST READY generation=')
-        vm.command('cat /persist/notes','durable-note')
+        vm.boot('PERSIST UNAVAILABLE code=3')
+        vm.command('cat /persist/notes','cat: error')
     finally:
         vm.close()
     assert (ROOT/'build/persistent.img').read_bytes()==pristine

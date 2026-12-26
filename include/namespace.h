@@ -25,6 +25,9 @@ typedef struct {char path[SF_NS_PATH_MAX];uint32_t type,readonly,external,size;}
 typedef long(*SfNsRead)(unsigned,uint64_t,void*,size_t);
 typedef long(*SfNsConsoleRead)(void*,size_t);
 typedef struct SfNamespace SfNamespace;
+/* 卷支持节点的 inode 时间戳；命名空间 stat 只经该可信悬钩读取，不再维护
+ * 第二份时间。格式不支持时返回 0 并把字段留空。 */
+typedef struct {uint64_t atime,mtime,ctime;} SfNsTimes;
 /* Trusted in-process directory hooks installed by the SFRWFS1 runtime living
  * in the same process. Paths are namespace-absolute; return values are
  * negative SF_* codes. create() reports the formatted-volume inode through
@@ -36,6 +39,8 @@ typedef struct {
  /* assign() 把 chmod/chown 传播到卷；缺省时只改命名空间节点表。 */
  int(*assign)(void*,const char*,uint32_t,uint32_t,unsigned);
  void*context;
+ /* times() 从卷 inode 读取时间戳；缺省或格式不记录时留 0。 */
+ int(*times)(void*,const char*,SfNsTimes*);
 } SfNsDirBackend;
 /* One service-owned instance per process; initialise explicitly before use. */
 SfNamespace*sf_ns_default(void);

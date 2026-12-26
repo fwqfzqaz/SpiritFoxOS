@@ -645,7 +645,9 @@
           "services/fs_driver.c",
           "services/fat32.c",
           "services/fat_store.c",
-          "services/ext2.c"
+          "services/ext2.c",
+          "services/persist_volume.c",
+          "services/gpt.c"
         ],
         "crypto": true,
         "no_unused": true,
@@ -905,7 +907,9 @@
           "services/fs_driver.c",
           "services/fat32.c",
           "services/fat_store.c",
-          "services/ext2.c"
+          "services/ext2.c",
+          "services/persist_volume.c",
+          "services/gpt.c"
         ],
         "crypto": true,
         "no_unused": true,
@@ -1148,6 +1152,7 @@
         "sources": [
           "tests/host/test_gpt.c",
           "services/gpt.c",
+          "services/persist_volume.c",
           "services/fat32.c",
           "services/fs_driver.c",
           "services/ext2.c"
@@ -1201,6 +1206,46 @@
         "crypto": false,
         "no_unused": false,
         "include_services": true
+      },
+      {
+        "name": "test_ext2_atomic",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_ext2_atomic.c",
+          "services/ext2.c",
+          "services/fat32.c",
+          "services/fs_driver.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
+        "name": "test_ext2_large",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_ext2_large.c",
+          "services/ext2.c",
+          "services/fat32.c",
+          "services/fs_driver.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
+        "name": "test_persist_ext2",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_persist_ext2.c",
+          "services/fs_driver.c",
+          "services/fat32.c",
+          "services/fat_store.c",
+          "services/ext2.c"
+        ],
+        "crypto": true,
+        "no_unused": true,
+        "include_services": false
       }
     ],
     "integration": [
@@ -1681,6 +1726,13 @@
         "kind": "qemu",
         "group": "persistence",
         "script": "tests/qemu/qemu_persist_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_persist_ext2_test",
+        "kind": "qemu",
+        "group": "persistence",
+        "script": "tests/qemu/qemu_persist_ext2_test.py",
         "args": []
       },
       {

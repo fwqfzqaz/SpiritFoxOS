@@ -95,7 +95,7 @@ return count < 0 ? count : 0;
 | sf_file_create | 在带 `OPEN_WRITE` 的委派目录下创建普通文件，返回非零新句柄；已存在返回 SF_BUSY |
 | sf_file_read / sf_file_pread / sf_file_write / sf_file_enumerate | 实际字节数，一次最多256；调用者按需循环 |
 | sf_file_enumerate_at | 0 表示目录结束；正值为单个名称字节数（含末尾 NUL）；容量不足返回 SF_NO_SPACE |
-| sf_file_stat | 0，写入32字节SfFileStat |
+| sf_file_stat | 0，写入56字节SfFileStat（末尾 atime/mtime/ctime） |
 | sf_file_seek | 绝对偏移；不提供SEEK_CUR/END |
 | sf_file_poll | 当前协议的0..7事件掩码 |
 | sf_file_close / truncate / unlink / rmdir | 0 |
@@ -106,7 +106,7 @@ return count < 0 ? count : 0;
 
 命名空间 seek 和文件分发器也使用显式 int64_t 状态，保证 Windows 宿主不会把合法的 0x80000000–0xffffffff 偏移返回成负数。投影允许绝对偏移 0–UINT32_MAX；更大偏移返回 INVALID，保持原共享偏移，普通权限/陈旧句柄检查保持。可用 `runat /proc fileclient.sfk --projection` 与 `runat /sys fileclient.sfk --projection modules` 检查 SDK 元数据、dup 共享偏移、边界 seek 和只读拒绝。
 
-目录游标 `sf_file_enumerate_at(c, h, index, name, bytes)` 不保留服务端状态：每次按零基序号取一个直接子项，调用者递增 `index` 直到返回 0。名称以单个 NUL 结束，返回值包含该 NUL；序号上限为命名空间节点容量（128），越界序号、非目录句柄和陈旧句柄分别返回 SF_INVALID、SF_INVALID、SF_STALE_HANDLE。与一次性 enumerate 相比，游标不需要调用者一次容纳全部名称。
+目录游标 `sf_file_enumerate_at(c, h, index, name, bytes)` 不保留服务端状态：每次按零基序号取一个直接子项，调用者递增 `index` 直到返回 0。名称以单个 NUL 结束，返回值包含该 NUL；序号上限为命名空间节点容量（256），越界序号、非目录句柄和陈旧句柄分别返回 SF_INVALID、SF_INVALID、SF_STALE_HANDLE。与一次性 enumerate 相比，游标不需要调用者一次容纳全部名称。
 
 read/write/enumerate请求超过256时只发送一段，允许部分结果，不自动组合多次操作。零字节调用仍由服务检查句柄与权限；只读文件的零字节write也返回DENIED。路径有界编码并包含唯一末尾NUL，规范UTF-8/相对路径与实际权限继续由服务检查。输出是字节流，没有自动字符串终止符；错误不会把响应数据复制到调用者缓冲或元数据记录。
 

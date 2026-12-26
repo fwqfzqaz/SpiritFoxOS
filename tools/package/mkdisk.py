@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""生成带 GPT 与多个 FAT32 分区的整盘镜像。
+"""生成带 GPT 与多个 FAT32/ext2 分区的整盘镜像。
 
-分区内容复用 mkfat.build_volume，工具与驱动因此共享同一套 FAT32 几何，
-不会出现"工具能建、驱动不能挂"。GPT 条目上限与本实现的驱动一致（16 项）。
+FAT32 分区内容复用 mkfat.build_volume，ext2 分区复用 mkext2，工具与驱动因此
+共享同一套文件系统几何。GPT 条目上限与本实现的驱动一致（16 项）。
 
 用法：
     python3 tools/package/mkdisk.py --out build/disk.img \
-        --layout fat32:64M,fat32:64M \
-        --file 1:/etc/readme.txt=README.md
+        --layout fat32:64M,ext2:64M \
+        --file 1:/etc/readme.txt=README.md \
+        --file 2:/boot/current=state.txt
 
-布局项格式为 `fat32:<大小>`，大小可用 K/M/G 后缀（字节）或纯数字（扇区）。
-`--file` 可重复，格式为 `<分区序号>:<卷内路径>=<本地文件>`，序号从 1 开始。
+布局项格式为 `fat32:<大小>` 或 `ext2:<大小>`，大小可用 K/M/G 后缀（字节）或
+纯数字（扇区）。`--file` 可重复，格式为 `<分区序号>:<卷内路径>=<本地文件>`，
+序号从 1 开始。ext2 分区大小须为 1 MiB 的整数倍；整盘按需稀疏写入输出文件。
 """
 import argparse
 import struct
@@ -20,6 +22,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from mkfat import SECTOR, build_volume
+import mkext2
 
 ENTRY_COUNT = 16
 ENTRY_BYTES = 128
@@ -30,6 +33,8 @@ FIRST_USABLE = max(34, ENTRY_LBA + ENTRY_SECTORS)
 TAIL_SECTORS = 34
 # Microsoft 基本数据分区，按磁盘字节序（前三段小端）排列。
 BASIC_DATA = bytes.fromhex('A2A0D0EBE5B9334487C068B6B72699C7')
+# Linux 文件系统数据分区，ext2 数据卷使用。
+LINUX_DATA = bytes.fromhex('AF3DC60F838472478E793D69D8477DE4')
 DISK_GUID = b'SF-DISK-GPT-V1\x00\x00'
 
 
@@ -51,12 +56,17 @@ def parse_layout(text):
         if not item:
             continue
         name, _, size = item.partition(':')
-        if name != 'fat32':
-            raise ValueError('only fat32 partitions are supported: ' + item)
+        if name not in ('fat32', 'ext2'):
+            raise ValueError('only fat32/ext2 partitions are supported: ' + item)
         sectors = parse_size(size)
-        if sectors < 2048:
-            raise ValueError('fat32 partition too small: ' + item)
-        parts.append({'sectors': sectors, 'files': {}, 'dirs': set()})
+        if name == 'fat32':
+            if sectors < 2048:
+                raise ValueError('fat32 partition too small: ' + item)
+        else:
+            total = sectors * SECTOR
+            if total < 1024 * 1024 or total % (1024 * 1024):
+                raise ValueError('ext2 partition size must be a multiple of 1 MiB: ' + item)
+        parts.append({'kind': name, 'sectors': sectors, 'files': {}, 'dirs': set()})
     if not parts:
         raise ValueError('empty layout')
     return parts
@@ -99,7 +109,7 @@ def build_entries(parts):
     entries = bytearray(ENTRY_COUNT * ENTRY_BYTES)
     for i, part in enumerate(parts):
         base = i * ENTRY_BYTES
-        entries[base:base + 16] = BASIC_DATA
+        entries[base:base + 16] = LINUX_DATA if part['kind'] == 'ext2' else BASIC_DATA
         entries[base + 16:base + 32] = b'SFPART' + bytes(6) + (i + 1).to_bytes(4, 'little')
         struct.pack_into('<Q', entries, base + 32, part['first'])
         struct.pack_into('<Q', entries, base + 40, part['last'])
@@ -108,8 +118,36 @@ def build_entries(parts):
     return bytes(entries)
 
 
-def create(layout):
-    parts = parse_layout(layout) if isinstance(layout, str) else layout
+class _ByteSink:
+    def __init__(self, total):
+        self.data = bytearray(total)
+
+    def write_at(self, offset, data):
+        self.data[offset:offset + len(data)] = data
+
+    def finish(self):
+        return bytes(self.data)
+
+
+class _FileSink:
+    def __init__(self, path, total):
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.file = open(path, 'wb')
+        self.file.truncate(total)
+        self.total = total
+
+    def write_at(self, offset, data):
+        self.file.seek(offset)
+        self.file.write(data)
+
+    def finish(self):
+        self.file.truncate(self.total)
+        self.file.close()
+        return None
+
+
+def _layout_parts(parts):
     cursor = ALIGN
     for part in parts:
         first = align_up(cursor, ALIGN)
@@ -119,47 +157,75 @@ def create(layout):
     disk_sectors = align_up(cursor + TAIL_SECTORS, ALIGN)
     if parts[-1]['last'] > disk_sectors - TAIL_SECTORS:
         raise ValueError('layout does not fit')
+    return disk_sectors
 
-    disk = bytearray(disk_sectors * SECTOR)
+
+def _write_disk(parts, sink, disk_sectors):
     entries = build_entries(parts)
     crc = zlib.crc32(entries) & 0xFFFFFFFF
-    # 主 GPT
-    disk[0:512] = bytes(512)
+    # 主 GPT + PMBR
     mbr = bytearray(512)
     mbr[446 + 4] = 0xEE
     struct.pack_into('<I', mbr, 446 + 8, 1)
     struct.pack_into('<I', mbr, 446 + 12, min(disk_sectors - 1, 0xFFFFFFFF))
     mbr[510:512] = b'\x55\xAA'
-    disk[0:512] = mbr
-    disk[SECTOR:2 * SECTOR] = build_header(disk_sectors, ENTRY_LBA, crc)
-    disk[ENTRY_LBA * SECTOR:(ENTRY_LBA + ENTRY_SECTORS) * SECTOR] = entries
+    sink.write_at(0, bytes(mbr))
+    header = build_header(disk_sectors, ENTRY_LBA, crc)
+    sink.write_at(SECTOR, header)
+    sink.write_at(ENTRY_LBA * SECTOR, entries)
     for part in parts:
-        volume = build_volume(part['sectors'], part['files'], sorted(part['dirs']))
         offset = part['first'] * SECTOR
-        disk[offset:offset + len(volume)] = volume
-    # 备份条目与备份头，保证常规 GPT 工具也能识别。
+        if part['kind'] == 'fat32':
+            volume = build_volume(part['sectors'], part['files'], sorted(part['dirs']))
+            sink.write_at(offset, volume)
+        else:
+            size_mib = part['sectors'] * SECTOR // (1024 * 1024)
+            files = list(part['files'].items())
+            if hasattr(sink, 'file'):
+                mkext2.create_into(sink.file, offset, size_mib, files, sorted(part['dirs']))
+            else:
+                sink.write_at(offset, mkext2.create(size_mib, files, sorted(part['dirs'])))
     backup_entries_lba = disk_sectors - 1 - ENTRY_SECTORS
-    disk[backup_entries_lba * SECTOR:(backup_entries_lba + ENTRY_SECTORS) * SECTOR] = entries
-    disk[(disk_sectors - 1) * SECTOR:] = build_header(disk_sectors, backup_entries_lba, crc, disk_sectors - 1, 1)
-    return bytes(disk), disk_sectors
+    sink.write_at(backup_entries_lba * SECTOR, entries)
+    sink.write_at((disk_sectors - 1) * SECTOR,
+                  build_header(disk_sectors, backup_entries_lba, crc, disk_sectors - 1, 1))
+
+
+def create_image(layout, out):
+    parts = parse_layout(layout) if isinstance(layout, str) else layout
+    disk_sectors = _layout_parts(parts)
+    total = disk_sectors * SECTOR
+    sink = _FileSink(out, total)
+    _write_disk(parts, sink, disk_sectors)
+    sink.finish()
+    return disk_sectors
+
+
+def create(layout):
+    """返回整盘 bytes（仅用于小镜像与测试）；大镜像请用 create_image。"""
+    parts = parse_layout(layout) if isinstance(layout, str) else layout
+    disk_sectors = _layout_parts(parts)
+    total = disk_sectors * SECTOR
+    if total > 512 * 1024 * 1024:
+        raise ValueError('use create_image() for disks larger than 512 MiB')
+    sink = _ByteSink(total)
+    _write_disk(parts, sink, disk_sectors)
+    return sink.finish(), disk_sectors
 
 
 def main():
-    parser = argparse.ArgumentParser(description='build a GPT disk with FAT32 partitions')
+    parser = argparse.ArgumentParser(description='build a GPT disk with FAT32/ext2 partitions')
     parser.add_argument('--out', required=True, help='output image path')
     parser.add_argument('--layout', default='fat32:64M,fat32:64M',
-                        help='comma separated fat32:<size> entries')
+                        help='comma separated fat32:<size>,ext2:<size> entries')
     parser.add_argument('--file', action='append', default=[],
                         help='partition:path=local, 1-based partition index')
     args = parser.parse_args()
     parts = parse_layout(args.layout)
     for spec in args.file:
         add_file(parts, spec)
-    image, sectors = create(parts)
-    out = Path(args.out)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_bytes(image)
-    print('wrote %s sectors=%d partitions=%d' % (out, sectors, len(parts)))
+    sectors = create_image(parts, args.out)
+    print('wrote %s sectors=%d partitions=%d' % (args.out, sectors, len(parts)))
 
 
 if __name__ == '__main__':
