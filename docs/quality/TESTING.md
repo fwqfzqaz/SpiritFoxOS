@@ -94,17 +94,18 @@ Root 仍独占 pid 1 的 `SYS_CONSOLE_READ`。`test_namespace_mutations` 与
 
 
 
-此前第 46 行的“1500 次随机单比特变异”是确定性有界变异，不是 fuzzing。现在补正式覆盖引导 fuzz 机制，三个目标都直接驱动产品解析器：
+## 覆盖率回归
+
+下列两个目标直接使用产品解析器。固定样本回放和生成输入的轮数分别记录。
 
 | 目标 | 被测代码 | 种子 |
 | --- | --- | --- |
 | `package` | `services/package.c` 容器布局 + `rust/sfcore` 清单 CBOR、app 预算、原生导入/导出/重定位校验 | 全部构建包 `build/*.sfk`、`build/*.sfmod` |
 | `linux_image` | `services/linux_image.c` 的 ELF 校验、段装载、重定位与初始栈 | `build/linux_hello.elf`（ET_DYN） |
-| `sfrwfs` | `services/sfrw.c` 的超级块、inode/位图/日志挂载与 fsck | 由真实 `sf_rw_format` 现场生成的合法卷 |
 
-机制要点：`tests/fuzz/harness.c` 自行实现 `-fsanitize-coverage=trace-pc-guard` 回调与 libFuzzer 式变异循环，命中写入 `MAP_SHARED` 位图；每次输入在 `fork` 出的子进程执行，父进程据退出状态区分调用崩溃（信号）与挂起（5 秒 `SIGALRM`），产生新覆盖的输入回灌语料队列。Rust 侧解析器无法插桩，目标通过 `fuzz_observe()` 把每个阶段的返回码也计入位图，使“拒绝原因变化”同样推进语料。
+`tests/fuzz/harness.c` 实现覆盖率回调。Linux 用 `fork` 隔离输入，父子进程共享位图，子进程设有 5 秒超时。Windows 在进程内回放显式传入的固定文件，缺少子进程隔离和目录加载，报告中的 `generated runs=0` 表示没有生成新输入。Windows 版通过 [LLVM 的 COFF 节约定](https://github.com/llvm/llvm-project/blob/llvmorg-18.1.8/compiler-rt/lib/sanitizer_common/sanitizer_coverage_win_sections.cpp) 标记插桩范围。任一目标未注册覆盖率回调都会使回归检查失败。
 
-重现命令：`python3 tools/fuzz.py --smoke`（三目标各 20 秒，CI 门），`python3 tools/fuzz.py --seconds 600`（长跑），`python3 tools/fuzz.py --replay-only`（只回放 `tests/fuzz/corpus/` 固化样本）。崩溃/挂起样本落在 `build/fuzz/crashes/<目标>/`，需人工最小化后复制进 `tests/fuzz/corpus/<目标>/` 作为永久回归。nightly 由 [fuzz-nightly.yml](../../.github/workflows/fuzz-nightly.yml) 每目标 15 分钟运行并上传语料。
+固定样本放在 `tests/fuzz/corpus/`。Linux CI 的 smoke 检查为每个目标分配 20 秒，[夜间作业](../../.github/workflows/fuzz-nightly.yml) 为每个目标分配 15 分钟。运行证据位于 `build/fuzz/`。
 
 以公开接口为界的覆盖：签名验证（Ed25519、密钥策略）不在 fuzz 范围内；`sf_package_parse` 是验签前的结构解析视图，仅供 fuzz 与离线分析，运行时装载仍只经 `sf_package_open_trusted`。
 

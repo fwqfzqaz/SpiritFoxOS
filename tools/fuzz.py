@@ -1,12 +1,11 @@
 """覆盖引导 fuzz：构建自包含 harness、准备种子语料、按时间预算运行。
 
-不是确定性变异测试：`tests/fuzz/harness.c` 用 `-fsanitize-coverage=trace-pc-guard`
-收集真实解析器覆盖率，把产生新覆盖的输入回灌语料队列，并在 fork 出的子进程里
-执行每次输入以隔离崩溃。语料与崩溃样本落在 `build/fuzz/`，`tests/fuzz/corpus/`
-只保存需要长期回归的固定样本。
+`tests/fuzz/harness.c` 用 `-fsanitize-coverage=trace-pc-guard` 收集解析器覆盖率。
+Linux 使用 fork 隔离每次输入，Windows 在进程内回放显式文件。
+构建和运行记录保存在 `build/fuzz/`，`tests/fuzz/corpus/` 保存固定样本。
 
 用法：
-  python3 tools/fuzz.py --smoke                     # CI：三个目标合计约 60 秒
+  python3 tools/fuzz.py --smoke                     # Linux CI 每目标 20 秒
   python3 tools/fuzz.py --seconds 600               # nightly：每目标 10 分钟
   python3 tools/fuzz.py --replay-only               # 只回放回归语料
   python3 tools/fuzz.py --target package --seconds 30 --seed 7
@@ -60,6 +59,10 @@ def compile_source(target, source, instrumented):
             '-c', source, '-o', str(out)]
     if instrumented:
         args.append('-fsanitize-coverage=trace-pc-guard')
+        if not build.LINUX:
+            # Windows 的回调和 COFF 边界均由 harness.c 提供。Zig 0.13 的
+            # Clang 会额外写入本工具链未提供的 UBSan 默认库指令。
+            args.append('-fno-autolink')
     build.run(args)
     return out
 
@@ -139,7 +142,7 @@ def main():
     parser.add_argument('--target', action='append', choices=sorted(TARGETS),
                         help='只运行指定目标；可重复指定')
     parser.add_argument('--seconds', type=int, default=60, help='每个目标的运行秒数（默认 60）')
-    parser.add_argument('--smoke', action='store_true', help='CI 冒烟：三目标合计约 60 秒')
+    parser.add_argument('--smoke', action='store_true', help='Linux CI 冒烟，每目标 20 秒')
     parser.add_argument('--replay-only', action='store_true', help='只回放 tests/fuzz/corpus 回归语料')
     parser.add_argument('--seed', type=int, default=20261212, help='确定性 PRNG 种子')
     args = parser.parse_args()
