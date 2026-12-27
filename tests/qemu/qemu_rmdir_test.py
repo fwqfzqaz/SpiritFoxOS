@@ -1,16 +1,11 @@
 """Empty RAM directories, canonical RPC, nonempty refusal and node reuse."""
-import struct
-from qemu_persist_test import VM,ROOT
+from qemu_persist_test import CORE_RESOURCES, ROOT, VM, resource_files
 from mkpersist import create
 
 
 def run():
-    source=(ROOT/'build/persistent.img').read_bytes();files={}
-    keep={'/etc/readme.txt','/modules/disk-echo.sfmod','/bin/diskhello.sfk','/bin/pieprobe.sfk'}
-    for i in range(struct.unpack_from('<I',source,24)[0]):
-        name,off,size=struct.unpack_from('<64sQQ',source,512+i*128);name=name.rstrip(b'\0').decode()
-        if name in keep:files[name]=source[off:off+size]
-    assert set(files)==keep
+    source = (ROOT / 'build/persistent.img').read_bytes()
+    files = resource_files(source, CORE_RESOURCES)
     for iommu in (False,True):
         label='modern' if iommu else 'legacy';disk=ROOT/'build'/('ram-rmdir-'+label+'.img');disk.write_bytes(create(files))
         vm=VM(disk,'ram-rmdir-'+label,iommu=iommu)
@@ -24,7 +19,9 @@ def run():
             for _ in range(40):
                 vm.command('mkdir /tmp/recycled','mkdir: OK');vm.command('write /tmp/recycled/item DATA','write: OK')
                 vm.command('rmdir /tmp/recycled','rmdir: failed code=7');vm.command('rm /tmp/recycled/item','rm: OK');vm.command('rmdir /tmp/recycled','rmdir: OK')
-            for command,code in [('rmdir /disk',17),('rmdir /persist',17),('rmdir /run/pipe',1),('rmdir /dev/console',1),('rmdir /tmp/notes',1),('rmdir /tmp',7),('rmdir /tmp/missing',16),('rmdir /',1),('rmdir relative',1),('rmdir /tmp/../notes',1),('rmdir /tmp//notes',1),('rmdir /tmp/notes/',1),('rmdir /tmp/a /tmp/b',1),('rmdir "unterminated',1),('rmdir',1)]:
+            # This VM has a writable, nonempty /disk. Read-only refusal is
+            # checked separately by qemu_openat_test on read-only media.
+            for command,code in [('rmdir /disk',7),('rmdir /persist',17),('rmdir /run/pipe',1),('rmdir /dev/console',1),('rmdir /tmp/notes',1),('rmdir /tmp',7),('rmdir /tmp/missing',16),('rmdir /',1),('rmdir relative',1),('rmdir /tmp/../notes',1),('rmdir /tmp//notes',1),('rmdir /tmp/notes/',1),('rmdir /tmp/a /tmp/b',1),('rmdir "unterminated',1),('rmdir',1)]:
                 vm.command(command,'rmdir: failed code='+str(code))
             for _ in range(12):
                 vm.command('runat /tmp fileprobe.sfk','OPENAT APP PASSED');vm.command('runat /disk/etc readprobe.sfk','OPENAT APP PASSED')

@@ -1,15 +1,27 @@
 """Directory authority in real isolated apps, with mount and failure cleanup."""
 import hashlib
-from qemu_persist_test import VM, ROOT
+from qemu_persist_test import VM, ROOT, resource_files
 
 
 def run():
     disk = ROOT/'build/storage.img'
-    original = hashlib.sha256(disk.read_bytes()).digest()
+    source = disk.read_bytes()
+    original = hashlib.sha256(source).digest()
+    readme_size = len(resource_files(source, ('/etc/readme.txt',))['/etc/readme.txt'])
+    del source
     for iommu in (False, True):
         vm = VM(disk, 'openat-'+('modern' if iommu else 'legacy'), iommu=iommu, writable=False)
         try:
             vm.boot('STORAGE READY')
+            # The resource volume follows the disk grant. Check read-only policy
+            # here, where the VM explicitly denies writes on both transports.
+            vm.command('stat /disk/etc/readme.txt',
+                       f'stat: type=5 size={readme_size} offset=0 mode=1 flags=7')
+            vm.command('rm /disk/etc/readme.txt', 'rm: failed code=17')
+            vm.command('truncate /disk/etc/readme.txt 0', 'truncate: failed code=17')
+            vm.command('mkdir /disk/etc/new', 'mkdir: failed code=17')
+            vm.command('rmdir /disk', 'rmdir: failed code=17')
+            vm.command('cat /disk/etc/readme.txt', 'SpiritFoxOS read-only disk')
             vm.command('run fileprobe.sfk', 'sfexec: failed code=2')
             start = vm.send('runat /tmp fileprobe.sfk')
             vm.expect('OPENAT APP PASSED', start)

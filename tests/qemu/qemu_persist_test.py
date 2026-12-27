@@ -136,6 +136,18 @@ def unknown_completion(vm):
     print('ROOT UNKNOWN COMPLETION PRESERVED: '+vm.name,flush=True)
 
 
+CORE_RESOURCES = ('/etc/readme.txt', '/modules/disk-echo.sfmod',
+                  '/bin/diskhello.sfk', '/bin/pieprobe.sfk')
+
+
+def resource_files(data, paths=None):
+    """Read the FAT32 resource volume only. Missing required files fail the fixture."""
+    files, _ = mkfat.parse_volume(mkfat.disk_volume(data, 0))
+    if paths is None:
+        return files
+    return {path: files[path] for path in paths}
+
+
 def generation(disk):
     manifest = mkfat.read_manifest(mkfat.disk_volume(disk.read_bytes(), 1))
     assert manifest, 'missing FAT32 persist manifest'

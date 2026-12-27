@@ -1,14 +1,11 @@
 """IPC rejects oversized RPCs; later valid calls retain file/console isolation."""
-import struct
-from qemu_persist_test import VM,ROOT
+from qemu_persist_test import ROOT, VM, resource_files
 from mkpersist import create
 
 
 def run():
-    source=(ROOT/'build/persistent.img').read_bytes();files={}
-    for i in range(struct.unpack_from('<I',source,24)[0]):
-        name,off,size=struct.unpack_from('<64sQQ',source,512+i*128)
-        files[name.rstrip(b'\0').decode()]=source[off:off+size]
+    source = (ROOT / 'build/persistent.img').read_bytes()
+    files = resource_files(source)
     files['/etc/readme.txt']+=b'B'*768
     for iommu in (False,True):
         label='modern' if iommu else 'legacy';disk=ROOT/'build'/('file-rpc-'+label+'.img');disk.write_bytes(create(files))
