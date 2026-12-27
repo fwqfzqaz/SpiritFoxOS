@@ -1252,6 +1252,11 @@
     ],
     "integration": [
       {
+        "name": "integration.test_bootstrap",
+        "kind": "integration",
+        "script": "tests/integration/test_bootstrap.py"
+      },
+      {
         "name": "integration.test_packages",
         "kind": "integration",
         "script": "tests/integration/test_packages.py"

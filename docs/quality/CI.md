@@ -86,11 +86,11 @@ jobs:
 
 ## Linux 测试证据流水线
 
-源文件：[linux.yml](../../.github/workflows/linux.yml)。固定 `ubuntu-24.04`，push/PR 触发。安装 QEMU/OVMF 后并行运行宿主与四个 QEMU 分组，最后聚合发布证据；Linux 不再只跑宿主。
+源文件为 [linux.yml](../../.github/workflows/linux.yml)。push 和 PR 在 `ubuntu-24.04` 上并行运行宿主作业和四个 QEMU 分组，最后聚合发布证据。宿主作业用 `bootstrap.py --host-only` 准备编译依赖。各 QEMU 分组先安装 QEMU 和 OVMF，再运行默认的完整依赖检查。
 
 | job | 内容 |
 | --- | --- |
-| `host` | 构建 + 宿主/集成测试 + `fuzz.py --smoke`（60 秒覆盖引导 fuzz 门）+ `limits.py --host-only` 与入库基线比对 + `doc_lint.py`。 |
+| `host` | 构建、宿主和集成测试、每目标 20 秒的 smoke 检查、宿主指标和足迹基线比对、失败语义、隔离策略和文档校验。 |
 | `qemu` | matrix：`baseline` / `persistence` / `devices` / `system` 四组并行，各自构建并运行 `tools/test.py --group <组>`。 |
 | `evidence` | 下载全部 `build/results/*.json`，`tools/test.py --aggregate-only` 生成 `build/release-evidence.json` 与汇总。 |
 
@@ -105,7 +105,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: {python-version: '3.13'}
-      - run: python3 tools/bootstrap.py
+      - run: python3 tools/bootstrap.py --host-only
       - run: rustup target add x86_64-unknown-none x86_64-unknown-linux-gnu x86_64-pc-windows-gnu
       - run: python3 tools/test.py --host-only
       - run: python3 tools/fuzz.py --smoke
@@ -159,7 +159,7 @@ python3 tools/bootstrap.py
 rustup target add x86_64-unknown-none x86_64-unknown-linux-gnu x86_64-pc-windows-gnu
 python3 tools/test.py --host-only
 python3 tools/test.py --group baseline       # 单组 QEMU，可换 persistence/devices/system
-python3 tools/fuzz.py --smoke                # 60 秒覆盖引导 fuzz；长跑用 --seconds 600
+python3 tools/fuzz.py --smoke                # Linux CI 每目标 20 秒
 python3 tools/limits.py --host-only --json build/limits-pr.json
 python3 tools/limits_compare.py --current build/limits-pr.json
 python3 tools/doc_lint.py --check-generated
