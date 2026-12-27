@@ -3,6 +3,8 @@ on: [push, pull_request]
 jobs:
   prototype:
     runs-on: windows-latest
+    env:
+      PYTHONUTF8: '1'
     # Allow extra time for the full regression and release packaging on slower runners.
     timeout-minutes: 150
     steps:
@@ -22,6 +24,8 @@ jobs:
           name: spiritfoxos-test-results
           path: |
             build/*.log
+            build/results/
+            build/release-evidence.json
             build/test-results.json
             build/bundle.bin
             build/payload.S

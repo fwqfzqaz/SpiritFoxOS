@@ -81,7 +81,8 @@ def clean_stale(name):
 def run_captured(name, command, cwd=ROOT):
     started = time.monotonic()
     proc = subprocess.run(command, cwd=cwd, stdout=subprocess.PIPE,
-                          stderr=subprocess.STDOUT, text=True, errors='replace')
+                          stderr=subprocess.STDOUT, encoding='utf-8', errors='replace',
+                          env={**os.environ, 'PYTHONIOENCODING': 'utf-8'})
     elapsed = time.monotonic() - started
     log = evidence.log_path(name)
     log.parent.mkdir(parents=True, exist_ok=True)
@@ -131,14 +132,8 @@ def run_script(case):
     return exit_code == 0
 
 
-def aggregate_only(manifest):
-    expected = {case['name'] for case in all_cases(manifest)}
-    results = evidence.load_all()
+def write_release_evidence(expected, results, summary, failures):
     missing = sorted(expected - set(results))
-    failures = sorted(name for name, item in results.items() if item.get('passed') is not True)
-    summary = evidence.write_summary(results)
-    flake.write_report(evidence.RESULTS, ROOT / 'build' / 'flake-report.json',
-                       cases=expected)
     release = {
         'schema': 'spiritfoxos-release-evidence-v1',
         'generated': summary['generated'],
@@ -150,11 +145,24 @@ def aggregate_only(manifest):
     }
     (ROOT / 'build' / 'release-evidence.json').write_text(
         json.dumps(release, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
+    return release
+
+
+def aggregate_only(manifest):
+    expected = {case['name'] for case in all_cases(manifest)}
+    results = evidence.load_all()
+    summary = evidence.write_summary(results)
+    flake.write_report(evidence.RESULTS, ROOT / 'build' / 'flake-report.json',
+                       cases=expected)
+    release = write_release_evidence(expected, results, summary, summary['failures'])
     print(json.dumps({k: release[k] for k in ('complete', 'missing', 'failed')}, indent=2))
-    return 0 if not missing and not failures else 1
+    return 0 if release['complete'] and not release['failed'] else 1
 
 
 def main():
+    # A legacy Windows console may not represent text already saved in the UTF-8 log.
+    if hasattr(sys.stdout, 'reconfigure'):
+        sys.stdout.reconfigure(errors='backslashreplace')
     manifest = load_manifest()
     if args.list:
         for case in all_cases(manifest):
@@ -176,7 +184,8 @@ def main():
         subprocess.run([sys.executable, str(ROOT / 'tools' / 'build.py')], check=True)
 
     cases = selected_cases(manifest)
-    complete = {c['name'] for c in cases} == {c['name'] for c in all_cases(manifest)}
+    expected = {c['name'] for c in all_cases(manifest)}
+    complete = {c['name'] for c in cases} == expected
     if complete:
         # 完整套件从干净结果目录开始，避免历史证据混入发布门。
         shutil.rmtree(evidence.RESULTS, ignore_errors=True)
@@ -213,18 +222,23 @@ def main():
         case['name']: evidence.read_result(case['name']) for case in cases
         if evidence.read_result(case['name']) is not None}
     summary = evidence.write_summary(results)
+    failed = bool(failures)
     if complete:
-        result = release_report.build_report(started)
-        result['passed'] = not failures
-        result['evidence'] = summary
-        result['evidence_complete'] = True
-        (ROOT / 'build/test-results.json').write_text(
+        failures = sorted(set(failures) | set(summary['failures']))
+        release = write_release_evidence(expected, results, summary, failures)
+        failed = bool(failures or release['missing'])
+        # A failed VM may never write its detail file. Keep the actual case
+        # evidence, and invalidate an earlier green report before reading details.
+        path = ROOT / 'build/test-results.json'
+        result = {'passed': False, 'evidence_complete': False, 'evidence': summary,
+                  'failed': failures, 'missing': release['missing']}
+        path.write_text(
             json.dumps(result, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
-        release = {'schema': 'spiritfoxos-release-evidence-v1', 'generated': summary['generated'],
-                   'complete': True, 'missing': [], 'failed': failures,
-                   'summary': summary, 'results': results}
-        (ROOT / 'build/release-evidence.json').write_text(
-            json.dumps(release, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
+        if not failed:
+            result = release_report.build_report(started)
+            result.update(passed=True, evidence=summary, evidence_complete=True)
+            path.write_text(
+                json.dumps(result, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
         print(json.dumps(result, indent=2, ensure_ascii=False))
     else:
         (ROOT / 'build/test-results.partial.json').write_text(
@@ -235,7 +249,7 @@ def main():
     report = flake.write_report(evidence.RESULTS, ROOT / 'build' / 'flake-report.json',
                                 cases={case['name'] for case in cases})
     flake.record(report)
-    return 0 if not failures else 1
+    return 1 if failed else 0
 
 
 if __name__ == '__main__':

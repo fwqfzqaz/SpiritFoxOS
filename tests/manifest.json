@@ -1257,6 +1257,11 @@
         "script": "tests/integration/test_bootstrap.py"
       },
       {
+        "name": "integration.test_runner_evidence",
+        "kind": "integration",
+        "script": "tests/integration/test_runner_evidence.py"
+      },
+      {
         "name": "integration.test_packages",
         "kind": "integration",
         "script": "tests/integration/test_packages.py"

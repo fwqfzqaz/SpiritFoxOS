@@ -48,7 +48,9 @@ Python 3.13、Zig 0.13.0（`tools/bootstrap.py` 下载/校验）、rustup/Cargo 
 
 ## Windows prototype tests
 
-源文件：[windows.yml](../../.github/workflows/windows.yml)。`push` 与 `pull_request` 均触发，120分钟绝对上限；执行完整构建、宿主/集成/QEMU测试和发布门，最后无论成功失败都尝试上传已有产物。2026-11-18核实PR #38的Windows PR作业在90分钟硬上限被取消，尚在事务兼容VM中，没有该步骤断言失败；PR #36同日完整测试用时5217秒，原余量已不足以覆盖runner波动、准备和发布。调整总预算，单次VM期限、断言与完整测试清单不变，超时取消不能算测试通过。
+源文件为 [windows.yml](../../.github/workflows/windows.yml)。`push` 和 `pull_request` 都触发完整构建、宿主和集成测试、QEMU 测试及发布门。作业总时限为 150 分钟。单次 VM 的期限和断言不变，超时取消不能算测试通过。
+
+作业启用 Python UTF-8 模式。逐用例的原始输出和退出码保存在 `build/results/`。在完整运行中，如果用例失败或缺少证据，`build/release-evidence.json` 列出失败与缺失项，`build/test-results.json` 标记为未通过。只有所有用例结果齐全且均通过时，才读取详细的发布证据。旧的成功报告不能代替本次缺失的文件。
 
 ```yaml
 name: Windows prototype tests
@@ -56,7 +58,9 @@ on: [push, pull_request]
 jobs:
   prototype:
     runs-on: windows-latest
-    timeout-minutes: 120
+    timeout-minutes: 150
+    env:
+      PYTHONUTF8: '1'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -74,6 +78,8 @@ jobs:
           name: spiritfoxos-test-results
           path: |
             build/*.log
+            build/results/
+            build/release-evidence.json
             build/test-results.json
             build/bundle.bin
             build/payload.S
