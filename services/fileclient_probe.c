@@ -1,6 +1,7 @@
 #include "libsf.h"
 #include "arguments.h"
 #include "sf_file.h"
+#include "namespace.h"
 static int recovery_case(const SfBootArgs*a,SfFileClient*c,int64_t console,int64_t root,int64_t root_copy){
  int64_t file=sf_file_openat(c,(uint64_t)root,"notes",SF_OPEN_READ);if(file<=0)return 50;
  SfMessage m;sf_message(&m,OP_HELLO,1);if(sf_send(a->manager,&m))return 51;
@@ -69,7 +70,8 @@ long sf_main(const SfBootArgs*a,size_t bytes){
  if(e<0)return 46;
  if(listed<(int64_t)sizeof(second)&&seen!=expected)return 47;
  if(sf_file_enumerate_at(&c,root,0,entry,1)!=SF_NO_SPACE||sf_file_enumerate_at(&c,root,UINT32_MAX,entry,sizeof(entry))!=SF_INVALID||
-    sf_file_enumerate_at(&c,root,129,entry,sizeof(entry))!=SF_INVALID)return 48; /* SF_NS_NODE_MAX+1 */
+    sf_file_enumerate_at(&c,root,SF_NS_NODE_MAX,entry,sizeof(entry))!=0||
+    sf_file_enumerate_at(&c,root,SF_NS_NODE_MAX+1,entry,sizeof(entry))!=SF_INVALID)return 48;
  if(sf_file_enumerate_at(&c,file,0,entry,sizeof(entry))!=SF_INVALID)return 49;
  int64_t first=sf_file_enumerate_at(&c,root,0,entry,sizeof(entry));if(first<=0||first>listed||memcmp(entry,second,(size_t)first-1))return 45;
  if(sf_file_openat(&c,root,path,SF_OPEN_WRITE)!=SF_DENIED||sf_file_truncate(&c,file,0)!=SF_DENIED)return 18;
