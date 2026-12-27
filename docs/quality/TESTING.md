@@ -20,6 +20,14 @@
 - 无 `e2fsck` 时，`test_ext2_atomic` 仍逐前缀验证名字状态，`test_ext2_power`
   只读重挂载并遍历初始与完整回放镜像。两者均明确记录缺少外部检查，
   掉电中间态的修复与一致性验收需要安装 e2fsprogs。
+- FAT32 回归中，`qemu_openat_test` 使用只读设备核对资源卷属性及删除、建目录、
+  截断拒绝。可写设备上的 `qemu_stat_test` 和 `qemu_rmdir_test` 分别核对可写
+  挂载属性和非空挂载点的忙状态。两种设备均核对操作前后的镜像内容。
+- `qemu_truncate_test` 按当前 FAT32 目录定位笔记首个数据扇区，分别在数据写入和
+  第一次刷盘时注入 I/O 错误。两者都必须报告提交结果未知，并阻止继续访问。
+  前者在数据落盘前失败，重启后应能读回原内容。后者可能已经写入新长度，
+  而提交清单仍是旧版。此用例核对清单失配、无关文件不变、重启拒绝挂载及
+  笔记不可读。这里没有双副本回滚保证。
 - QEMU `python3 tests/qemu/qemu_persist_ext2_test.py` 通过：GPT FAT32(/disk) +
   ext2(/persist)，真实写入笔记、重启读回、`/disk` 分区未变化，分区
   `e2fsck -fn` 干净。legacy persist 的启动自检和 `/persist/notes` 写入/读回
