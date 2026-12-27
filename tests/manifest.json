@@ -752,7 +752,9 @@
           "services/fs_driver.c",
           "services/fat32.c",
           "services/fat_store.c",
-          "services/ext2.c"
+          "services/ext2.c",
+          "services/persist_volume.c",
+          "services/gpt.c"
         ],
         "crypto": true,
         "no_unused": true,
