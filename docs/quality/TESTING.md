@@ -12,8 +12,14 @@
 - `test_ext2_atomic` 对替换目标、跨目录移动和目录移动记录写序列，逐条回放
   359 个前缀；意图提交 flush 之前的任意前缀保留旧名字，之后的任意前缀必须
   恢复为新名字，随后 `e2fsck -fy` 修复、`-fn` 复查。`test_ext2_large` 使用
-  100 GiB 稀疏卷、100k 文件、多块组和 99 GiB 偏移；Windows 宿主因无可移植
-  稀疏文件 API 跳过该 100 GiB 夹具。
+  100 GiB 稀疏卷、100k 文件、多块组和 99 GiB 偏移。
+- Windows 宿主也运行容量用例。独立卷和 GPT 整盘超过 512 MiB 时，生成器先用
+  `FSCTL_SET_SPARSE` 设置并核验文件属性，再定位写入末字节。若宿主卷不支持
+  稀疏文件，生成器在扩容前报错。用例结束后删除容量测试镜像。
+  `integration.test_sparse_images` 核对小镜像字节和扩容失败路径。
+- 无 `e2fsck` 时，`test_ext2_atomic` 仍逐前缀验证名字状态，`test_ext2_power`
+  只读重挂载并遍历初始与完整回放镜像。两者均明确记录缺少外部检查，
+  掉电中间态的修复与一致性验收需要安装 e2fsprogs。
 - QEMU `python3 tests/qemu/qemu_persist_ext2_test.py` 通过：GPT FAT32(/disk) +
   ext2(/persist)，真实写入笔记、重启读回、`/disk` 分区未变化，分区
   `e2fsck -fn` 干净。legacy persist 的启动自检和 `/persist/notes` 写入/读回

@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "ext2_host.h"
 #include "fs_driver.h"
 #include "fat32.h"
 #include "gpt.h"
@@ -165,7 +166,7 @@ int main(void){
  CHECK(!sf_fs_unmount(&volume));
 
  /* 7. 工具一致性：mkdisk.py 生成镜像，驱动解析并挂载其分区。 */
- int status=system("python3 tools/package/mkdisk.py --out build/test-gpt.img --layout fat32:2M,fat32:2M --file 1:/etc/readme.txt=README.md");
+ int status=system(GPT_MKDISK "--out build/test-gpt.img --layout fat32:2M,fat32:2M --file 1:/etc/readme.txt=README.md");
  CHECK(status==0);
  FILE*image=fopen("build/test-gpt.img","rb");CHECK(image);
  size_t bytes=fread(media,1,sizeof(media),image);fclose(image);
@@ -188,7 +189,7 @@ int main(void){
  CHECK(!sf_persist_volume_bounds(&disk,1111,2222,&base,&sectors)&&base==1111&&sectors==2222);
  build_disk(16);media[512+16]^=0xFF;
  CHECK(sf_persist_volume_bounds(&disk,1111,2222,&base,&sectors)==SF_BAD_FORMAT);
- status=system("python3 tools/package/mkdisk.py --out build/test-gpt-ext2.img"
+ status=system(GPT_MKDISK "--out build/test-gpt-ext2.img"
   " --layout fat32:2M,ext2:2M --file 2:/boot/current=README.md");
  CHECK(status==0);
  image=fopen("build/test-gpt-ext2.img","rb");CHECK(image);

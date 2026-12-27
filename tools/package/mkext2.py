@@ -20,7 +20,9 @@ feature_incompat 只含 FILETYPE；ro_compat 置 LARGE_FILE 以允许 >2 GiB 文
 `--file` 与 `--dir` 均可重复；卷内路径必须是绝对路径。
 """
 import argparse
+import os
 import struct
+from contextlib import contextmanager
 from pathlib import Path
 
 BLOCK = 4096
@@ -133,20 +135,42 @@ class _OffsetSink:
         return None
 
 
-class _FileSink(_OffsetSink):
-    """大镜像按块 seek 写稀疏文件，未触及的块不占宿主磁盘。"""
+def _set_windows_sparse(file):
+    """扩展大文件前必须确认当前句柄支持稀疏分配，不能退回整盘填零。"""
+    import ctypes
+    import msvcrt
+    import stat
+    from ctypes import wintypes as win
 
-    def __init__(self, path, total):
-        path = Path(path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        file = open(path, 'wb')
-        file.truncate(total)
-        super().__init__(file, 0, total)
+    ioctl = ctypes.WinDLL('kernel32', use_last_error=True).DeviceIoControl
+    ioctl.argtypes = (win.HANDLE, win.DWORD, win.LPVOID, win.DWORD, win.LPVOID,
+                      win.DWORD, ctypes.POINTER(win.DWORD), win.LPVOID)
+    ioctl.restype = win.BOOL
+    returned = win.DWORD()
+    fsctl_set_sparse = 0x000900C4
+    handle = msvcrt.get_osfhandle(file.fileno())
+    if not ioctl(handle, fsctl_set_sparse, None, 0, None, 0, ctypes.byref(returned), None):
+        raise ctypes.WinError(ctypes.get_last_error())
+    if not os.fstat(file.fileno()).st_file_attributes & stat.FILE_ATTRIBUTE_SPARSE_FILE:
+        raise OSError('sparse file support required for large images')
 
-    def finish(self):
-        self.file.truncate(self.total)
-        self.file.close()
-        return None
+
+@contextmanager
+def image_file(path, total):
+    """为独立卷或 GPT 整盘创建按块写入的镜像，异常时也关闭句柄。"""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open('wb') as file:
+        if os.name == 'nt' and total > 512 * 1024 * 1024:
+            _set_windows_sparse(file)
+            # Windows CRT 扩展文件时可能逐段填零，即使文件已有稀疏标志。
+            file.seek(total - 1)
+            file.write(b'\0')
+        else:
+            file.truncate(total)
+        yield _OffsetSink(file, 0, total)
+        if file.seek(0, os.SEEK_END) != total:
+            raise OSError('unexpected output image size')
 
 
 class _Image:
@@ -491,7 +515,8 @@ def create_into(file, base_offset, size_mib, files, dirs=(), inodes=None,
 def create_image(path, size_mib, files, dirs=(), inodes=None, empty_files=0, empty_dir='/data'):
     """把镜像直接写入稀疏文件；适合 100 GiB 级验收镜像。"""
     total = int(size_mib) * 1024 * 1024
-    return _populate(size_mib, files, dirs, inodes, empty_files, empty_dir, _FileSink(path, total))
+    with image_file(path, total) as sink:
+        return _populate(size_mib, files, dirs, inodes, empty_files, empty_dir, sink)
 
 
 def main():

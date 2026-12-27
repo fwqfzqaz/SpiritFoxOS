@@ -1,5 +1,6 @@
-/* 需要 alarm/sigaction：在包含任何头之前声明 POSIX 接口。 */
+#ifndef _WIN32
 #define _POSIX_C_SOURCE 200809L
+#endif
 /* ext2 坏镜像加固测试（fuzz-lite）。
  *
  * 用 mkext2.py 生成一份含间接块的合法镜像，然后按固定 PRNG 种子做确定性的
@@ -8,12 +9,18 @@
  * 且返回值必须落在文档化的错误集合内。变异种子固定，失败可复现。
  *
  * 这是对 F7 fuzz/soak 的前置切片，覆盖驱动解析层与分配路径的边界。 */
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
 #include <setjmp.h>
 #include <signal.h>
+#include <unistd.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
+#include "ext2_host.h"
 #include "ext2.h"
 #include "fs_driver.h"
 
@@ -26,8 +33,9 @@ static uint8_t base[DISK_BYTES],disk[DISK_BYTES];
 static uint8_t pool_memory[256];
 static unsigned checks;
 static uint64_t wall=1700000000ull;
+#ifndef _WIN32
 static sigjmp_buf jump;
-static volatile sig_atomic_t timed_out;
+#endif
 
 #define CHECK(c) do{checks++;if(!(c)){fprintf(stderr,"EXT2 ROBUST FAIL line %d\n",__LINE__);exit(1);}}while(0)
 #define ALLOWED(r) ((r)==0||(r)==SF_NOT_FOUND||(r)==SF_INVALID||(r)==SF_BAD_FORMAT|| \
@@ -61,7 +69,15 @@ static uint32_t next_rand(void){
  rng_state=x;
  return x;
 }
-static void on_alarm(int sig){(void)sig;timed_out=1;siglongjmp(jump,1);}
+#ifdef _WIN32
+static VOID CALLBACK on_timeout(PVOID context,BOOLEAN fired){
+ (void)fired;
+ fprintf(stderr,"EXT2 ROBUST HANG case %u\n",(unsigned)(uintptr_t)context);
+ _Exit(1);
+}
+#else
+static void on_alarm(int sig){(void)sig;siglongjmp(jump,1);}
+#endif
 
 /* 变异体上跑一遍公开接口；只要求不崩溃、不挂死、错误码在集合内。 */
 static void exercise(void){
@@ -108,7 +124,7 @@ int main(void){
  f=fopen("build/test-ext2-robust.txt","wb");
  CHECK(f&&fwrite("robust",1,6,f)==6);
  fclose(f);
- int status=system("python3 tools/package/mkext2.py --out build/test-ext2-robust.img --size-mib 16"
+ int status=system(EXT2_MKFS "--out build/test-ext2-robust.img --size-mib 16"
   " --dir /etc --dir /boot"
   " --file /etc/hello.txt=build/test-ext2-robust.txt"
   " --file /boot/big.bin=build/test-ext2-robust.bin");
@@ -117,10 +133,12 @@ int main(void){
  CHECK(f&&fread(base,1,sizeof(base),f)==sizeof(base));
  fclose(f);
 
+#ifndef _WIN32
  struct sigaction sa;
  memset(&sa,0,sizeof(sa));
  sa.sa_handler=on_alarm;
- sigaction(SIGALRM,&sa,0);
+ CHECK(!sigaction(SIGALRM,&sa,0));
+#endif
 
  for(unsigned t=0;t<CASES;t++){
   memcpy(disk,base,sizeof(disk));
@@ -130,17 +148,25 @@ int main(void){
    uint64_t offset=next_rand()%2u?(1024u+next_rand()%3072u):(1024u+next_rand()%(1024u*1024u));
    disk[offset]^=(uint8_t)(1u<<(next_rand()%8u));
   }
-  timed_out=0;
-  alarm(2);
+#ifdef _WIN32
+  HANDLE timer;
+  CHECK(CreateTimerQueueTimer(&timer,NULL,on_timeout,(PVOID)(uintptr_t)t,2000,0,WT_EXECUTEONLYONCE));
+#else
   if(sigsetjmp(jump,1)){
    alarm(0);
    fprintf(stderr,"EXT2 ROBUST HANG case %u\n",t);
    return 1;
   }
+  alarm(2);
+#endif
   exercise();
+#ifdef _WIN32
+  /* 等待本例回调退出，避免上一例的超时落到下一例。 */
+  CHECK(DeleteTimerQueueTimer(NULL,timer,INVALID_HANDLE_VALUE));
+#else
   alarm(0);
+#endif
  }
- CHECK(!timed_out);
  printf("ext2 robust cases=%u checks=%u\n",(unsigned)CASES,checks);
  return 0;
 }

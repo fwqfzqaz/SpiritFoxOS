@@ -13,7 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/wait.h>
+#include "ext2_host.h"
 #include "ext2.h"
 #include "fs_driver.h"
 
@@ -33,11 +33,6 @@ static unsigned checks;
 static uint64_t wall=1700000000ull;
 
 #define CHECK(c) do{checks++;if(!(c)){fprintf(stderr,"EXT2 POWER FAIL line %d\n",__LINE__);exit(1);}}while(0)
-/* 执行命令并返回退出码；只调用一次，避免宏重复求值把 fsck 跑两遍。 */
-static int run(const char*cmd){
- int status=system(cmd);
- return status>=0?WEXITSTATUS(status):-1;
-}
 
 static int dev_read(void*context,uint64_t lba,uint8_t out[512]){
  (void)context;
@@ -115,7 +110,7 @@ int main(void){
  FILE*f=fopen("build/test-ext2-power.bin","wb");
  CHECK(f&&fwrite(payload,1,sizeof(payload),f)==sizeof(payload));
  fclose(f);
- int status=system("python3 tools/package/mkext2.py --out build/test-ext2-power.img --size-mib 16"
+ int status=system(EXT2_MKFS "--out build/test-ext2-power.img --size-mib 16"
   " --dir /etc"
   " --file /etc/hello.txt=build/test-ext2-power.bin");
  CHECK(status==0);
@@ -136,32 +131,31 @@ int main(void){
  CHECK(log_count>64&&log_count<LOG_CAP);
  printf("ext2 power: %u writes recorded\n",(unsigned)log_count);
 
- int have_fsck=system("command -v e2fsck >/dev/null 2>&1")==0;
+ int have_fsck=ext2_have_fsck();
  unsigned dirty_prefixes=0,repaired_prefixes=0;
  size_t step=log_count/SAMPLES?log_count/SAMPLES:1;
+ if(!have_fsck)step=log_count; /* Only the intact endpoints can be checked without repair. */
  for(size_t k=0;;k+=step){
   if(k>log_count)k=log_count;
   memcpy(disk,base,sizeof(disk));
   for(size_t i=0;i<k;i++)memcpy(disk+logrec[i].lba*512,logrec[i].data,512);
-  if(!have_fsck){
-   if(k==log_count)break;
-   continue;
+  if(have_fsck){
+   FILE*image=fopen("build/test-ext2-power.img","wb");
+   CHECK(image);
+   CHECK(fwrite(disk,1,sizeof(disk),image)==sizeof(disk));
+   fclose(image);
+   int dirty=EXT2_FSCK("-fn build/test-ext2-power.img");
+   if(dirty)dirty_prefixes++;
+   int repaired=EXT2_FSCK("-fy build/test-ext2-power.img");
+   if(repaired==1)repaired_prefixes++;
+   /* 0=本来就干净，1=已修复，2=需要重启后复查；其余视为不可修复。 */
+   CHECK(repaired==0||repaired==1||repaired==2);
+   int clean=EXT2_FSCK("-fn build/test-ext2-power.img");
+   CHECK(clean==0);
+   image=fopen("build/test-ext2-power.img","rb");
+   CHECK(image&&fread(disk,1,sizeof(disk),image)==sizeof(disk));
+   fclose(image);
   }
-  FILE*image=fopen("build/test-ext2-power.img","wb");
-  CHECK(image);
-  CHECK(fwrite(disk,1,sizeof(disk),image)==sizeof(disk));
-  fclose(image);
-  int dirty=run("e2fsck -fn build/test-ext2-power.img >/dev/null 2>&1");
-  if(dirty)dirty_prefixes++;
-  int repaired=run("e2fsck -fy build/test-ext2-power.img >/dev/null 2>&1");
-  if(repaired==1)repaired_prefixes++;
-  /* 0=本来就干净，1=已修复，2=需要重启后复查；其余视为不可修复。 */
-  CHECK(repaired==0||repaired==1||repaired==2);
-  int clean=run("e2fsck -fn build/test-ext2-power.img >/dev/null 2>&1");
-  CHECK(clean==0);
-  image=fopen("build/test-ext2-power.img","rb");
-  CHECK(image&&fread(disk,1,sizeof(disk),image)==sizeof(disk));
-  fclose(image);
   SfFsPool replay_pool;
   sf_fs_pool_init(&replay_pool,pool_memory,sizeof(pool_memory));
   SfFsDev rdev=device();
@@ -173,7 +167,7 @@ int main(void){
   CHECK(!sf_fs_unmount(&repaired_vol));
   if(k==log_count)break;
  }
- if(!have_fsck)printf("ext2 power: e2fsck not installed, skipping replay checks\n");
+ if(!have_fsck)printf("ext2 power: e2fsck unavailable, checked initial and complete replays only\n");
  else{
   /* 样本必须真的覆盖到崩溃中间态，否则这条用例没有证明力。 */
   CHECK(dirty_prefixes>0&&repaired_prefixes>0);

@@ -1262,6 +1262,11 @@
         "script": "tests/integration/test_runner_evidence.py"
       },
       {
+        "name": "integration.test_sparse_images",
+        "kind": "integration",
+        "script": "tests/integration/test_sparse_images.py"
+      },
+      {
         "name": "integration.test_packages",
         "kind": "integration",
         "script": "tests/integration/test_packages.py"

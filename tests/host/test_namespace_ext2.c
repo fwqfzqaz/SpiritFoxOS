@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "ext2_host.h"
 #include "fs_driver.h"
 #include "ext2.h"
 #include "namespace_runtime.h"
@@ -56,7 +57,7 @@ static int dump_image(void){
 }
 int main(void){
  /* 1. 用构建器生成 16 MiB ext2 镜像并读入内存设备。 */
- int status=system("python3 tools/package/mkext2.py --out build/test-ns-ext2.img --size-mib 16 --dir /seed");
+ int status=system(EXT2_MKFS "--out build/test-ns-ext2.img --size-mib 16 --dir /seed");
  CHECK(status==0);
  FILE*image=fopen("build/test-ns-ext2.img","rb");CHECK(image);
  CHECK(fread(store,1,sizeof(store),image)==sizeof(store));
@@ -138,8 +139,8 @@ int main(void){
 
  /* 9. 命名空间驱动的写入也必须通过 e2fsck（无 e2fsprogs 时跳过）。 */
  CHECK(!dump_image());
- if(system("command -v e2fsck >/dev/null 2>&1")==0){
-  CHECK(system("e2fsck -fn build/test-ns-ext2.img >/dev/null 2>&1")==0);
+ if(ext2_have_fsck()){
+  CHECK(EXT2_FSCK("-fn build/test-ns-ext2.img")==0);
  }else printf("ns ext2: e2fsck not installed, skipping consistency check\n");
  CHECK(!sf_fs_unmount(&view));
  printf("Namespace ext2 directory tests passed: %u assertions\n",checks);return 0;

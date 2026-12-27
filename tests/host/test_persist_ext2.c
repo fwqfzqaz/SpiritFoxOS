@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "ext2_host.h"
 #include "fs_driver.h"
 #include "fat_store.h"
 
@@ -28,7 +29,7 @@ static int dump(void){
  return fclose(f);
 }
 int main(void){
- int status=system("python3 tools/package/mkext2.py --out build/test-persist-ext2.img --size-mib 16 --dir /seed");
+ int status=system(EXT2_MKFS "--out build/test-persist-ext2.img --size-mib 16 --dir /seed");
  CHECK(status==0);
  FILE*image=fopen("build/test-persist-ext2.img","rb");CHECK(image);
  CHECK(fread(store,1,sizeof(store),image)==sizeof(store));fclose(image);
@@ -51,8 +52,8 @@ int main(void){
  CHECK(!sf_fs_flush(&volume));
  CHECK(!sf_fs_unmount(&volume));
  CHECK(!dump());
- if(system("command -v e2fsck >/dev/null 2>&1")==0){
-  CHECK(system("e2fsck -fn build/test-persist-ext2.img >/dev/null 2>&1")==0);
+ if(ext2_have_fsck()){
+  CHECK(EXT2_FSCK("-fn build/test-persist-ext2.img")==0);
  }else printf("persist ext2: e2fsck not installed, skipping consistency check\n");
  /* 重挂载验证代次、数据与下一次提交。 */
  sf_fs_pool_init(&pool,pool_memory,sizeof(pool_memory));

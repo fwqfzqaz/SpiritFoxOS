@@ -7,7 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/wait.h>
+#include "ext2_host.h"
 #include "ext2.h"
 #include "fs_driver.h"
 
@@ -25,7 +25,6 @@ static unsigned checks;
 static uint64_t wall=1700000000ull;
 
 #define CHECK(c) do{checks++;if(!(c)){fprintf(stderr,"EXT2 ATOMIC FAIL line %d\n",__LINE__);exit(1);}}while(0)
-static int run(const char*cmd){int status=system(cmd);return status>=0?WEXITSTATUS(status):-1;}
 static int dev_read(void*c,uint64_t lba,uint8_t out[512]){
  (void)c;if(lba>=DISK_SECTORS)return SF_INVALID;memcpy(out,disk+lba*512,512);return 0;
 }
@@ -88,14 +87,14 @@ int main(void){
  f=fopen("build/test-ext2-atomic-b.txt","wb");CHECK(f&&fwrite(beta,1,strlen(beta),f)==strlen(beta));fclose(f);
  f=fopen("build/test-ext2-atomic-x.txt","wb");CHECK(f&&fwrite(cross,1,strlen(cross),f)==strlen(cross));fclose(f);
  f=fopen("build/test-ext2-atomic-c.txt","wb");CHECK(f&&fwrite(child,1,strlen(child),f)==strlen(child));fclose(f);
- int status=system("python3 tools/package/mkext2.py --out build/test-ext2-atomic-fixture.img --size-mib 16"
+ int status=system(EXT2_MKFS "--out build/test-ext2-atomic-fixture.img --size-mib 16"
   " --file /a=build/test-ext2-atomic-a.txt --file /b=build/test-ext2-atomic-b.txt"
   " --file /d1/x=build/test-ext2-atomic-x.txt --dir /d2 --dir /m"
   " --file /m/child=build/test-ext2-atomic-c.txt");
  CHECK(status==0);
  f=fopen("build/test-ext2-atomic-fixture.img","rb");CHECK(f&&fread(base,1,sizeof(base),f)==sizeof(base));fclose(f);
  records=malloc(sizeof(WriteRec)*LOG_CAP);CHECK(records);
- int have_fsck=system("command -v e2fsck >/dev/null 2>&1")==0;
+ int have_fsck=ext2_have_fsck();
  for(unsigned ci=0;ci<sizeof(cases)/sizeof(cases[0]);ci++){
   const Case*c=&cases[ci];
   memcpy(disk,base,sizeof(disk));log_count=0;first_flush=0;logrec=records;
@@ -121,11 +120,11 @@ int main(void){
    CHECK(!sf_fs_unmount(&rv));
    if(have_fsck){
     dump();
-    if(run("e2fsck -fn build/test-ext2-atomic.img >/dev/null 2>&1")){
+    if(EXT2_FSCK("-fn build/test-ext2-atomic.img")){
      dirty++;
-     int repaired_code=run("e2fsck -fy build/test-ext2-atomic.img >/dev/null 2>&1");
+     int repaired_code=EXT2_FSCK("-fy build/test-ext2-atomic.img");
      CHECK(repaired_code>=0&&repaired_code<=2);
-     CHECK(run("e2fsck -fn build/test-ext2-atomic.img >/dev/null 2>&1")==0);
+     CHECK(EXT2_FSCK("-fn build/test-ext2-atomic.img")==0);
      repaired++;
      FILE*back=fopen("build/test-ext2-atomic.img","rb");
      CHECK(back&&fread(disk,1,sizeof(disk),back)==sizeof(disk));
@@ -138,7 +137,9 @@ int main(void){
     }
    }
   }
-  printf("ext2 atomic case %u: %zu write prefixes replayed, %u dirty, %u repaired\n",ci+1,total,dirty,repaired);
+  printf("ext2 atomic case %u: %zu write prefixes replayed",ci+1,total);
+  if(have_fsck)printf(", %u dirty, %u repaired\n",dirty,repaired);
+  else printf(", e2fsck unavailable\n");
  }
  printf("ext2 atomic checks=%u\n",checks);
  return 0;
