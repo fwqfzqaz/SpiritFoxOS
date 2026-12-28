@@ -44,8 +44,8 @@ args = parser.parse_args()
 
 
 def load_manifest():
-    data = json.loads(MANIFEST.read_text(encoding='utf-8'))
-    if data.get('schema') != 'spiritfoxos-test-manifest-v1':
+    data = json.loads(MANIFEST.read_text(encoding='utf-8'), object_pairs_hook=evidence.unique_object)
+    if not isinstance(data, dict) or data.get('schema') != 'spiritfoxos-test-manifest-v1':
         raise SystemExit('unsupported test manifest schema in ' + str(MANIFEST))
     return data
 
@@ -53,6 +53,28 @@ def load_manifest():
 def all_cases(manifest):
     groups = manifest['groups']
     return [*groups['host'], *groups['integration'], *groups['qemu']]
+
+
+def case_types(manifest):
+    """Bind each unique case to its declared manifest section and QEMU group."""
+    groups = manifest.get('groups') if isinstance(manifest, dict) else None
+    if not isinstance(groups, dict) or set(groups) != {'host', 'integration', 'qemu'}:
+        raise ValueError('test manifest must declare host, integration and qemu')
+    types = {}
+    for kind, rows in groups.items():
+        if not isinstance(rows, list):
+            raise ValueError('test manifest section is not an array: ' + kind)
+        for row in rows:
+            name = row.get('name') if isinstance(row, dict) else None
+            if not isinstance(name, str) or not name or name in types:
+                raise ValueError('missing or duplicate manifest case: ' + str(name))
+            group = row.get('group')
+            if row.get('kind') != kind or group not in (QEMU_GROUPS if kind == 'qemu' else (None,)):
+                raise ValueError('invalid manifest kind/group: ' + name)
+            types[name] = (kind, group)
+    if not types:
+        raise ValueError('empty test manifest')
+    return types
 
 
 def selected_cases(manifest):
@@ -126,18 +148,23 @@ def run_script(case):
     command = [sys.executable, case['script'], *case.get('args', [])]
     exit_code, elapsed, output = run_captured(name, command)
     print_tail(name, output)
+    skipped = evidence.optional_skip(name, case['kind'], case.get('group'), exit_code)
     evidence.write_result(name, kind=case['kind'], group=case.get('group'),
                           passed=exit_code == 0, exit_code=exit_code, command=command,
+                          evidence={'skipped': True, 'reason': 'optional DOOM disk missing'} if skipped else None,
                           duration_s=elapsed, log=evidence.log_path(name).relative_to(ROOT).as_posix())
-    return exit_code == 0
+    return exit_code == 0 or skipped
 
 
 def write_release_evidence(expected, results, summary, failures):
     missing = sorted(expected - set(results))
+    unexpected = sorted(set(results) - expected)
     release = {
         'schema': 'spiritfoxos-release-evidence-v1',
         'generated': summary['generated'],
-        'complete': not missing,
+        'complete': not missing and not unexpected,
+        'unexpected': unexpected,
+        'coverage_complete': not (failures or missing or unexpected) and summary['passed'] == len(expected),
         'missing': missing,
         'failed': failures,
         'summary': summary,
@@ -148,14 +175,16 @@ def write_release_evidence(expected, results, summary, failures):
     return release
 
 
-def aggregate_only(manifest):
-    expected = {case['name'] for case in all_cases(manifest)}
+def aggregate_only(manifest, types=None):
+    types = case_types(manifest) if types is None else types
+    expected = set(types)
     results = evidence.load_all()
-    summary = evidence.write_summary(results)
+    summary = evidence.write_summary(results, active={e['case']: e for e in flake.active_entries()},
+                                     expected=types)
     flake.write_report(evidence.RESULTS, ROOT / 'build' / 'flake-report.json',
-                       cases=expected)
+                       cases=expected, summary=summary)
     release = write_release_evidence(expected, results, summary, summary['failures'])
-    print(json.dumps({k: release[k] for k in ('complete', 'missing', 'failed')}, indent=2))
+    print(json.dumps({k: release[k] for k in ('complete', 'coverage_complete', 'missing', 'unexpected', 'failed')}, indent=2))
     return 0 if release['complete'] and not release['failed'] else 1
 
 
@@ -164,12 +193,21 @@ def main():
     if hasattr(sys.stdout, 'reconfigure'):
         sys.stdout.reconfigure(errors='backslashreplace')
     manifest = load_manifest()
+    try:
+        types = case_types(manifest)
+    except ValueError as exc:
+        print('invalid test manifest: ' + str(exc), file=sys.stderr)
+        return 1
     if args.list:
         for case in all_cases(manifest):
             print(case['name'] + '\t' + case['kind'] + '\t' + str(case.get('group') or ''))
         return 0
     if args.aggregate_only:
-        return aggregate_only(manifest)
+        return aggregate_only(manifest, types)
+    unknown = sorted(set(args.only or ()) - set(types))
+    if unknown:
+        print('unknown test case: ' + ', '.join(unknown), file=sys.stderr)
+        return 1
 
     started = time.time()
     # Trust-policy scenarios rebuild and restore images through nested
@@ -184,7 +222,7 @@ def main():
         subprocess.run([sys.executable, str(ROOT / 'tools' / 'build.py')], check=True)
 
     cases = selected_cases(manifest)
-    expected = {c['name'] for c in all_cases(manifest)}
+    expected = set(types)
     complete = {c['name'] for c in cases} == expected
     if complete:
         # 完整套件从干净结果目录开始，避免历史证据混入发布门。
@@ -198,7 +236,7 @@ def main():
             print('=== ' + case['name'] + ' === quarantined until ' + entry['due']
                   + ' (' + entry['owner'] + ')', flush=True)
             evidence.write_result(case['name'], kind=case['kind'], group=case.get('group'),
-                                  passed=True, exit_code=0,
+                                  passed=False, exit_code=None,
                                   command=case.get('script') or case.get('sources'),
                                   evidence={'quarantined': True, 'owner': entry['owner'],
                                             'due': entry['due'], 'reason': entry['reason']})
@@ -219,24 +257,26 @@ def main():
             failures.append(case['name'])
 
     results = evidence.load_all() if complete else {
-        case['name']: evidence.read_result(case['name']) for case in cases
-        if evidence.read_result(case['name']) is not None}
-    summary = evidence.write_summary(results)
-    failed = bool(failures)
+        case['name']: evidence.read_result(case['name']) for case in cases}
+    summary = evidence.write_summary(results, active=quarantine, expected=types)
+    failed = bool(failures or summary['failures'])
     if complete:
         failures = sorted(set(failures) | set(summary['failures']))
         release = write_release_evidence(expected, results, summary, failures)
-        failed = bool(failures or release['missing'])
+        failed = bool(failures or not release['complete'])
         # A failed VM may never write its detail file. Keep the actual case
         # evidence, and invalidate an earlier green report before reading details.
         path = ROOT / 'build/test-results.json'
         result = {'passed': False, 'evidence_complete': False, 'evidence': summary,
-                  'failed': failures, 'missing': release['missing']}
+                  'failed': failures, 'missing': release['missing'], 'unexpected': release['unexpected'],
+                  'coverage_complete': False, 'quarantined': summary['quarantined_cases']}
         path.write_text(
             json.dumps(result, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
-        if not failed:
+        # A quarantined required case has no current-run measurements for the release report.
+        if not failed and not summary['quarantined']:
             result = release_report.build_report(started)
-            result.update(passed=True, evidence=summary, evidence_complete=True)
+            result.update(passed=True, evidence=summary, evidence_complete=True,
+                          coverage_complete=release['coverage_complete'])
             path.write_text(
                 json.dumps(result, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
         print(json.dumps(result, indent=2, ensure_ascii=False))
@@ -245,9 +285,10 @@ def main():
             json.dumps(summary, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
         print(json.dumps({'partial': True, 'selected': len(cases),
                           'passed': summary['passed'], 'failed': summary['failed'],
+                          'skipped': summary['skipped_cases'], 'quarantined': summary['quarantined_cases'],
                           'failures': summary['failures']}, indent=2))
     report = flake.write_report(evidence.RESULTS, ROOT / 'build' / 'flake-report.json',
-                                cases={case['name'] for case in cases})
+                                cases={case['name'] for case in cases}, summary=summary)
     flake.record(report)
     return 1 if failed else 0
 

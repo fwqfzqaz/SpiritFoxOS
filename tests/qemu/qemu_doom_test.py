@@ -346,4 +346,6 @@ if __name__ == '__main__':
     parser.add_argument('--runs', type=int, default=3, help='连续 timedemo 次数（默认 3）')
     parser.add_argument('--benchmark', action='store_true', help='单次运行并输出指标（limits.py 使用）')
     args = parser.parse_args()
-    main(runs=1 if args.benchmark else args.runs, benchmark=args.benchmark)
+    metrics = main(runs=1 if args.benchmark else args.runs, benchmark=args.benchmark)
+    if metrics.get('skipped') is True:
+        raise SystemExit(77)  # optional disk absent; no guest assertion ran

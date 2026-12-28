@@ -63,14 +63,14 @@ def write_result(name, *, kind, passed, exit_code=0, command=None, group=None,
         'name': name,
         'kind': kind,
         'group': group,
-        'passed': bool(passed),
-        'exit_code': int(exit_code),
+        'passed': passed,
+        'exit_code': exit_code,
         'command': command,
         'duration_s': round(float(duration_s or 0.0), 2),
         'finished': time.strftime('%Y-%m-%dT%H:%M:%S%z'),
         'log': log,
         'artifacts': artifacts or {},
-        'evidence': evidence or {},
+        'evidence': {} if evidence is None else evidence,
     }
     target = result_path(name, directory)
     tmp = target.with_suffix('.json.tmp')
@@ -79,44 +79,81 @@ def write_result(name, *, kind, passed, exit_code=0, command=None, group=None,
     return data
 
 
+def unique_object(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError('duplicate JSON field')
+    return result
+
+
 def read_result(name, directory=None):
     path = result_path(name, directory)
-    if not path.is_file():
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=unique_object)
+        if not isinstance(data, dict) or data.get('schema') != SCHEMA or data.get('name') != name:
+            raise ValueError('case schema/name differs from file identity')
+        return data
+    except FileNotFoundError:
         return None
-    return json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError) as exc:
+        return {'schema': SCHEMA, 'name': name, 'kind': 'unknown', 'passed': False,
+                'error': 'unreadable evidence: ' + str(exc)}
 
 
 def load_all(directory=None):
-    """读取结果目录，返回 `name -> result`。损坏文件按失败证据保留。"""
+    """Index every member by its filename; corrupt members remain visible failures."""
     directory = Path(directory or RESULTS)
-    results = {}
-    if not directory.is_dir():
-        return results
-    for path in sorted(directory.glob('*.json')):
-        if path.name == 'summary.json':
-            continue
-        try:
-            data = json.loads(path.read_text(encoding='utf-8'))
-        except (OSError, ValueError) as exc:
-            data = {'schema': SCHEMA, 'name': path.stem, 'kind': 'unknown',
-                    'passed': False, 'error': 'unreadable evidence: ' + str(exc)}
-        results[data.get('name') or path.stem] = data
-    return results
+    return {p.stem: read_result(p.stem, directory) for p in sorted(directory.glob('*.json'))
+            if p.name != 'summary.json'}
 
 
-def summarize(results):
-    cases = {name: {'kind': r.get('kind'), 'group': r.get('group'),
-                    'passed': r.get('passed') is True,
-                    'duration_s': r.get('duration_s')}
-             for name, r in sorted(results.items())}
-    failures = sorted(name for name, item in cases.items() if not item['passed'])
-    quarantined = sorted(name for name, r in results.items()
-                         if (r.get('evidence') or {}).get('quarantined'))
+def optional_skip(name, kind, group, code):
+    return type(code) is int and (name, kind, group, code) == ('qemu_doom_test', 'qemu', 'devices', 77)
+
+
+def _case_status(name, row, entry, expected):
+    meta = row.get('evidence')
+    kind, group, code = row.get('kind'), row.get('group'), row.get('exit_code')
+    if (row.get('schema') != SCHEMA or row.get('name') != name or 'group' not in row
+            or 'exit_code' not in row or not isinstance(meta, dict)
+            or ('artifacts' in row and not isinstance(row['artifacts'], dict))
+            or 'error' in row or 'error' in meta
+            or (expected is not None and expected.get(name) != (kind, group))):
+        return 'failed'
+    skipped, held = meta.get('skipped', False), meta.get('quarantined', False)
+    if type(skipped) is not bool or type(held) is not bool or (skipped and held):
+        return 'failed'
+    if held or entry is not None:
+        if (held and entry and row.get('passed') is False and code is None
+                and all(isinstance(entry.get(k), str) and entry[k] and meta.get(k) == entry[k]
+                        for k in ('owner', 'due', 'reason'))):
+            return 'quarantined'
+    elif skipped:
+        if row.get('passed') is False and optional_skip(name, kind, group, code):
+            return 'skipped'
+    elif row.get('passed') is True and type(code) is int and code == 0:
+        return 'passed'
+    return 'failed'
+
+
+def summarize(results, active=None, expected=None):
+    cases = {}
+    for name, row in sorted(results.items()):
+        row = row if isinstance(row, dict) else {}
+        kind, group = row.get('kind'), row.get('group')
+        status = _case_status(name, row, (active or {}).get(name), expected)
+        cases[name] = {'kind': kind, 'group': group, 'passed': status == 'passed',
+                       'status': status, 'duration_s': row.get('duration_s')}
+    failures = [n for n, r in cases.items() if r['status'] == 'failed']
+    skipped = [n for n, r in cases.items() if r['status'] == 'skipped']
+    quarantined = [n for n, r in cases.items() if r['status'] == 'quarantined']
     return {
         'schema': 'spiritfoxos-test-summary-v1',
         'generated': time.strftime('%Y-%m-%dT%H:%M:%S%z'),
         'total': len(cases),
-        'passed': len(cases) - len(failures),
+        'passed': sum(r['passed'] for r in cases.values()),
+        'skipped': len(skipped),
+        'skipped_cases': skipped,
         'failed': len(failures),
         'failures': failures,
         'quarantined': len(quarantined),
@@ -125,10 +162,10 @@ def summarize(results):
     }
 
 
-def write_summary(results=None, directory=None):
+def write_summary(results=None, directory=None, active=None, expected=None):
     directory = Path(directory or RESULTS)
     results = load_all(directory) if results is None else results
-    summary = summarize(results)
+    summary = summarize(results, active, expected)
     target = directory / 'summary.json'
     target.write_text(json.dumps(summary, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
     return summary

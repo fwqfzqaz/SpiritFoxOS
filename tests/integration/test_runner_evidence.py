@@ -29,6 +29,7 @@ class RunnerEvidence(unittest.TestCase):
         self.runner.ROOT = self.root
         self.enterContext(patch.object(self.runner.evidence, 'RESULTS', self.build / 'results'))
         self.enterContext(patch.object(self.runner.flake, 'active_entries', return_value=[]))
+        self.enterContext(patch.object(self.runner.flake, 'overdue_entries', return_value=[]))
         self.enterContext(patch.object(self.runner.flake, 'record'))
         self.report = self.enterContext(patch.object(self.runner.release_report, 'build_report',
                                                      return_value={'detail': 'complete'}))
@@ -112,6 +113,100 @@ class RunnerEvidence(unittest.TestCase):
             record.write_text(json.dumps({**row, field: value}))
             with self.assertRaises(ValueError):
                 count()
+
+    def only_script(self, name, kind, group):
+        case = {'name': name, 'kind': kind, 'group': group, 'script': str(self.child)}
+        groups = {k: [case] if k == kind else [] for k in ('host', 'integration', 'qemu')}
+        self.runner.load_manifest = lambda: {'groups': groups}
+
+    def test_only_optional_doom_devices_exit_77_skips(self):
+        doom = 'qemu_doom_test'
+        for name, kind, group, code, status in (
+            (doom, 'qemu', 'devices', 77, 'skipped'),
+            (doom, 'qemu', 'devices', 0, 'passed'),
+            (doom, 'qemu', 'devices', 1, 'failed'),
+            (doom, 'qemu', 'system', 77, 'failed'),
+            (doom, 'integration', None, 77, 'failed'),
+            ('qemu_other', 'qemu', 'devices', 77, 'failed'),
+        ):
+            with self.subTest(name=name, kind=kind, group=group, code=code):
+                self.only_script(name, kind, group)
+                self.assertEqual(self.execute(f'raise SystemExit({code})'), int(status == 'failed'))
+                release = self.read('release-evidence.json')
+                row, summary = release['results'][name], release['summary']
+                self.assertEqual(row['exit_code'], code)
+                self.assertIs(row['passed'], status == 'passed')
+                self.assertEqual(summary['cases'][name]['status'], status)
+                self.assertEqual(summary['passed'], int(status == 'passed'))
+                self.assertIs(release['coverage_complete'], status == 'passed')
+
+    def test_active_quarantine_is_visible_without_passing(self):
+        name = 'integration.example'
+        self.runner.flake.active_entries.return_value = [
+            {'case': name, 'owner': 'team', 'due': '2099-01-01', 'reason': 'fixture'}]
+        with patch.object(self.runner, 'run_script') as run:
+            self.execute('')
+            run.assert_not_called()
+        release = self.read('release-evidence.json')
+        self.assertIsNone(release['results'][name]['exit_code'])
+        self.assertIs(release['results'][name]['passed'], False)
+        self.assertEqual(release['summary']['quarantined_cases'], [name])
+        self.assertEqual(release['summary']['passed'], 0)
+        self.assertIs(release['coverage_complete'], False)
+        self.assertIs(self.read('test-results.json')['passed'], False)
+        self.report.assert_not_called()
+
+    def test_reject_unknown_filter_and_duplicate_manifest_entry_before_launch(self):
+        with patch.object(self.runner, 'run_script') as run, contextlib.redirect_stderr(io.StringIO()):
+            self.runner.args.only = ['integration.example', 'integration.typo']
+            self.assertEqual(self.execute(''), 1)
+            self.runner.args.only = None
+            manifest = self.runner.load_manifest()
+            cases = manifest['groups']['integration']
+            cases.append(dict(cases[0]))
+            self.runner.load_manifest = lambda: manifest
+            self.assertEqual(self.execute(''), 1)
+            run.assert_not_called()
+
+    def test_aggregate_rejects_ambiguous_status_fields(self):
+        self.runner.args.aggregate_only = True
+        ev = self.runner.evidence
+        name = 'integration.example'
+        path = ev.result_path(name)
+        row = ev.write_result(name, kind='integration', passed=True)
+        for change in ({'exit_code': False}, {'passed': 1}, {'evidence': []},
+                       {'evidence': {'skipped': True, 'quarantined': True}}):
+            with self.subTest(change=change):
+                path.write_text(json.dumps({**row, **change}), encoding='utf-8')
+                self.assertEqual(self.execute(''), 1)
+        path.write_text('{"passed": false, ' + json.dumps(row)[1:], encoding='utf-8')
+        self.assertEqual(self.execute(''), 1)
+
+    def test_aggregate_rejects_filename_alias_and_unexpected_member(self):
+        self.runner.args.aggregate_only = True
+        ev = self.runner.evidence
+        name = 'integration.example'
+        ev.write_result(name, kind='integration', passed=True)
+        self.assertEqual(self.execute(''), 0)
+        path, alias = ev.result_path(name), ev.result_path('alias')
+        path.rename(alias)  # Only the filename changes; the row still claims the expected name.
+        self.assertEqual(self.execute(''), 1)
+        alias.rename(path)
+        ev.write_result('extra', kind='integration', passed=True)
+        self.assertEqual(self.execute(''), 1)
+        self.assertEqual(self.read('release-evidence.json')['unexpected'], ['extra'])
+
+    def test_aggregate_requires_manifest_kind_and_group(self):
+        self.runner.args.aggregate_only = True
+        for kind, group, other_kind, other_group in (
+            ('integration', None, 'host', None), ('qemu', 'devices', 'qemu', 'baseline'),
+        ):
+            with self.subTest(kind=kind, group=group):
+                self.only_script('same_case', kind, group)
+                for actual_kind, actual_group, rc in ((kind, group, 0), (other_kind, other_group, 1)):
+                    self.runner.evidence.write_result('same_case', kind=actual_kind, group=actual_group,
+                                                      passed=True)
+                    self.assertEqual(self.execute(''), rc)
 
     def test_aggregate_only_propagates_failed_result(self):
         self.runner.args.aggregate_only = True

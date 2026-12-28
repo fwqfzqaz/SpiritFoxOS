@@ -19,6 +19,8 @@ import json
 import sys
 from pathlib import Path
 
+import evidence
+
 ROOT = Path(__file__).resolve().parents[1]
 CATALOG = ROOT / 'tests' / 'flake-quarantine.json'
 MANIFEST = ROOT / 'tests' / 'manifest.json'
@@ -89,25 +91,16 @@ def overdue_entries(day=None):
     return split_entries(load()['entries'], day)[1]
 
 
-def write_report(results_dir, path, day=None, cases=None):
+def write_report(results_dir, path, day=None, cases=None, *, summary=None):
     day = day or today()
-    results = {}
-    directory = Path(results_dir)
-    if directory.is_dir():
-        for item in sorted(directory.glob('*.json')):
-            if item.name == 'summary.json':
-                continue
-            try:
-                data = json.loads(item.read_text(encoding='utf-8'))
-            except (OSError, ValueError):
-                continue
-            name = data.get('name') or item.stem
-            if cases is not None and name not in cases:
-                continue
-            results[name] = data
-    quarantined = sorted(name for name, result in results.items()
-                         if (result.get('evidence') or {}).get('quarantined'))
-    total = len(results)
+    active = active_entries(day)
+    if summary is None:
+        summary = evidence.summarize(evidence.load_all(results_dir),
+                                     {entry['case']: entry for entry in active})
+    members = summary['cases']
+    names = set(members) if cases is None else set(members).intersection(cases)
+    quarantined = sorted(name for name in names if members[name]['status'] == 'quarantined')
+    total = len(names)
     report = {
         'schema': 'spiritfoxos-flake-report-v1',
         'generated': day.isoformat(),
@@ -115,7 +108,7 @@ def write_report(results_dir, path, day=None, cases=None):
         'quarantined': len(quarantined),
         'quarantined_cases': quarantined,
         'flake_rate': round(len(quarantined) / total, 4) if total else 0.0,
-        'active': active_entries(day),
+        'active': active,
         'overdue': overdue_entries(day),
     }
     target = Path(path)

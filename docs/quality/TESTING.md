@@ -59,6 +59,16 @@
 
 ## 失败语义目录与 QEMU 确定性（R8）
 
+- `build/release-evidence.json` 的 `complete` 表示用例记录与清单的成员一致。
+  `coverage_complete` 还要求每个用例实际通过。聚合时核对文件名、用例名、
+  类型和分组，拒绝重复字段与相互矛盾的结果。只选部分用例时，未知名称会在
+  构建前报错。Linux 的 `qemu-host` 和四组 QEMU 产物只上传同一层级的用例
+  记录和日志，宿主诊断另存为 `host-diagnostics`。
+- 本地需要完整图形覆盖时，在构建前执行 `python3 tools/doom_asset.py --fetch`。
+  只有 devices 组的 `qemu_doom_test` 缺少可选镜像时用退出码 77 表示跳过。
+  Windows 发布作业先获取并校验 WAD，发布包不包含该资源。跳过与隔离单列，
+  都不计入通过数。隔离中的用例不能提供本次发布所需的实测结果。
+
 - `fox lint failure`（`python3 tools/failure_semantics.py --check`）校验
   `SYS_*`/`OP_*` 是否全部在 `tests/failure-semantics.json` 登记，并核对错误码、
   常量、测试名与包清单导入/导出上限；生成表位于
