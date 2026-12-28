@@ -155,6 +155,9 @@ int sf_fs_mount(SfFsVolume*,const char*name,SfFsDev*,const SfFsMountOptions*,SfF
 int sf_fs_format(SfFsVolume*,const char*name,SfFsDev*,SfFsPool*);
 /* 卸载：调用驱动的 unmount 并归还状态池内存；卷对象随后不可再用。 */
 int sf_fs_unmount(SfFsVolume*);
+/* Live-volume variant: on a driver error retain the volume, state and pool.
+ * Its driver must leave private state usable on an unmount error. */
+int sf_fs_try_unmount(SfFsVolume*);
 /* 便捷封装：全部转调当前卷的 vtable，便于上层只依赖卷对象。 */
 int sf_fs_statfs(SfFsVolume*,SfFsStatFs*);
 int sf_fs_getattr(SfFsVolume*,const char*,SfFsAttr*);

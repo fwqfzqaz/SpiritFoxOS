@@ -198,13 +198,16 @@ int sf_fs_format(SfFsVolume*volume,const char*name,SfFsDev*dev,SfFsPool*pool){
  volume->mounted=1;
  return 0;
 }
-int sf_fs_unmount(SfFsVolume*volume){
+static int unmount_volume(SfFsVolume*volume,int keep_on_error){
  if(!volume||!volume->mounted)return SF_DEVICE_GONE;
  int r=volume->ops->unmount?volume->ops->unmount(volume):0;
+ if(r&&keep_on_error)return r;
  state_release(volume);
  memset(volume,0,sizeof(*volume));
  return r;
 }
+int sf_fs_unmount(SfFsVolume*volume){return unmount_volume(volume,0);}
+int sf_fs_try_unmount(SfFsVolume*volume){return unmount_volume(volume,1);}
 
 /* ---------- 便捷封装 ---------- */
 int sf_fs_statfs(SfFsVolume*v,SfFsStatFs*out){return v&&v->mounted&&v->ops->statfs?v->ops->statfs(v,out):SF_DEVICE_GONE;}

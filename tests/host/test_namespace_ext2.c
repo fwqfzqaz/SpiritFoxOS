@@ -16,7 +16,7 @@ static SfFsPool pools[2];
 static SfFsVolume view;
 static SfNsClient client;
 static int live_status;
-static unsigned checks,leases;
+static unsigned checks,leases,flushes,fail_flush;
 #define CHECK(x) do{checks++;if(!(x)){printf("NS EXT2 FAIL line %d: %s\n",__LINE__,#x);return 1;}}while(0)
 static int dev_read(void*c,uint64_t lba,uint8_t out[512]){
  (void)c;if(lba>=SECTORS)return SF_INVALID;memcpy(out,store+lba*512,512);return 0;
@@ -24,7 +24,7 @@ static int dev_read(void*c,uint64_t lba,uint8_t out[512]){
 static int dev_write(void*c,uint64_t lba,const uint8_t in[512]){
  (void)c;if(lba>=SECTORS)return SF_INVALID;memcpy(store+lba*512,in,512);return 0;
 }
-static int dev_flush(void*c){(void)c;return 0;}
+static int dev_flush(void*c){(void)c;return ++flushes==fail_flush?SF_DEVICE_GONE:0;}
 static uint64_t wall=1700000000ull;
 static uint64_t test_now(void*c){(void)c;return wall;}
 static SfFsDev device(void){SfFsDev d={dev_read,dev_write,dev_flush,0,SECTORS,0,512,test_now};return d;}
@@ -50,6 +50,7 @@ static int mount_rw(int writable){
  unsigned format=0;SfFsDev dev=device();
  return sf_nsv_mount(&dev,writable,&format);
 }
+#include "ordinary_unmount_regression.h"
 static int dump_image(void){
  FILE*f=fopen("build/test-ns-ext2.img","wb");
  if(!f)return 1;
@@ -132,11 +133,11 @@ int main(void){
  CHECK(disk_has("/archive/docs/renamed.txt","hello",5));
 
  /* 7. 只读挂载拒绝全部命名空间写操作。 */
- sf_nsv_detach();
+ CHECK(!test_failed_unmount());
  CHECK(!mount_rw(0));
  CHECK(sf_nsc_create(&client,"/disk/denied",NODE_DIR,0,0,0,0755)==SF_READ_ONLY);
  CHECK(sf_nsc_assign(&client,"/disk/archive/docs/renamed.txt",0,0,0777)==SF_READ_ONLY);
- sf_nsv_detach();
+ CHECK(!test_readonly_unmount());
 
  /* 8. 重挂载后目录树与内容仍在，删除后旧路径立即失效。 */
  CHECK(!mount_rw(1));

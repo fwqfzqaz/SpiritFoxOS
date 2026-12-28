@@ -2,6 +2,10 @@
 #define SF_NAMESPACE_STATE_H
 #include "namespace.h"
 
+/* Server-local only. After checking descriptions, run prepare with the tree
+ * intact. A nonzero result changes no nodes; no callback runs after commit. */
+int sf_ns_unmount_after(SfNamespace*,unsigned,int(*prepare)(void*),void*);
+
 /* Service implementation and deliberate white-box host fixtures only.
  * Clients use the opaque pointer and namespace functions. */
 typedef struct {char path[SF_NS_PATH_MAX];uint8_t type,readonly,reserved;uint16_t mode,writers;uint32_t size,head,external,mount_tag,owner_uid,owner_gid;uint8_t data[1024];} SfNode;

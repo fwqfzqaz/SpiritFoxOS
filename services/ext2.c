@@ -1111,7 +1111,7 @@ static int ext2_mount(SfFsVolume*v,SfFsDev*dev,const SfFsMountOptions*options){
  memcpy(v->volume_id,e->uuid,sizeof(v->volume_id));
  return 0;
 }
-static int ext2_unmount(SfFsVolume*v){return sf_fs_dev_flush(&v->dev);}
+static int ext2_unmount(SfFsVolume*v){return v->writable?sf_fs_dev_flush(&v->dev):0;}
 static int ext2_statfs(SfFsVolume*v,SfFsStatFs*out){
  if(!out)return SF_INVALID;
  SfExt2*e=ext2(v);

@@ -44,6 +44,7 @@ static int mount_rw(int writable){
  unsigned format=0;SfFsDev dev=device();
  return sf_nsv_mount(&dev,writable,&format);
 }
+#include "ordinary_unmount_regression.h"
 int main(void){
  memset(store,0,sizeof(store));
  sf_fs_pool_init(&pool,pool_memory,sizeof(pool_memory));
@@ -90,7 +91,7 @@ int main(void){
  int moved=sf_nsc_open(&client,42,"/","/disk/archive/docs/renamed.txt",OPEN_READ,0,0);CHECK(moved>0);
  CHECK(!sf_nsc_close(&client,42,(uint32_t)moved));
  CHECK(disk_has("/archive/docs/renamed.txt","hello",5));
- sf_nsv_detach();
+ CHECK(!test_failed_unmount());
  CHECK(!mount_rw(0));
  file=sf_nsc_open(&client,42,"/","/disk/archive/docs/renamed.txt",OPEN_READ,0,0);
  /* Warm the file, reject both read paths and leave the offset intact. */
@@ -106,7 +107,7 @@ int main(void){
  CHECK(sf_nsc_read(&client,42,(uint32_t)file,out,5,0,0)==5&&!memcmp(out,"hello",5));
  CHECK(!sf_nsc_close(&client,42,(uint32_t)file));
  CHECK(sf_nsc_create(&client,"/disk/denied",NODE_DIR,0,0,0,0755)==SF_READ_ONLY);
- sf_nsv_detach();
+ CHECK(!test_readonly_unmount());
  /* 重挂载后仍能看到提交的目录树与字节内容。 */
  CHECK(!mount_rw(1));
  file=sf_nsc_open(&client,42,"/","/disk/archive/docs/renamed.txt",OPEN_READ,0,0);CHECK(file>0);

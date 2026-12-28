@@ -1,4 +1,5 @@
 #include "namespace_runtime.h"
+#include "namespace_state.h"
 /* 卷节点槽表：external = SF_NS_RW_BIT | slot，slot 0 固定为卷根。
  * 该表只保存卷内路径，真正的解析与 I/O 全部交给 SfFsVolume。 */
 #define VOL_BIT SF_NS_RW_BIT
@@ -266,14 +267,16 @@ int sf_nsv_format(SfFsDev*dev){
  int unmount=sf_fs_unmount(&volume);
  return r?r:unmount;
 }
-void sf_nsv_detach(void){
- if(!service.volume.mounted)return;
+static int detach_volume(void*context){return sf_fs_try_unmount((SfFsVolume*)context);}
+int sf_nsv_detach(void){
+ if(!service.volume.mounted)return 0;
+ int r=sf_ns_unmount_after(service.control.ns,1,detach_volume,&service.volume);
+ if(r)return r;
  sf_ns_dir_backend(service.control.ns,0);
- sf_ns_unmount(service.control.ns,1);
  sf_ns_external(service.control.ns,0,0,0);
- sf_fs_unmount(&service.volume);
  service.writable=0;
  memset(service.used,0,sizeof(service.used));
+ return 0;
 }
 int sf_nsv_find(const char*path){
  if(!service.volume.mounted||!path||path[0]!='/')return SF_INVALID;

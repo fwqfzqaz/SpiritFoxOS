@@ -162,9 +162,8 @@ static int64_t disk_dispatch(SfMessage*m){
   m->length=(uint32_t)n;return 0;}
  case OP_FS_STOP:
   {int pending=write_flush();if(pending)return pending;}
-  block_invalidate();
-  if(mounted){sf_nsv_detach();mounted=0;}
-  return 0;
+  if(mounted){int r=sf_nsv_detach();if(r)return r;mounted=0;}
+  block_invalidate();return 0;
  }return SF_INVALID;
 }
 /* 实际接收发送者固定为 PID 1，首条消息也不例外。 */

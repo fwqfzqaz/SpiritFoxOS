@@ -10,7 +10,7 @@ int64_t sf_nsv_dispatch(uint32_t,SfMessage*);
 int sf_nsv_mount(SfFsDev*,int writable,unsigned*format);
 /* 在 dev 描述的卷上建立文件系统并写入引导用的 readme。 */
 int sf_nsv_format(SfFsDev*);
-void sf_nsv_detach(void);
+int sf_nsv_detach(void);
 int sf_nsv_ready(void);
 int sf_nsv_faulted(void);
 /* 供读取服务使用的槽位接口：查找、读取与枚举。 */

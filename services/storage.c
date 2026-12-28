@@ -174,21 +174,27 @@ int64_t sf_storage_namespace_exchange(void*context,SfMessage*m){
  fs_transport.service=fs_service_ep;fs_transport.reply=fs_service_reply;fs_transport.peer=fs_pid;
  return sf_nst_exchange(&fs_transport,m);
 }
-static int fs_status_call(SfMessage*m){
+static int fs_status_call(SfMessage*m,int*answered){
  int64_t from=sf_storage_namespace_exchange(0,m);
  if(from<0){sf_ns_peer_lost();return(int)from;}
- if(m->length>sizeof(m->data)||m->status>0||m->status<SF_VERSION_REJECTED){sf_ns_peer_lost();return SF_BAD_FORMAT;}
+ if(m->length>sizeof(m->data)||m->status>0||m->status<SF_VERSION_REJECTED||
+    (m->h.opcode==OP_FS_STOP&&(m->handle||m->offset||m->mode||m->length))){
+  sf_ns_peer_lost();return SF_BAD_FORMAT;
+ }
+ if(answered)*answered=1;
  return(int)m->status;
 }
-static int fs_call(SfMessage*m){
+static int fs_call_result(SfMessage*m,int*answered){
+ if(answered)*answered=0;
  if(!fs_pid||!fs_service_ep||!fs_service_reply)return SF_DEVICE_GONE;
  if(fs_requests==UINT64_MAX)return SF_NO_SPACE;
- m->h.request_id=++fs_requests;m->h.cap_count=0;return fs_status_call(m);
+ m->h.request_id=++fs_requests;m->h.cap_count=0;return fs_status_call(m,answered);
 }
+static int fs_call(SfMessage*m){return fs_call_result(m,0);}
 static int fs_send_cap(SfMessage*m,uint32_t cap){
  if(!fs_pid||!fs_service_ep||!fs_service_reply)return SF_DEVICE_GONE;
  if(fs_requests==UINT64_MAX)return SF_NO_SPACE;
- m->h.request_id=++fs_requests;m->h.cap_count=1;m->handle=cap;return fs_status_call(m);
+ m->h.request_id=++fs_requests;m->h.cap_count=1;m->handle=cap;return fs_status_call(m,0);
 }
 static int create_ep(uint32_t*out){long h=sf_sys(SYS_EP_CREATE,0,0,0);if(h<0)return(int)h;*out=(uint32_t)h;return 0;}
 static int fs_endpoints(void){
@@ -445,10 +451,14 @@ int sf_storage_mount(void){
 }
 int sf_storage_unmount(void){
  if(sf_persist_fenced())return SF_DRAINING;
- if(!mounted||fs_slot<0)return SF_NOT_FOUND;mount_admission=0;
+ if(!mounted||fs_slot<0)return SF_NOT_FOUND;
+ if(!mount_admission)return SF_DRAINING;
+ mount_admission=0;
  if(manager->modules[fs_slot].resources[RES_OPEN]||manager->modules[fs_slot].resources[RES_DIRTY]){mount_admission=1;return SF_BUSY;}
- int r=sf_ns_unmount(ns,1);if(r){mount_admission=1;return r;}
- SfMessage m;sf_message(&m,OP_FS_STOP,0);r=fs_call(&m);if(r){sf_ns_peer_lost();return r;}
+ /* sf-fs owns the published nodes. STOP checks references, flushes and then
+  * unpublishes them in one service turn. A missing reply is indeterminate. */
+ SfMessage m;int answered;sf_message(&m,OP_FS_STOP,0);int r=fs_call_result(&m,&answered);
+ if(r){if(answered)mount_admission=1;return r;}
  if(mount_driver_lease){r=sfmod_release(manager,driver_slot,RES_LEASE);if(r)return r;mount_driver_lease=0;}
  mounted=0;writable=0;sf_persist_driver_down();return 0;
 }
