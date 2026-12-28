@@ -59,6 +59,9 @@ int main(void){
  sf_nsv_init(root_reply,0);
  CHECK(!sf_nsc_connect(&client,77,exchange,0,0,SF_NS_B_ALL));
  CHECK(!mount_rw(1));
+ CHECK(sf_nsv_find("/absent")==SF_NOT_FOUND);
+ CHECK(sf_nsv_find("relative")==SF_INVALID);
+ CHECK(sf_nsv_find("/etc/readme.txt")>=0);
  CHECK(!sf_nsc_create(&client,"/disk/docs",NODE_DIR,0,0,0,0755));
  CHECK(!sf_nsc_create(&client,"/disk/docs/note.txt",NODE_FILE,0,0,0,0644));
  int file=sf_nsc_open(&client,42,"/","/disk/docs/note.txt",OPEN_READ|OPEN_WRITE,0,0);

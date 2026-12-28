@@ -54,7 +54,7 @@ static int slot_alloc(void){
 }
 static int slot_find(const char*path){
  for(unsigned i=0;i<SF_NS_VOL_NODE_MAX;i++)if(service.used[i]&&!strcmp(service.paths[i],path))return(int)i;
- return -1;
+ return SF_NOT_FOUND;
 }
 static void slot_free(const char*path){
  int i=slot_find(path);if(i>=0){service.used[i]=0;service.paths[i][0]=0;}
