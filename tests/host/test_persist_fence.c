@@ -31,6 +31,9 @@ static int namespace_alive,send_error,recv_error,semantic;
 static uint32_t dead_pid;
 static uint64_t clock_ticks;
 static SfMessage wire;
+static int broker_probe;
+static unsigned driver_reads;
+static SfMessage broker_request,broker_reply,driver_request;
 static SfMessage namespace_wire;
 static SfNsControl namespace_control;
 static unsigned raw_transport,raw_sends,raw_receives,raw_control_cases,ram_cases;
@@ -64,6 +67,11 @@ int sf_ns_client_healthy(void){return namespace_alive;}
 void sf_ns_peer_lost(void){namespace_alive=0;losses++;}
 int64_t sf_ns_client_callback(uint32_t from,SfMessage*m){(void)from;(void)m;CHECK(0);return SF_DENIED;}
 static long sf_send(uint32_t ep,SfMessage*m){
+ if(broker_probe){
+  if(ep==fs_broker_reply){broker_reply=*m;return 0;}
+  CHECK(ep==driver_ep&&m->h.opcode==OP_BLOCK_READ_RUN);
+  driver_request=*m;driver_reads++;return 0;
+ }
  if(raw_transport&&ep==fs_service_ep){
   raw_sends++;namespace_wire=*m;namespace_wire.h.flags=1;
   sf_nsr_dispatch(&namespace_control,1,&namespace_wire);
@@ -75,6 +83,11 @@ static long sf_send(uint32_t ep,SfMessage*m){
  wire=*m;wire.h.flags=12;wire.status=semantic;return 0;
 }
 static long sf_recv(uint32_t ep,SfMessage*m,uint64_t deadline){
+ if(broker_probe){
+  if(ep==fs_broker_ep){*m=broker_request;return fs_pid;}
+  CHECK(ep==driver_reply&&driver_reads==1);
+  *m=driver_request;m->h.flags=driver_pid;memset(m->data,0x5a,m->length);return driver_pid;
+ }
  if(raw_transport&&ep==fs_service_reply){raw_receives++;*m=namespace_wire;return fs_pid;}
  CHECK(ep==0x102&&deadline==sf_deadline(10000));receives++;CHECK(receives<=1);
  if(reenter)guarded_calls();
@@ -127,6 +140,24 @@ static void reset(void){
  raw_transport=raw_sends=raw_receives=0;raw_requests=0x900000000ull;
  CHECK(sf_storage_admission_instance()==(((uint64_t)book.modules[fs_slot].generation<<32)|book.modules[driver_slot].generation));
  CHECK(!sf_storage_quiescent()&&!sf_persist_fenced());
+}
+/* The broker stores capacity in bytes. A crossing run must never reach a
+ * driver, even if a driver would accept the request. */
+static void read_run_bounds(void){
+ reset();broker_probe=1;
+ const uint64_t offsets[]={capacity-512,capacity-512,capacity};
+ const unsigned lengths[]={512,1024,512};
+ for(unsigned i=0;i<3;i++){
+  driver_reads=0;memset(&broker_reply,0,sizeof(broker_reply));
+  sf_message(&broker_request,OP_FS_BLOCK_READ,i+1);broker_request.h.flags=fs_pid;
+  broker_request.offset=offsets[i];broker_request.length=lengths[i];
+  CHECK(sf_storage_broker(1)==1&&broker_reply.h.request_id==i+1);
+  if(!i){
+   CHECK(driver_reads==1&&driver_request.offset==offsets[i]&&driver_request.length==512);
+   CHECK(!broker_reply.status&&broker_reply.length==512&&broker_reply.data[511]==0x5a);
+  }else CHECK(!driver_reads&&broker_reply.status==SF_INVALID&&!broker_reply.length);
+ }
+ broker_probe=0;
 }
 static void snapshot_state(void){book_before=book;space_before=space;trust_before=sf_trust;}
 static void unchanged(void){
@@ -392,7 +423,7 @@ static void raw_unmount_reproducer(void){
 }
 int main(int argc,char**argv){
  if(argc==2&&!strcmp(argv[1],"--raw-unmount-only")){raw_unmount_reproducer();printf("RAW UNMOUNT FENCE PASS %u checks; no control IPC or state changes\n",checks);return 0;}
- CHECK(argc==1);healthy_tests();preflight_tests();load_tests();reply_tests();changed_context_tests();ordinary_ram_tests();raw_unmount_reproducer();
+ CHECK(argc==1);read_run_bounds();healthy_tests();preflight_tests();load_tests();reply_tests();changed_context_tests();ordinary_ram_tests();raw_unmount_reproducer();
  printf("PERSIST FENCE PASS %u checks; %u guarded passes, %u local refusals, %u reply cases, %u changed contexts; %u raw controls refused, %u actual peer RAM/control operations; E1 actual Root admission only\n",checks,guard_runs,preflight_cases,reply_cases,context_cases,raw_control_cases,ram_cases);
  return 0;
 }

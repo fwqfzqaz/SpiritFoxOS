@@ -114,7 +114,7 @@ int sf_storage_broker(unsigned timeout_ms){
    uint8_t data[512];int r=sector(0,m.offset/512,data);m.status=r;
    if(!r){memcpy(m.data,data+m.mode,256);m.length=256;}else m.length=0;
   }
-  else if(!m.mode&&sf_block_run(capacity,m.offset,m.length)){
+  else if(!m.mode&&sf_block_run(capacity/512,m.offset,m.length)){
    int r=run_read(m.offset,(unsigned)m.length,m.data);m.status=r;if(r)m.length=0;
   }
   else{m.status=SF_INVALID;m.length=0;}

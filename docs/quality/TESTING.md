@@ -223,9 +223,10 @@ M5 回归为 151 条 C 断言、14 组 Python 测试中的包/只读格式部分
 2026-11-12 磁盘逻辑扇区：`tests/host/test_storage.c` 追加 ATA IDENTIFY 逻辑扇区解析、
 512 字节偏移映射与共享块桥断言，覆盖 4096 字节逻辑块中 512 字节写入的读-改-写、未覆盖
 字节保持、写后缓存读取、失败重试、半块配对和 FLUSH 丢弃未完成半块后的重新配对。
-`tests/qemu/qemu_hardware_test.py` 以 `ide-hd`、`nvme` 各启动一次 512 字节设备，并新增
-`nvme,logical_block_size=4096,physical_block_size=4096` 场景：写入持久笔记、关机重启后
-读回标记，确认实际读-改-写与 FLUSH 路径。QEMU 的 IDE/AHCI 模型只接受 512 字节逻辑扇区，
+`tests/qemu/qemu_hardware_test.py` 分别以 512 字节的 `ide-hd`、`nvme` 和
+`nvme,logical_block_size=4096,physical_block_size=4096` 各启动两次。三个场景均写入
+持久笔记，离线核对清单代数增加 1 和笔记字节，再重启读回并比较整个磁盘。测试覆盖
+批量请求回退、4Kn 读改写与 FLUSH 路径。QEMU 的 IDE/AHCI 模型只接受 512 字节逻辑扇区，
 AHCI 的 4096 字节路径未在 QEMU 覆盖，需真实硬件确认。
 
 ## VT-d 与 modern DMA 端到端
