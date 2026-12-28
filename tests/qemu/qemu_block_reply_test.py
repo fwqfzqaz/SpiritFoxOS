@@ -1,11 +1,12 @@
 """Actual signed block driver faults both clients; explicit recovery is bounded."""
 import hashlib
 import json
-from qemu_persist_test import VM,ROOT
+from qemu_persist_test import VM,ROOT,snapshot
 from block_reply_fixture import driver,STATE
 
 def run():
     base=(ROOT/'build/persistent.img').read_bytes()
+    generation,_,_=snapshot(base)
     artifacts={n:hashlib.sha256((ROOT/n).read_bytes()).hexdigest() for n in ['build/bundle.bin','build/payload.S','build/esp/EFI/BOOT/BOOTX64.EFI']}
     rejected=recovered=0
     with driver():
@@ -14,14 +15,18 @@ def run():
                 label=('modern' if modern else 'legacy')+'-'+owner.lower()
                 disk=ROOT/'build'/('block-reply-'+label+'.img');disk.write_bytes(base)
                 vm=VM(disk,'block-reply-'+label,iommu=modern)
+                clean=False
                 try:
                     vm.boot('PERSIST READY')
                     note='BFR-ARM-'+owner.upper()
                     vm.command('write /persist/notes '+note,'write: OK')
                     committed=disk.read_bytes()
+                    current,_,files=snapshot(committed)
+                    assert current==generation+1 and files['/notes/user']==note.encode()
                     if owner=='Root':
                         start=vm.send('cat /disk/etc/readme.txt')
                         vm.expect('[BLOCK-FAULT] Root READ wrong opcode',start)
+                        assert b'[BLOCK-FAULT] READ_RUN selected' in vm.output[start:]
                         vm.expect('cat: error',start);vm.expect('fox> ',start)
                         # Metadata is deliberately a cached read-only query,
                         # not a proof that the dead driver is still healthy.
@@ -46,8 +51,10 @@ def run():
                     vm.command('run hello.sfk','sfexec: exit 0')
                     vm.command('run /disk/bin/diskhello.sfk','sfexec: exit 0')
                     assert disk.read_bytes()==committed,'Read-only recovery replayed a mutation'
+                    assert vm.output.count(b'READ wrong opcode')==1
                     recovered+=1
-                finally:vm.close()
+                    clean=True
+                finally:vm.close(clean)
     assert not json.loads(STATE.read_text(encoding='utf-8'))['active']
     assert all(hashlib.sha256((ROOT/n).read_bytes()).hexdigest()==h for n,h in artifacts.items())
     assert (ROOT/'build/persistent.img').read_bytes()==base
