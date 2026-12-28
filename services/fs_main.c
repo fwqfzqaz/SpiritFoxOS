@@ -3,7 +3,7 @@
  * 本进程不包含任何具体磁盘格式的分派逻辑：挂载时由 fs_driver 自动探测，
  * 之后所有文件操作都经过 SfFsVolume 的 vtable。新增格式只影响驱动层。 */
 #include "libsf.h"
-#include "fs_read_cache.h"
+#include "fs_stop.h"
 #include "fs_driver.h"
 #include "fs_layout.h"
 #include "gpt.h"
@@ -158,10 +158,7 @@ static int64_t disk_dispatch(SfMessage*m){
   long n=sf_nsv_slot_read((unsigned)m->mode,m->offset,m->data,m->length);
   if(n<0)return(int)n;
   m->length=(uint32_t)n;return 0;}
- case OP_FS_STOP:
-  {int pending=write_flush();if(pending)return pending;}
-  if(mounted){int r=sf_nsv_detach();if(r)return r;mounted=0;}
-  sf_rc_set_readonly(&read_cache,0);return 0;
+ case OP_FS_STOP:return sf_fs_stop_disk(m,&mounted,&write_combine,&read_cache);
  }return SF_INVALID;
 }
 /* 实际接收发送者固定为 PID 1，首条消息也不例外。 */

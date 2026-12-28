@@ -252,9 +252,9 @@ def current_namespace_evidence(results, started, *, host_only=False):
     ext, log = host('test_namespace_ext2', 'ext2 directory')
     fsck_skip = 'ns ext2: e2fsck not installed, skipping consistency check'
     fsck_messages = [s for s in log if s.startswith('ns ext2:')]
-    # The FAT32 fixture includes failed-flush and publish-error assertions.
+    # FAT32 also exercises live FLUSH rejection and the offline STOP contract.
     # Only the external ext2 checker contributes a platform-dependent assertion.
-    if (restart != 24996 or fat != 71 or fsck_messages not in ([], [fsck_skip]) or
+    if (restart != 24996 or fat != 108 or fsck_messages not in ([], [fsck_skip]) or
             ext != (72 if fsck_messages else 73)):
         raise ValueError('Incomplete namespace restart, FAT32 or ext2 evidence')
     guest = None

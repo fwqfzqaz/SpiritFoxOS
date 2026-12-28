@@ -23,6 +23,9 @@ def run():
             vm.command('runat /persist installed', 'sfexec: failed code=2')
             assert disk.read_bytes() == committed, 'Read-only delegation wrote persistent data'
             vm.command('disk-crash', 'STORAGE CRASH TEST PASSED')
+            # A dead process does not release the original mount's driver lease.
+            # Replacement is only allowed after explicit unmount and stop.
+            vm.command('start disk', 'disk: start refused')
             vm.command('persist', 'persist: UNAVAILABLE generation=')
             vm.command('cat /persist/notes', 'cat: error')
             vm.command('write /persist/notes forbidden', 'write: error')

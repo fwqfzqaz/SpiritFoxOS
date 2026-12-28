@@ -270,15 +270,28 @@ int sf_nsv_format(SfFsDev*dev){
  return r?r:unmount;
 }
 static int detach_volume(void*context){return sf_fs_try_unmount((SfFsVolume*)context);}
-int sf_nsv_detach(void){
- if(!service.volume.mounted)return 0;
- int r=sf_ns_unmount_after(service.control.ns,1,detach_volume,&service.volume);
+/* The FAT32/ext2 mount state lives in this private pool. Destroy it locally
+ * only after reference checks; never call a dead backend or claim a flush. */
+static int forget_dead_volume(void*context){
+ SfFsVolume*v=context;
+ if(v->pool!=&service.pool)return SF_BAD_FORMAT;
+ if(v->state){int r=sf_fs_pool_free(v->pool,v->state);if(r)return r;}
+ memset(v,0,sizeof(*v));return 0;
+}
+static int detach_with(int(*finish)(void*)){
+ int r=sf_ns_unmount_after(service.control.ns,1,finish,&service.volume);
  if(r)return r;
  sf_ns_dir_backend(service.control.ns,0);
  sf_ns_external(service.control.ns,0,0,0);
  service.writable=0;
  memset(service.used,0,sizeof(service.used));
  return 0;
+}
+int sf_nsv_detach(void){return service.volume.mounted?detach_with(detach_volume):0;}
+int sf_nsv_detach_dead(unsigned pending_sectors){
+ if(pending_sectors)return SF_BUSY;
+ if(!service.volume.mounted)return SF_DEVICE_GONE;
+ return detach_with(forget_dead_volume);
 }
 int sf_nsv_find(const char*path){
  if(!service.volume.mounted||!path||path[0]!='/')return SF_INVALID;

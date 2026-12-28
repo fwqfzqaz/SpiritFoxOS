@@ -260,7 +260,7 @@ class CurrentFilesystemReleaseGates(unittest.TestCase):
             'test_namespace_control': 'Namespace control RPC tests passed: 5515 assertions',
             'test_namespace_frontend': 'Namespace root-callback tests passed: 245 assertions',
             'test_namespace_restart': 'Namespace server-restart tests passed: 24996 assertions',
-            'test_namespace_fat32': 'Namespace FAT32 directory tests passed: 71 assertions',
+            'test_namespace_fat32': 'Namespace FAT32 directory tests passed: 108 assertions',
             'test_namespace_ext2': 'ns ext2: e2fsck not installed, skipping consistency check\n'
                                    'Namespace ext2 directory tests passed: 72 assertions',
             'test_namespace_transport': transport,
@@ -369,7 +369,7 @@ class CurrentFilesystemReleaseGates(unittest.TestCase):
                 (n, 'test_namespace_transport', '; host exchange model', ''),
                 (n, 'test_namespace_frontend', '245 assertions', '1 assertions'),
                 (n, 'test_namespace_ext2', '72 assertions', '57 assertions'),
-                (n, 'test_namespace_fat32', '71 assertions', '3 assertions'),
+                (n, 'test_namespace_fat32', '108 assertions', '71 assertions'),
                 (n, 'qemu_namespace_recovery_test', 'namespace-recovery-modern', 'namespace-recovery-legacy')):
             with self.subTest(case=name):
                 original = self.logs[name]

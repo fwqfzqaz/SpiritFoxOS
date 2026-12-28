@@ -47,6 +47,7 @@ static uint32_t namespace_descriptions;
  * a candidate's shared reply stream while it is borrowed or quarantined. */
 static SfStorageReplyOwner reply_owner;
 static int mount_admission,mount_driver_lease;
+static uint32_t mounted_driver_pid; /* identity pinned by the mount's driver lease */
 static uint8_t load_scratch[SF_STORAGE_SNAPSHOT_BYTES];
 uint8_t* sf_storage_scratch(void){return load_scratch;}
 int sf_storage_driver(uint32_t*ep,uint32_t*reply,uint32_t*pid,uint64_t*bytes,int*writable){
@@ -409,6 +410,7 @@ fail:
 }
 int sf_storage_start(void){
  if(sf_persist_fenced())return SF_DRAINING;
+ if(mounted||mount_driver_lease)return SF_BUSY;
  if(!candidate_count)return SF_NOT_FOUND;
  while(candidate_next<candidate_count){
   int r=start_candidate(candidate_next,0);
@@ -446,21 +448,30 @@ int sf_storage_mount(void){
  int r=sf_ns_mount_check(ns,"/disk");if(r)return r;
  r=sfmod_acquire(manager,driver_slot,RES_LEASE);if(r)return r;mount_driver_lease=1;
  r=mount_disk_view();if(r){sfmod_release(manager,driver_slot,RES_LEASE);mount_driver_lease=0;return r;}
- writable=write_grant;mounted=1;mount_admission=1;
+ mounted_driver_pid=driver_pid;writable=write_grant;mounted=1;mount_admission=1;
  sf_log("[STORAGE] format ");sf_number((uint64_t)fs_format_id);sf_log("\n");return 0;
 }
 int sf_storage_unmount(void){
  if(sf_persist_fenced())return SF_DRAINING;
  if(!mounted||fs_slot<0)return SF_NOT_FOUND;
  if(!mount_admission)return SF_DRAINING;
+ if(!mount_driver_lease||driver_slot<0||!manager->modules[driver_slot].resources[RES_LEASE]||
+    !mounted_driver_pid||mounted_driver_pid!=driver_pid)return SF_STALE_HANDLE;
+ if(fs_transport.inflight||namespace_descriptions||
+    manager->modules[fs_slot].resources[RES_OPEN]||manager->modules[fs_slot].resources[RES_DIRTY])return SF_BUSY;
+ int r=sf_storage_reply_access();if(r)return r;
+ /* PID 1 sees RUNNING (wider than int32), an int32 exit status, or
+  * NOT_FOUND for a retired PID. Never infer death from a block/FLUSH reply. */
+ int64_t state=sf_sys(SYS_TASK_STATUS,mounted_driver_pid,0,0);
+ if(state!=SF_TASK_RUNNING&&(state<INT32_MIN||state>INT32_MAX))return SF_BAD_FORMAT;
  mount_admission=0;
- if(manager->modules[fs_slot].resources[RES_OPEN]||manager->modules[fs_slot].resources[RES_DIRTY]){mount_admission=1;return SF_BUSY;}
- /* sf-fs owns the published nodes. STOP checks references, flushes and then
-  * unpublishes them in one service turn. A missing reply is indeterminate. */
- SfMessage m;int answered;sf_message(&m,OP_FS_STOP,0);int r=fs_call_result(&m,&answered);
+ SfMessage m;int answered;sf_message(&m,OP_FS_STOP,0);m.mode=state!=SF_TASK_RUNNING;
+ /* A single STOP. A missing/malformed reply leaves entry closed and the
+  * original lease pinned. A confirmed refusal keeps the volume mounted. */
+ r=fs_call_result(&m,&answered);
  if(r){if(answered)mount_admission=1;return r;}
- if(mount_driver_lease){r=sfmod_release(manager,driver_slot,RES_LEASE);if(r)return r;mount_driver_lease=0;}
- mounted=0;writable=0;sf_persist_driver_down();return 0;
+ r=sfmod_release(manager,driver_slot,RES_LEASE);if(r)return r;
+ mount_driver_lease=0;mounted_driver_pid=0;mounted=0;writable=0;sf_persist_driver_down();return 0;
 }
 int sf_storage_stop(void){
  if(sf_persist_fenced())return SF_DRAINING;
