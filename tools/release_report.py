@@ -18,7 +18,8 @@ def persist_verify_host(results):
     def counts(name, marker, cases=False):
         row = json.loads((results / (name + '.json')).read_bytes())
         if (row.get('name') != name or row.get('kind') != 'host' or
-                row.get('passed') is not True or row.get('exit_code') != 0 or
+                row.get('passed') is not True or type(row.get('exit_code')) is not int or
+                row['exit_code'] != 0 or
                 row.get('log') != 'build/results/' + name + '.log'):
             raise ValueError('Invalid host evidence for ' + name)
         log = (results / (name + '.log')).read_text(encoding='utf-8')

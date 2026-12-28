@@ -72,6 +72,14 @@ with tempfile.TemporaryDirectory(prefix='verify-evidence-', dir=ROOT / 'build') 
         log = results / (name + '.log')
         log.write_text(marker + '; fixture\n')
     assert persist_verify_host(results) == host
+    for invalid in (False, 0.0):
+        record.write_text(json.dumps(dict(row, exit_code=invalid)))
+        try:
+            persist_verify_host(results)
+        except ValueError:
+            continue
+        raise AssertionError('non-integer exit status accepted')
+    record.write_text(json.dumps(row))
     correct = log.read_text()
     for text in ('', correct * 2, 'PASS', correct.replace(' checks', ' skipped')):
         log.write_text(text)
@@ -129,6 +137,8 @@ with tempfile.TemporaryDirectory(prefix='verify-evidence-', dir=ROOT / 'build') 
 
     check(good, True)
     check(good, False, None)
+    for invalid in (1, 1.0):
+        check(good, False, dict(host, passed=invalid))
     for key, valid in host.items():
         bad_host = dict(host); bad_host[key] = False if type(valid) is bool else 'stale'
         check(good, False, bad_host)

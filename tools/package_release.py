@@ -8,6 +8,8 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT/'build'
 result = json.loads((BUILD/'test-results.json').read_text(encoding='utf-8'))
+if result.get('evidence_complete') is not True or result.get('evidence', {}).get('quarantined') != 0:
+    raise SystemExit('Complete current case evidence required; quarantined cases have no release measurements')
 if result.get('linux_blob_assembly') != {'passed':True,'payloads':3,'windows_and_posix_paths':True,
                                       'space_in_path':True,'actual_assembler_bytes':True,'cache_refresh':True}:
     raise SystemExit('Run production Linux blob assembler path/byte/cache regression before packaging')
@@ -168,6 +170,7 @@ def verify_case_valid(c):
         not all(c.get(k)is True for k in ('old_capture_preserved','old_stop_preserved','disk_bytes_preserved'))):return False
     return reads==1 if mode=='verify-readerror' else minimum<=reads<=1024
 if (result.get('persist_verify_host')!={'passed':True,'evidence':'E1-real-txn-and-mocked-IPC','volume_checks':925,'parser_checks':8611988,'parser_cases':66,'owner_checks':754596,'owner_cases':58} or
+    result['persist_verify_host']['passed'] is not True or
     any(type(result['persist_verify_host'][k]) is not int for k in ('volume_checks','parser_checks','parser_cases','owner_checks','owner_cases')) or
     verify_guest.get('passed') is not True or verify_guest.get('evidence')!='E2-real-isolated-readonly-volume-and-attestation' or
     verify_guest.get('source_sha256')!=verify_source_sha256 or verify_guest.get('production_sha256')!=terminal_artifact_sha256 or
@@ -382,7 +385,7 @@ if revoke_failure.get('passed') is not True or revoke_failure.get('guest_boots')
     raise SystemExit('Complete revoke reconciliation/explicit unknown-completion evidence required')
 block_host=result.get('block_reply_host',{})
 block_guest=result.get('block_reply_qemu',{})
-if block_host.get('passed') is not True or block_host.get('checks')!=6096 or block_host.get('clients')!=[{'owner':'persist','checks':1984,'owner_checks':0},{'owner':'storage','checks':4112,'owner_checks':2128}] or block_guest.get('passed') is not True or block_guest.get('guest_boots')!=4 or block_guest.get('malformed_reads_rejected')!=4 or block_guest.get('explicit_recoveries')!=4 or not all(block_guest.get(k) is True for k in ('root_degraded_to_bundle','persist_required_trust_fail_closed','committed_notes_unchanged','production_artifacts_restored','base_disk_unchanged')):
+if block_host.get('passed') is not True or block_host.get('checks')!=6136 or block_host.get('clients')!=[{'owner':'persist','checks':1992,'owner_checks':0},{'owner':'storage','checks':4144,'owner_checks':2128}] or block_guest.get('passed') is not True or block_guest.get('guest_boots')!=4 or block_guest.get('malformed_reads_rejected')!=4 or block_guest.get('explicit_recoveries')!=4 or not all(block_guest.get(k) is True for k in ('root_degraded_to_bundle','persist_required_trust_fail_closed','committed_notes_unchanged','production_artifacts_restored','base_disk_unchanged')):
     raise SystemExit('Complete authenticated block-client host/guest recovery evidence required')
 trust_sync=result.get('trust_sync_qemu',{})
 if result.get('trust_sync_host_checks')!=1003 or result.get('trust_admission_host_tests')!=1 or result.get('trust_admission_host_checks')!=92 or trust_sync.get('passed') is not True or trust_sync.get('guest_boots')!=2 or trust_sync.get('malformed_snapshots')!=4 or trust_sync.get('denied_new_authority')!=8 or trust_sync.get('valid_resyncs')!=4 or not all(trust_sync.get(k) is True for k in ('pending_and_known_commit_preserved','ordinary_standby_app','production_artifacts_restored','base_disk_unchanged')):
