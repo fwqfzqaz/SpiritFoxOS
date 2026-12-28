@@ -9,9 +9,27 @@ static const uint8_t*native_stage;static uint64_t native_len;
 #endif
 static __attribute__((unused)) int rpc(const SfBootArgs*a,SfMessage*m){long r=sf_send(a->manager,m);if(r)return r;r=sf_recv(a->service,m,sf_deadline(3000));return r<0?r:(int)m->status;}
 #if ROLE == 18
-static volatile uint64_t thread_started,thread_run;
-/* 线程入口：递增共享计数后阻塞在用户态自旋，主线程置 run=0 后自行退出。 */
-static int thread_worker(uint64_t argument){(void)argument;__atomic_fetch_add(&thread_started,1,__ATOMIC_SEQ_CST);while(__atomic_load_n(&thread_run,__ATOMIC_ACQUIRE))__asm__ volatile("pause");sf_sys(SYS_EXIT,0,0,0);for(;;)__asm__ volatile("pause");}
+static uint64_t thread_started,thread_run;
+static uint32_t thread_tids[SF_THREAD_LIMIT_MAX-1];
+static int thread_worker(uint64_t argument){
+ (void)argument;
+ __atomic_fetch_add(&thread_started,1,__ATOMIC_RELEASE);
+ while(__atomic_load_n(&thread_run,__ATOMIC_ACQUIRE))sf_yield();
+ sf_sys(SYS_EXIT,0,0,0);
+ for(;;)__asm__ volatile("pause");
+}
+static long probe_create(unsigned slot){
+ SfThreadRequest request={sizeof(request),0,(uint64_t)thread_worker,0x1800+slot,0,(uint64_t)&thread_tids[slot]};
+ return sf_sys(SYS_THREAD_CREATE,(uint64_t)&request,0,0);
+}
+/* clear_tid 由内核在线程就绪前写入，退出时清零。所有槽位共用原有截止时间。 */
+static int probe_exited(unsigned slot,uint64_t deadline){
+ while(__atomic_load_n(&thread_tids[slot],__ATOMIC_ACQUIRE)){
+  if(sf_ticks()>=deadline)return 0;
+  sf_yield();
+ }
+ return 1;
+}
 #if SF_BOOT_SELFTEST
 static uint32_t capacity_gate,capacity_started;
 
@@ -170,17 +188,22 @@ long sf_main(const SfBootArgs*a,size_t bytes){
 #endif
  /* 线程探针：同进程多执行流共享地址空间；默认上限 32（主线程+31），
   * 第 32 个线程必须被拒绝；线程退出后槽位可复用。 */
- thread_started=0;thread_run=1;unsigned made=0;
- for(;made<SF_THREAD_LIMIT_MAX-1;made++)if(sf_thread_create((void*)thread_worker,0x1800+made)<=0)break;
- if(made!=SF_THREAD_LIMIT_MAX-1)return 20;
+ __atomic_store_n(&thread_started,0,__ATOMIC_RELAXED);
+ __atomic_store_n(&thread_run,1,__ATOMIC_RELEASE);
+ const unsigned made=SF_THREAD_LIMIT_MAX-1;
+ for(unsigned i=0;i<made;i++){
+  long tid=probe_create(i);
+  if(tid<=0||__atomic_load_n(&thread_tids[i],__ATOMIC_ACQUIRE)!=(uint32_t)tid)return 20;
+ }
  uint64_t deadline=sf_ticks()+200;
  while(sf_ticks()<deadline&&__atomic_load_n(&thread_started,__ATOMIC_ACQUIRE)!=made)sf_yield();
  if(__atomic_load_n(&thread_started,__ATOMIC_ACQUIRE)!=made)return 21;
  if(sf_thread_create((void*)thread_worker,0)!=SF_NO_SPACE)return 22;
- thread_run=0;uint64_t grace=sf_ticks()+200;
- while(sf_ticks()<grace)sf_yield();
- long reused=sf_thread_create((void*)thread_worker,0);thread_run=0;
- if(reused<=0)return 23;
+ __atomic_store_n(&thread_run,0,__ATOMIC_RELEASE);
+ uint64_t grace=sf_ticks()+200;
+ for(unsigned i=0;i<made;i++)if(!probe_exited(i,grace))return 23;
+ if(probe_create(0)<=0||!probe_exited(0,grace)||
+    __atomic_load_n(&thread_started,__ATOMIC_ACQUIRE)!=made+1)return 24;
  sf_log("THREAD TEST PASSED\n");
  SfMessage m;sf_message(&m,OP_HELLO,1);m.status=0;sf_send(a->manager,&m);return 0;
 #elif ROLE == 10

@@ -50,6 +50,11 @@ threads-test         # 创建/回收线程并检查配额与预算
 
 `priority` 命令保持原有语义。没有新增 wire 结构：线程请求复用既有系统调用编号 26–28，`SfThreadRequest` 为 40 字节（size/flags/entry/argument/tls/clear_tid），前 24 字节与旧布局一致，旧调用方仍可按 `size=24` 使用；ABI 快照只追加。
 
+线程探针让 31 个工作线程主动让出 CPU，保持所有槽位占用并验证超额创建返回
+`SF_NO_SPACE`。主线程放行后，在同一 200 tick 截止时间内逐个核对内核清零
+`clear_tid`，再创建并等待一个复用槽位的线程。每轮串口测试分别核对应用和 Root
+的成功标记，并等待 Root 检查已退出线程的配额和返回提示符。
+
 ### 验证与限制
 
 `test_scheduler`、`test_sched_ipc` 覆盖原有选择/老化/唤醒路径；`test_threads` 用实际 `task_new`/`SYS_THREAD_CREATE` 路径覆盖线程创建、共享地址空间、配额拒绝与预算过滤。`qemu_priority_test.py` 在真实 VM 验证优先级；`qemu_smp_test.py` 分别以 `-smp 1` 与 `-smp 2` 启动产品镜像，检查 `SMP: cpus=2`、线程/预算命令输出与关机路径。

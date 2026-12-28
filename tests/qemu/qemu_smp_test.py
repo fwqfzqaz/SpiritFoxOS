@@ -11,6 +11,20 @@ ONLINE_APS = re.compile(rb'^SMP: AP (\d+) online\r?$', re.M)
 IOAPIC_VECTOR = re.compile(rb'^\[IRQ\] IOAPIC ready vector=0x([0-9a-f]+)\r?$', re.M)
 
 
+def check_thread_probe(vm):
+    # The child and Root print the same success marker. Drain this command
+    # through Root's own checks so the next round cannot consume a stale pass.
+    start = vm.send('threads-test')
+    retired = '[PASS] retired thread budget is not configurable'
+    vm.expect(retired, start)
+    vm.expect('fox> ', len(vm.output))
+    lines = vm.output[start:].decode(errors='replace').splitlines()
+    passed = 'THREAD TEST PASSED'
+    assert lines.count(passed) == 2, lines
+    assert lines.index(passed) < lines.index(retired) < len(lines) - 2, lines
+    assert lines[-2:] == [passed, 'fox> '], lines
+
+
 def run(cpu_counts=(1,2)):
     source=(ROOT/'build/persistent.img').read_bytes()
     boots = []
@@ -18,6 +32,7 @@ def run(cpu_counts=(1,2)):
         label='smp-thread-'+str(smp)
         disk=ROOT/'build'/(label+'.img');disk.write_bytes(source)
         vm=VM(disk,label,smp=smp)
+        clean=False
         try:
             vm.boot()
             count = ONLINE_CPUS.search(vm.output)
@@ -42,13 +57,14 @@ def run(cpu_counts=(1,2)):
                             'cpu-budget 1 2 extra','cpu-budget 1x','cpu-budget "unterminated']:
                 vm.command(command,'cpu-budget: failed code=1')
             vm.command('cpu-budget 2147483647','cpu-budget: failed code=16')
-            for _ in range(2):vm.command('threads-test','THREAD TEST PASSED')
+            for _ in range(2):check_thread_probe(vm)
             vm.command('threads 1','threads: pid=1 limit=8 used=1')
             vm.command('run hello.sfk','sfexec: exit 0')
             vm.command('echo','echo: ping')
             vm.command('unmount /disk','disk: UNMOUNTED');vm.command('stop disk','disk: STOPPED')
             assert disk.read_bytes()==source,'SMP/thread control changed persistent bytes'
-        finally:vm.close()
+            clean=True
+        finally:vm.close(clean)
         boots.append({'requested_vcpus':smp,'online_cpus':int(count[1]),'online_aps':aps,
                       'ioapic_vector':int(irq[1],16) if irq else None,
                       'thread_probe_rounds':2,'disk_unchanged':True})
