@@ -80,27 +80,27 @@
 <!-- 由 `python3 tools/docs_facts.py --write` 生成；来源：tests/footprint-baseline.json。请勿手改；更新基线需显式提交 `python3 tools/footprint.py --write-baseline` 的产物。 -->
 | 足迹 | 基线值 |
 | --- | --- |
-| 内核 text | 213931 B |
-| 内核 rodata | 61592 B |
-| 内核 data | 6584 B |
-| 内核 BSS | 30713416 B |
-| 内核映射合计 | 30995523 B |
-| `sf-init` 映像 / 清单声明 | 1566546 B / 2097152 B |
+| 内核 text | 211934 B |
+| 内核 rodata | 42284 B |
+| 内核 data | 5464 B |
+| 内核 BSS | 30714536 B |
+| 内核映射合计 | 30974218 B |
+| `sf-init` 映像 / 清单声明 | 430757 B / 2097152 B |
 
 | 模块 | 代码段 | 常驻页 |
 | --- | --- | --- |
-| `sf-ahci.sfmod` | 4942 B | 3 |
-| `sf-fs.sfmod` | 65439 B | 76 |
+| `sf-ahci.sfmod` | 4974 B | 3 |
+| `sf-fs.sfmod` | 85607 B | 177 |
 | `sf-gui-probe.sfmod` | 947 B | 1 |
-| `sf-init.sfmod` | 258080 B | 383 |
-| `sf-libsf.sfmod` | 19875 B | 7 |
-| `sf-native.sfmod` | 39072 B | 12 |
+| `sf-init.sfmod` | 200325 B | 106 |
+| `sf-libsf.sfmod` | 19923 B | 7 |
+| `sf-native.sfmod` | 39173 B | 12 |
 | `sf-nvme.sfmod` | 4644 B | 4 |
-| `sf-persist.sfmod` | 64304 B | 102 |
+| `sf-persist.sfmod` | 118837 B | 78 |
 | `sf-time.sfmod` | 5252 B | 2 |
 | `sf-usb.sfmod` | 9833 B | 3 |
-| `sf-virtio-blk.sfmod` | 6160 B | 3 |
-| `sf-virtio-net.sfmod` | 20708 B | 8 |
+| `sf-virtio-blk.sfmod` | 7267 B | 4 |
+| `sf-virtio-net.sfmod` | 20659 B | 8 |
 | `sf-wm.sfmod` | 45964 B | 14 |
 <!-- END GENERATED:footprint -->
 
