@@ -88,7 +88,7 @@ def deterministic_mode():
 def command(memory=256, disk=None, writable=False, ioerror=False, iommu=False,
             model='virtio', logical_block_size=0, *, smp=DEFAULT_SMP, cpu=DEFAULT_CPU,
             modern=False, display='none', vga=None, qmp=None, debug_exit=True,
-            devices=(), require_smp=False):
+            devices=(), require_smp=False, host_timing=False):
     """Build a QEMU command line for the shared UEFI boot image."""
     # An explicit multi-CPU matrix row cannot run on the single-vCPU profile.
     # Leave the environment untouched for the next boot in the same process.
@@ -106,8 +106,11 @@ def command(memory=256, disk=None, writable=False, ioerror=False, iommu=False,
         '-monitor', 'none', '-no-reboot',
     ]
     if deterministic:
-        args += ['-icount', 'shift=0,align=off,sleep=off',
-                 '-rtc', 'base=2026-01-01T00:00:00,clock=vm',
+        # A busy-loop watchdog and a delayed host socket cannot use guest
+        # instruction counts as a wall clock. Keep the other controls local.
+        if not host_timing:
+            args += ['-icount', 'shift=0,align=off,sleep=off']
+        args += ['-rtc', 'base=2026-01-01T00:00:00,clock=vm',
                  '-seed', '1']
     if vga:
         args += ['-vga', vga]

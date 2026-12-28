@@ -8,7 +8,8 @@ def run():
     for iommu in (False,True):
         label='modern' if iommu else 'legacy';disk=ROOT/'build'/('cpu-state-'+label+'.img');disk.write_bytes(source)
         # max advertises hardware AVX/XSAVE; the OS still explicitly disables AVX.
-        vm=VM(disk,'cpu-state-'+label,iommu=iommu,cpu='max,+nx')
+        vm=VM(disk,'cpu-state-'+label,iommu=iommu,cpu='max,+nx',host_timing=True)
+        clean=False
         try:
             vm.boot();vm.command('write /persist/notes CPU-PRESERVED','write: OK');before=disk.read_bytes()
             vm.command('run fpprobe.sfk --require-avx-cpu','sfexec: exit 0')
@@ -27,7 +28,8 @@ def run():
             vm.command('run pieprobe.sfk','sfexec: exit 0');vm.command('runat /disk/etc readprobe.sfk','OPENAT APP PASSED')
             vm.command('unmount /disk','disk: UNMOUNTED');vm.command('stop disk','disk: STOPPED')
             assert disk.read_bytes()==before,'CPU context test changed persistent bytes'
-        finally:vm.close()
+            clean=True
+        finally:vm.close(graceful=clean)
     assert (ROOT/'build/persistent.img').read_bytes()==source
     (ROOT/'build/fpu-context-results.json').write_text(json.dumps({'boots':2,'simd_exception_observation':simd},indent=2)+'\n')
     print('CPU STATE QEMU PASS: 2 boots; AVX-capable CPUs with AVX disabled, fresh physical FP/XMM/pointers/controls, 12 simultaneous pairs, private x87/MMX/XMM0-15 and rounding through yield/timer, isolated pending x87/AVX faults and timeout reuse; SIMD delivery observation='+str(simd),flush=True)

@@ -39,7 +39,7 @@ parser.add_argument('--only', action='append', metavar='NAME',
                     help='只运行指定用例名；可重复指定（便于本地复现单个场景）')
 parser.add_argument('--list', action='store_true', help='列出用例后退出')
 parser.add_argument('--deterministic', action='store_true',
-                    help='QEMU 默认单 vCPU、固定 icount/时钟/种子，明确要求多核的启动除外')
+                    help='QEMU 默认单 vCPU、固定 icount/时钟/种子，多核行保留拓扑，依赖实际计时的启动省略 icount')
 args = parser.parse_args()
 
 

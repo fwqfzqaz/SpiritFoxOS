@@ -23,7 +23,8 @@ def run():
     measurements=[]
     for iommu in (False,True):
         label='modern' if iommu else 'legacy';disk=ROOT/'build'/('native-supervision-'+label+'.img');disk.write_bytes(source)
-        vm=VM(disk,'native-supervision-'+label,iommu=iommu)
+        vm=VM(disk,'native-supervision-'+label,iommu=iommu,host_timing=True)
+        clean=False
         try:
             vm.boot();vm.command('write /persist/notes NATIVE-PRESERVED','write: OK');before=disk.read_bytes()
             budget,slots,*_ = capacity(vm)
@@ -57,7 +58,8 @@ def run():
                 vm.command('stop native','native: STOPPED');vm.command('start native','native: ACTIVE');vm.command('run hello.sfk','sfexec: exit 0')
             assert disk.read_bytes()==before,'Native recovery changed persistent bytes'
             vm.command('unmount /disk','disk: UNMOUNTED');vm.command('stop disk','disk: STOPPED')
-        finally:vm.close()
+            clean=True
+        finally:vm.close(graceful=clean)
     assert (ROOT/'build/persistent.img').read_bytes()==source
     report.write_text(json.dumps({'declared_process_limit':process_limit,'cases':measurements,
                                   'evidence':'E2-live-probes-until-spawn-refusal',

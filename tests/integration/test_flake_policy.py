@@ -78,6 +78,25 @@ class QemuDeterminism(unittest.TestCase):
         self.assertNotIn('-icount', args)
         self.assertNotIn('-seed', args)
 
+    def test_host_timing_only_removes_icount_for_one_boot(self):
+        with patch.dict(os.environ, {'SF_QEMU_DETERMINISTIC': '1'}), \
+             patch('qemu_persist_test.shutil.copyfile'), \
+             patch('qemu_persist_test.subprocess.Popen', side_effect=OSError('no boot')) as launch:
+            disk = ROOT / 'build' / 'persistent.img'
+            baseline = qemu_test.command(disk=disk, writable=True, smp=1)
+            expected = baseline.copy()
+            index = expected.index('-icount')
+            del expected[index:index + 2]
+            self.assertEqual(qemu_test.command(disk=disk, writable=True, smp=2,
+                                               host_timing=True), expected)
+            for enabled in (True, False):
+                with self.assertRaisesRegex(OSError, 'no boot'):
+                    VM(disk, 'timing', host_timing=enabled)
+                self.assertEqual(launch.call_args.args[0], expected if enabled else baseline)
+            self.assertEqual(os.environ.get('SF_QEMU_DETERMINISTIC'), '1')
+        with patch.dict(os.environ, {'SF_QEMU_DETERMINISTIC': '0'}):
+            self.assertEqual(qemu_test.command(host_timing=True), qemu_test.command())
+
     def test_explicit_vm_topology_is_local_to_one_boot(self):
         # Inspect the real VM command without opening firmware or launching QEMU.
         with patch.dict(os.environ, {'SF_QEMU_DETERMINISTIC': '1'}), \
