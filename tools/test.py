@@ -7,7 +7,7 @@
 
 新增用例只需改 manifest，不需要改编排器。CI 可按 QEMU 分组并行：
 `--group baseline|persistence|devices|system`。`--deterministic` 打开 QEMU
-固定种子/单 vCPU/固定时钟基准（R8）；未到期的 flake 隔离用例会被跳过并
+固定种子/单 vCPU/固定时钟基准（R8），明确要求多核的启动保留原拓扑。未到期的 flake 隔离用例会被跳过并
 记录 `quarantined` 证据，到期后自动回到门禁。
 """
 import argparse
@@ -39,7 +39,7 @@ parser.add_argument('--only', action='append', metavar='NAME',
                     help='只运行指定用例名；可重复指定（便于本地复现单个场景）')
 parser.add_argument('--list', action='store_true', help='列出用例后退出')
 parser.add_argument('--deterministic', action='store_true',
-                    help='QEMU 确定性模式：单 vCPU、固定 icount/时钟/种子')
+                    help='QEMU 默认单 vCPU、固定 icount/时钟/种子，明确要求多核的启动除外')
 args = parser.parse_args()
 
 

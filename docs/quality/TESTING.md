@@ -66,10 +66,12 @@
   30 天的 flake 率与隔离项可查。
 - `python3 tools/flake.py --history 30 --fail-on-overdue` 是同一
   窗口的阻断门：存在超期隔离项时返回非零，Linux CI 在证据聚合后执行。
-- `fox test --deterministic`（`python3 tools/test.py --deterministic`）强制
-  QEMU 单 vCPU、`-icount shift=0,align=off,sleep=off`、固定 RTC 基准与固定
-  随机种子；需要多 vCPU 的用例不应在此模式下运行。Linux CI 的四个 QEMU 组均以
-  该模式运行，nightly 另跑一次非确定性完整套件作为时序对照。
+- `fox test --deterministic`（`python3 tools/test.py --deterministic`）默认使用
+  单 vCPU、`-icount shift=0,align=off,sleep=off`、固定 RTC 基准与固定随机种子。
+  共享 `VM` 明确请求多核时（例如 4 GiB 容量测试、SMP 和 IPC 矩阵的双核行），
+  仅该次启动使用普通 TCG 并保留要求的核数，同时核对来宾串口报告的在线 CPU 数。
+  同一进程内的其他启动继续使用原配置。Linux CI 的四个 QEMU 组均启用此选项，
+  nightly 另跑一次非确定性完整套件作为时序对照。
 
 
 ## FAT32 迁移验证（2026-12-16）

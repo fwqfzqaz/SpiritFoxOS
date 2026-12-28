@@ -21,10 +21,14 @@ from mkreadfs import create as create_readfs
 class VM:
     def __init__(self, disk, name, extra=(), debug=None, stop_on_error=False, iommu=False, writable=True, memory=256, iommu_options=None, legacy=False, cpu=None, smp=1, net=False):
         print('Persistence VM: '+name,flush=True)
+        # None inherits the shared profile. Explicit multi-CPU rows require it
+        # to be the guest topology, including when the runner is deterministic.
+        self.required_smp = smp if smp is not None and smp > 1 else None
         shutil.copyfile(qemu_test.VARS_SRC, ROOT/'build/OVMF_VARS.fd')
         args = qemu_test.command(memory=memory,disk=disk,writable=writable,iommu=iommu,
                                  cpu=cpu or qemu_test.DEFAULT_CPU,
                                  smp=qemu_test.DEFAULT_SMP if smp is None else smp,
+                                 require_smp=self.required_smp is not None,
                                  modern=iommu and not legacy)
         if net:
             index = args.index('-net')
@@ -100,6 +104,10 @@ class VM:
 
     def boot(self, marker='PERSIST READY'):
         self.expect('BOOT TESTS PASSED')
+        if self.required_smp is not None:
+            expected = f'SMP: cpus={self.required_smp}'
+            if expected.encode() not in self.output.splitlines():
+                raise RuntimeError(self.name+': missing guest topology '+expected)
         if (ROOT/'build'/'abi_corpus.h').exists():
             corpus=json.loads((ROOT/'abi'/'corpus'/'index.json').read_text(encoding='utf-8'))
             self.expect('ABI CORPUS PASSED entries='+str(len(corpus['entries'])))

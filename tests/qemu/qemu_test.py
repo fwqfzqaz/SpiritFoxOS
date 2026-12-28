@@ -88,9 +88,11 @@ def deterministic_mode():
 def command(memory=256, disk=None, writable=False, ioerror=False, iommu=False,
             model='virtio', logical_block_size=0, *, smp=DEFAULT_SMP, cpu=DEFAULT_CPU,
             modern=False, display='none', vga=None, qmp=None, debug_exit=True,
-            devices=()):
+            devices=(), require_smp=False):
     """Build a QEMU command line for the shared UEFI boot image."""
-    deterministic = deterministic_mode()
+    # An explicit multi-CPU matrix row cannot run on the single-vCPU profile.
+    # Leave the environment untouched for the next boot in the same process.
+    deterministic = deterministic_mode() and not (require_smp and smp > 1)
     if deterministic:
         smp = 1
     accel = 'tcg,thread=single' if deterministic else 'tcg'
@@ -260,7 +262,8 @@ def run(memory=256, interactive=False, storage='normal', persistent=False, iommu
         code = process.wait(timeout=10)
         if code != 1:
             raise RuntimeError('Unexpected QEMU exit code '+str(code))
-        print('QEMU PASS ('+str(memory)+' MiB, '+storage+', smp='+str(smp)+', cpu='+cpu+')', flush=True)
+        launched_smp = process.args[process.args.index('-smp') + 1]
+        print('QEMU PASS ('+str(memory)+' MiB, '+storage+', smp='+launched_smp+', cpu='+cpu+')', flush=True)
     finally:
         if process.poll() is None:
             process.kill()
