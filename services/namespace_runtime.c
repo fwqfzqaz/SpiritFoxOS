@@ -69,10 +69,7 @@ static int beneath(const char*root,const char*path){
  * 读写由 sf-init 的 external hook 处理，不能落入 /disk 的卷节点槽表。 */
 static long volume_read(unsigned index,uint64_t offset,void*out,size_t bytes){
  if(index==UINT32_MAX)return callback_read(OP_NS_CB_READ,index,offset,out,bytes);
- if(!service.volume.mounted)return SF_DEVICE_GONE;
- unsigned slot=VOL_SLOT(index);
- if(!slot_ok(slot))return SF_INVALID;
- return sf_fs_read(&service.volume,service.paths[slot],offset,out,bytes);
+ return sf_nsv_slot_read(VOL_SLOT(index),offset,out,bytes);
 }
 static long volume_write(unsigned index,uint64_t offset,const void*data,size_t bytes){
  if(index==UINT32_MAX){
@@ -285,6 +282,9 @@ int sf_nsv_find(const char*path){
 long sf_nsv_slot_read(unsigned slot,uint64_t offset,void*out,size_t bytes){
  if(!service.volume.mounted)return SF_DEVICE_GONE;
  if(!slot_ok(slot))return SF_INVALID;
+ /* A cached read may never reach the block broker. Check Root admission
+  * before exposing any volume bytes, including through an open handle. */
+ SfMessage m={0};int64_t r=broker(&m,OP_NS_CB_STORAGE_LIVE);if(r)return(long)r;
  return sf_fs_read(&service.volume,service.paths[slot],offset,out,bytes);
 }
 int sf_nsv_slot_info(unsigned slot,char*path,size_t capacity,uint64_t*bytes){

@@ -11,6 +11,7 @@ static uint8_t pool_memory[256];
 static SfFsPool pool;
 static SfFsVolume volume;
 static SfNsClient client;
+static int live_status;
 static unsigned checks,leases,flushes,fail_flush;
 #define CHECK(x) do{checks++;if(!(x)){printf("NS FAT32 FAIL line %d: %s\n",__LINE__,#x);return 1;}}while(0)
 static int dev_read(void*c,uint64_t lba,uint8_t out[512]){
@@ -24,7 +25,7 @@ static SfFsDev device(void){SfFsDev d={dev_read,dev_write,dev_flush,0,SECTORS,0,
 static int64_t root_reply(void*context,SfMessage*m){
  (void)context;m->length=0;m->status=0;
  switch(m->h.opcode){
- case OP_NS_CB_STORAGE_LIVE:m->status=0;break;
+ case OP_NS_CB_STORAGE_LIVE:m->status=live_status;break;
  case OP_NS_CB_MOUNT_OPEN:if(m->handle!=1)m->status=SF_STALE_HANDLE;else leases++;break;
  case OP_NS_CB_MOUNT_CLOSE:if(leases)leases--;break;
  default:m->status=SF_INVALID;break;
@@ -91,6 +92,19 @@ int main(void){
  CHECK(disk_has("/archive/docs/renamed.txt","hello",5));
  sf_nsv_detach();
  CHECK(!mount_rw(0));
+ file=sf_nsc_open(&client,42,"/","/disk/archive/docs/renamed.txt",OPEN_READ,0,0);
+ /* Warm the file, reject both read paths and leave the offset intact. */
+ int slot=sf_nsv_find("/archive/docs/renamed.txt");CHECK(file>0&&slot>=0);
+ CHECK(sf_nsc_read(&client,42,(uint32_t)file,out,5,0,1)==5&&!memcmp(out,"hello",5));
+ memset(out,0,sizeof(out));live_status=SF_DEVICE_GONE;
+ CHECK(sf_nsc_read(&client,42,(uint32_t)file,out,5,0,0)==SF_DEVICE_GONE);
+ CHECK(sf_nsv_slot_read((unsigned)slot,0,out,5)==SF_DEVICE_GONE);
+ live_status=SF_DRAINING;
+ CHECK(sf_nsc_read(&client,42,(uint32_t)file,out,5,0,1)==SF_DRAINING);
+ CHECK(!memcmp(out,"\0\0\0\0\0",5)&&!sf_nsv_faulted()&&leases==1);
+ live_status=0;
+ CHECK(sf_nsc_read(&client,42,(uint32_t)file,out,5,0,0)==5&&!memcmp(out,"hello",5));
+ CHECK(!sf_nsc_close(&client,42,(uint32_t)file));
  CHECK(sf_nsc_create(&client,"/disk/denied",NODE_DIR,0,0,0,0755)==SF_READ_ONLY);
  sf_nsv_detach();
  /* 重挂载后仍能看到提交的目录树与字节内容。 */
