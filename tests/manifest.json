@@ -1746,6 +1746,13 @@
         "args": []
       },
       {
+        "name": "qemu_persist_chunk_test",
+        "kind": "qemu",
+        "group": "persistence",
+        "script": "tests/qemu/qemu_persist_chunk_test.py",
+        "args": []
+      },
+      {
         "name": "qemu_persist_ext2_test",
         "kind": "qemu",
         "group": "persistence",

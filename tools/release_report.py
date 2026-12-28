@@ -8,6 +8,7 @@ import hashlib
 import json
 import re
 import time
+from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -55,6 +56,78 @@ def matrix_boots(results, name, label, profiles, extra=()):
             totals != [str(len(boots))]):
         raise ValueError('Incomplete or ambiguous guest matrix for ' + name)
     return len(boots)
+
+
+def persist_chunk_qemu(results, started):
+    """Use only the passing case row and the two measured profiles in its own log."""
+    name = 'qemu_persist_chunk_test'
+    row_path, log_path = (results / (name + ext) for ext in ('.json', '.log'))
+
+    def unique(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError('Duplicate chunk evidence JSON key')
+        return obj
+
+    row = json.loads(row_path.read_bytes(), object_pairs_hook=unique)
+    if (not isinstance(row, dict) or row.get('schema') != 'spiritfoxos-test-result-v1' or
+            row.get('name') != name or row.get('kind') != 'qemu' or row.get('group') != 'persistence' or
+            row.get('passed') is not True or type(row.get('exit_code')) is not int or row['exit_code'] != 0 or
+            row.get('log') != 'build/results/' + log_path.name or not isinstance(row.get('evidence'), dict) or
+            any(row['evidence'].get(k, False) is not False for k in ('skipped', 'quarantined')) or
+            not isinstance(row.get('finished'), str) or not isinstance(row.get('command'), list) or
+            row['command'][1:2] != ['tests/qemu/' + name + '.py'] or not isinstance(row['command'][0], str) or
+            not row['command'][0]):
+        raise ValueError('Invalid chunk QEMU result row')
+    # The aggregator indexes by the embedded name; forbid a second owner for this case.
+    if any(json.loads(p.read_bytes()).get('name') == name for p in results.glob('*.json')
+           if p.name not in (row_path.name, 'summary.json')):
+        raise ValueError('Duplicate chunk QEMU result row')
+    # Runner timestamps have one-second precision. Archive extraction can make log mtime later.
+    finished = datetime.strptime(row['finished'], '%Y-%m-%dT%H:%M:%S%z').timestamp()
+    if not int(started) <= finished <= int(time.time()) or int(log_path.stat().st_mtime) < int(started):
+        raise ValueError('Chunk QEMU evidence is outside this run')
+
+    def measurements(payload, boots, summary=False):
+        value, end = json.JSONDecoder(object_pairs_hook=unique).raw_decode(payload)
+        tail = payload[end:].strip()
+        if tail and not (summary and tail.startswith('; ') and tail[2:].strip() and 'PERSIST CHUNK' not in tail):
+            raise ValueError('Unexpected text after chunk QEMU measurements')
+        counts = {'guest_boots': boots, 'empty_file_rejections': 16 * boots, 'driver_reattach_cycles': 2 * boots}
+        fields = set(counts) | {'passed', 'base_disk_unchanged', 'stage_bytes', 'package_chunks'}
+        if (type(value) is not dict or set(value) != fields or
+                value['passed'] is not True or value['base_disk_unchanged'] is not True or
+                any(type(value[k]) is not int or value[k] != n for k, n in counts.items()) or
+                type(value['stage_bytes']) is not int or not 8192 < value['stage_bytes'] <= 16384 or
+                type(value['package_chunks']) is not int or value['package_chunks'] != (value['stage_bytes'] + 4095) // 4096):
+            raise ValueError('Invalid chunk QEMU measurements')
+        return value
+
+    log = log_path.read_text(encoding='utf-8')
+    profiles = {'legacy', 'modern'}
+    boots = re.findall(r'^Persistence VM: (.*)$', log, re.M)
+    if len(boots) != 2 or set(boots) != {'persist-chunk-' + p for p in profiles}:
+        raise ValueError('Incomplete or duplicate chunk QEMU boot matrix')
+    seen, summary = {}, None
+    for line in log.splitlines():
+        if not line.startswith('PERSIST CHUNK '):
+            continue
+        m = re.fullmatch(r'PERSIST CHUNK (?:PROFILE (legacy|modern)|QEMU PASS): (.+)', line)
+        if not m or summary is not None:
+            raise ValueError('Unknown or repeated chunk QEMU marker')
+        label, payload = m.groups()
+        if label is None:
+            if seen.keys() != profiles:
+                raise ValueError('Missing chunk QEMU profile before summary')
+            summary = measurements(payload, 2, summary=True)
+        elif label in seen:
+            raise ValueError('Duplicate chunk QEMU profile')
+        else:
+            seen[label] = measurements(payload, 1)
+    if summary is None or any(p[k] != summary[k] for p in seen.values()
+                              for k in ('stage_bytes', 'package_chunks')):
+        raise ValueError('Missing or mismatched chunk QEMU summary')
+    return summary
 
 
 def build_report(started):
@@ -153,8 +226,7 @@ def build_report(started):
     result['persist_write_reply_qemu'] = {} if host_only else json.loads((ROOT/'build/persist-write-reply-results.json').read_text(encoding='utf-8'))
     result['persist_read_qemu_boots'] = 0 if host_only else 2
     result['persist_read_qemu_bytes'] = 0 if host_only else 8192
-    chunks = {} if host_only else json.loads((ROOT/'build/persist-chunk-results.json').read_text(encoding='utf-8'))
-    result['persist_chunk_qemu'] = chunks
+    result['persist_chunk_qemu'] = {} if host_only else persist_chunk_qemu(ROOT / 'build/results', started)
     result['trust_sync_host_checks'] = 1003
     result['trust_admission_host_tests'] = 1
     result['trust_admission_host_checks'] = 92
