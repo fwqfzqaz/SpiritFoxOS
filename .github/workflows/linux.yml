@@ -49,8 +49,13 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: qemu-host
+          path: build/results/
+      - name: Upload host diagnostics separately
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: host-diagnostics
           path: |
-            build/results/
             build/test-results.partial.json
             build/limits-pr.json
             build/footprint.json
