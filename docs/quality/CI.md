@@ -50,7 +50,12 @@ Python 3.13、Zig 0.13.0（`tools/bootstrap.py` 下载/校验）、rustup/Cargo 
 
 源文件为 [windows.yml](../../.github/workflows/windows.yml)。`push` 和 `pull_request` 都触发完整构建、宿主和集成测试、QEMU 测试及发布门。作业总时限为 150 分钟。单次 VM 的期限和断言不变，超时取消不能算测试通过。
 
-作业启用 Python UTF-8 模式。逐用例的原始输出和退出码保存在 `build/results/`。在完整运行中，如果用例失败或缺少证据，`build/release-evidence.json` 列出失败与缺失项，`build/test-results.json` 标记为未通过。只有所有用例结果齐全且均通过时，才读取详细的发布证据。旧的成功报告不能代替本次缺失的文件。
+作业启用 Python UTF-8 模式，在构建前下载并校验图形测试使用的 WAD。它只进入测试盘，不进入发布包。
+逐用例的原始输出和退出码保存在 `build/results/`。完整运行时，
+`build/release-evidence.json` 的 `complete` 检查清单成员是否齐全且无多余项，
+`coverage_complete` 还要求每项实际通过。失败、缺失或多余记录会阻止生成成功报告。
+隔离项不能用于打包。核对全覆盖时还要查 `summary.skipped_cases` 和日志中的子检查，
+例如 Windows 可能缺少 `e2fsck`。旧的成功报告不能代替本次缺失的文件。
 
 ```yaml
 name: Windows prototype tests
@@ -70,6 +75,8 @@ jobs:
       - name: Install Rust targets
         # Both native host tests and BOOTX64.EFI use Windows GNU/COFF.
         run: rustup target add x86_64-unknown-none x86_64-pc-windows-gnu
+      - name: Fetch and verify the WAD for the release regression
+        run: python tools/doom_asset.py --fetch
       - run: python tools/test.py
       - run: python tools/package_release.py
       - uses: actions/upload-artifact@v4
@@ -97,10 +104,16 @@ jobs:
 | job | 内容 |
 | --- | --- |
 | `host` | 构建、宿主和集成测试、每目标 20 秒的 smoke 检查、宿主指标和足迹基线比对、失败语义、隔离策略和文档校验。 |
-| `qemu` | matrix：`baseline` / `persistence` / `devices` / `system` 四组并行，各自构建并运行 `tools/test.py --group <组>`。 |
+| `qemu` | `baseline`、`persistence`、`devices`、`system` 四组并行，各自构建并运行 `tools/test.py --deterministic --group <组>`。 |
 | `evidence` | 下载全部 `build/results/*.json`，`tools/test.py --aggregate-only` 生成 `build/release-evidence.json` 与汇总。 |
 
-每个用例只写自己的 `build/results/<name>.json`；新增用例改 `tests/manifest.json` 即可，不需要改编排器。工作流要点：
+每个用例输出 `build/results/<name>.json` 和对应日志。宿主作业的 `qemu-host`
+与四组 QEMU 都只上传 `build/results/` 下的文件，上传前移除各自的
+`summary.json`。这样合并后记录都直接位于 `build/results/`，不会多嵌套一层
+`results/`。其他宿主诊断保存在 `host-diagnostics` 中。Linux 的 devices 组
+尝试获取 WAD，缺镜像时该项明确记为跳过，不能据此认定图形测试通过。
+
+以下为主要步骤节选。
 
 ```yaml
 on: [push, pull_request]
@@ -115,6 +128,7 @@ jobs:
       - run: rustup target add x86_64-unknown-none x86_64-unknown-linux-gnu x86_64-pc-windows-gnu
       - run: python3 tools/test.py --host-only
       - run: python3 tools/fuzz.py --smoke
+      - run: python3 tools/build.py
       - run: python3 tools/limits.py --host-only --json build/limits-pr.json
       - run: python3 tools/limits_compare.py --current build/limits-pr.json
       - run: python3 tools/doc_lint.py --check-generated
@@ -126,7 +140,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: python3 tools/bootstrap.py
-      - run: python3 tools/test.py --group ${{ matrix.group }}
+      - if: matrix.group == 'devices'
+        continue-on-error: true
+        run: python3 tools/doom_asset.py --fetch
+      - run: python3 tools/test.py --deterministic --group ${{ matrix.group }}
   evidence:
     needs: [host, qemu]
     steps:
@@ -152,6 +169,7 @@ Windows PowerShell（每步成功后再执行下一步）：
 ```powershell
 python tools/bootstrap.py
 rustup target add x86_64-unknown-none x86_64-pc-windows-gnu
+python tools/doom_asset.py --fetch
 python tools/test.py
 python tools/package_release.py
 ```
@@ -164,10 +182,13 @@ sudo apt-get install -y qemu-system-x86 ovmf
 python3 tools/bootstrap.py
 rustup target add x86_64-unknown-none x86_64-unknown-linux-gnu x86_64-pc-windows-gnu
 python3 tools/test.py --host-only
-python3 tools/test.py --group baseline       # 单组 QEMU，可换 persistence/devices/system
+python3 tools/test.py --deterministic --group baseline  # 可换 persistence/devices/system
 python3 tools/fuzz.py --smoke                # Linux CI 每目标 20 秒
+python3 tools/build.py                       # 恢复产品镜像，排除启动自检占用
 python3 tools/limits.py --host-only --json build/limits-pr.json
 python3 tools/limits_compare.py --current build/limits-pr.json
+python3 tools/limits.py --footprint-only --json build/footprint.json
+python3 tools/limits_compare.py --current build/footprint.json --footprint-only
 python3 tools/doc_lint.py --check-generated
 ```
 
