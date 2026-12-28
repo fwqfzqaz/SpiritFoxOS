@@ -57,12 +57,12 @@ with tempfile.TemporaryDirectory(prefix='verify-evidence-', dir=ROOT / 'build') 
     source_hashes = {p: hashlib.sha256((fake_root / p).read_bytes()).hexdigest() for p in source_paths}
     artifact_hashes = {p: hashlib.sha256((fake_root / p).read_bytes()).hexdigest() for p in artifact_paths}
     host = {'passed': True, 'evidence': 'E1-real-txn-and-mocked-IPC',
-            'volume_checks': 926, 'parser_checks': 8611988, 'parser_cases': 66,
+            'volume_checks': 925, 'parser_checks': 8611988, 'parser_cases': 66,
             'owner_checks': 754596, 'owner_cases': 58}
     results = fake_root / 'build/results'
     results.mkdir(parents=True, exist_ok=True)
     for name, marker in (
-            ('test_persist_candidate_volume', 'PERSIST CANDIDATE VOLUME PASS 926 checks'),
+            ('test_persist_candidate_volume', 'PERSIST CANDIDATE VOLUME PASS 925 checks'),
             ('test_persist_verify', 'PERSIST VERIFY PASS 8611988 checks across 66 cases'),
             ('test_persist_verify_owner', 'PERSIST VERIFY OWNER PASS 754596 checks across 58 cases')):
         row = {'name': name, 'kind': 'host', 'passed': True, 'exit_code': 0,

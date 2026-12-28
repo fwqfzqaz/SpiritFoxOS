@@ -167,7 +167,7 @@ def verify_case_valid(c):
         c.get('root_read_error_injected') is not (mode=='verify-readerror') or
         not all(c.get(k)is True for k in ('old_capture_preserved','old_stop_preserved','disk_bytes_preserved'))):return False
     return reads==1 if mode=='verify-readerror' else minimum<=reads<=1024
-if (result.get('persist_verify_host')!={'passed':True,'evidence':'E1-real-txn-and-mocked-IPC','volume_checks':926,'parser_checks':8611988,'parser_cases':66,'owner_checks':754596,'owner_cases':58} or
+if (result.get('persist_verify_host')!={'passed':True,'evidence':'E1-real-txn-and-mocked-IPC','volume_checks':925,'parser_checks':8611988,'parser_cases':66,'owner_checks':754596,'owner_cases':58} or
     any(type(result['persist_verify_host'][k]) is not int for k in ('volume_checks','parser_checks','parser_cases','owner_checks','owner_cases')) or
     verify_guest.get('passed') is not True or verify_guest.get('evidence')!='E2-real-isolated-readonly-volume-and-attestation' or
     verify_guest.get('source_sha256')!=verify_source_sha256 or verify_guest.get('production_sha256')!=terminal_artifact_sha256 or

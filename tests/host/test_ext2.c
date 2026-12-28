@@ -40,6 +40,11 @@ static int dev_read(void*context,uint64_t lba,uint8_t out[512]){
  memcpy(out,disk+lba*512,512);
  return 0;
 }
+static int fail_first_read(void*context,uint64_t lba,uint8_t out[512]){
+ unsigned*reads=context;
+ if(++*reads==1)return SF_DEVICE_GONE;
+ return dev_read(0,lba,out);
+}
 static int dev_write(void*context,uint64_t lba,const uint8_t in[512]){
  (void)context;
  if(lba>=DISK_SECTORS)return SF_INVALID;
@@ -102,6 +107,16 @@ int main(void){
  SfFsDev dev=device();
  unsigned format=0;
  SfFsVolume volume;
+ /* A valid ext2 superblock must not hide an earlier probe I/O failure. */
+ SfFsDev faulty=dev;
+ unsigned reads=0;
+ faulty.read=fail_first_read;faulty.context=&reads;
+ CHECK(sf_fs_probe(&faulty,&format)==SF_DEVICE_GONE);
+ CHECK(reads==1&&!format);
+ reads=0;
+ SfFsVolume rejected={0};
+ CHECK(sf_fs_mount(&rejected,0,&faulty,0,0,&format)==SF_DEVICE_GONE);
+ CHECK(reads==1&&!format&&!rejected.mounted);
  CHECK(!sf_fs_probe(&dev,&format)&&format==SF_FS_FORMAT_EXT2);
  CHECK(!sf_fs_mount(&volume,0,&dev,0,new_pool(),&format));
  CHECK(format==SF_FS_FORMAT_EXT2&&volume.mounted&&volume.writable&&volume.state&&volume.state_bytes);
