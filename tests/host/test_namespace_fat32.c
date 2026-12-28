@@ -12,10 +12,13 @@ static SfFsPool pool;
 static SfFsVolume volume;
 static SfNsClient client;
 static int live_status;
+static int fail_directory_read;
 static unsigned checks,leases,flushes,fail_flush;
 #define CHECK(x) do{checks++;if(!(x)){printf("NS FAT32 FAIL line %d: %s\n",__LINE__,#x);return 1;}}while(0)
 static int dev_read(void*c,uint64_t lba,uint8_t out[512]){
- (void)c;if(lba>=SECTORS)return SF_INVALID;memcpy(out,store+lba*512,512);return 0;
+ (void)c;if(lba>=SECTORS)return SF_INVALID;
+ if(fail_directory_read&&lba){fail_directory_read=0;return SF_DEVICE_GONE;}
+ memcpy(out,store+lba*512,512);return 0;
 }
 static int dev_write(void*c,uint64_t lba,const uint8_t in[512]){
  (void)c;if(lba>=SECTORS)return SF_INVALID;memcpy(store+lba*512,in,512);return 0;
@@ -60,6 +63,11 @@ int main(void){
  CHECK(!memcmp(readback,seed,sizeof(seed)-1));
  sf_nsv_init(root_reply,0);
  CHECK(!sf_nsc_connect(&client,77,exchange,0,0,SF_NS_B_ALL));
+ /* The boot sector is readable. Fail the first directory access during
+  * publication, then prove the failed mount left no visible volume. */
+ fail_directory_read=1;
+ CHECK(mount_rw(0)==SF_DEVICE_GONE&&!fail_directory_read);
+ CHECK(sf_nsv_find("/etc/readme.txt")==SF_INVALID&&!leases&&!sf_nsv_faulted());
  CHECK(!mount_rw(1));
  CHECK(sf_nsv_find("/absent")==SF_NOT_FOUND);
  CHECK(sf_nsv_find("relative")==SF_INVALID);

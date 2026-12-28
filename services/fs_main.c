@@ -57,7 +57,8 @@ static int sector_read(void*context,uint64_t lba,uint8_t out[512]){
  int pending=write_flush();if(pending)return pending;
  if(block_count&&lba>=block_base&&lba<block_base+block_count){memcpy(out,block_cache+(lba-block_base)*512,512);return 0;}
  uint64_t base=lba/FS_BLOCK_SECTORS*FS_BLOCK_SECTORS,total=capacity/512;
- unsigned want=(unsigned)(total-base);if(want>FS_BLOCK_SECTORS)want=FS_BLOCK_SECTORS;
+ uint64_t remaining=total-base;
+ unsigned want=remaining<FS_BLOCK_SECTORS?(unsigned)remaining:FS_BLOCK_SECTORS;
  SfMessage m;sf_message(&m,OP_FS_BLOCK_READ,0);m.offset=base*512;m.mode=0;m.length=want*512;
  int r=broker_call(&m);if(r)return r;
  if(m.offset!=base*512||m.mode||m.length!=want*512)return SF_BAD_FORMAT;

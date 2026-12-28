@@ -213,7 +213,7 @@ static int publish(int writable){
    char name[SF_FS_NAME_MAX+1];unsigned kind=0;
    int rc=sf_fs_readdir(&service.volume,dir,index,name,sizeof(name),&kind);
    if(rc==SF_NOT_FOUND)break;
-   if(rc)return SF_BAD_FORMAT;
+   if(rc)return rc;
    char rel[SF_NS_PATH_MAX],full[SF_NS_PATH_MAX];
    size_t n=strlen(dir);
    if(!strcmp(dir,"/")){rel[0]='/';memcpy(rel+1,name,strlen(name)+1);}
@@ -225,7 +225,9 @@ static int publish(int writable){
    if(kind==SF_FS_KIND_DIR){
     r=add_entry(entries,&count,full,NODE_DIR,VOL_BIT|(unsigned)slot,0,writable?0:1);if(r)return r;
    }else{
-    SfFsStat st;r=sf_fs_stat(&service.volume,rel,&st);if(r)return SF_BAD_FORMAT;
+    SfFsStat st;r=sf_fs_stat(&service.volume,rel,&st);
+    if(r==SF_NOT_FOUND)return SF_BAD_FORMAT; /* readdir listed this entry */
+    if(r)return r;
     if(st.bytes>UINT32_MAX)return SF_NO_SPACE;
     r=add_entry(entries,&count,full,NODE_DISK,VOL_BIT|(unsigned)slot,(uint32_t)st.bytes,writable?0:1);if(r)return r;
    }
