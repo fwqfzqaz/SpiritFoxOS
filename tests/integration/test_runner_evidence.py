@@ -80,6 +80,39 @@ class RunnerEvidence(unittest.TestCase):
         self.assertFalse(self.read('test-results.json')['passed'])
         self.assertEqual(self.read('release-evidence.json')['summary']['passed'], 1)
 
+    def test_guest_matrix_requires_distinct_boots_and_matching_total(self):
+        results = self.build / 'results'
+        results.mkdir(exist_ok=True)
+        name = 'qemu_example'
+        record = results / (name + '.json')
+        log = results / (name + '.log')
+        row = {'name': name, 'kind': 'qemu', 'passed': True, 'exit_code': 0,
+               'log': 'build/results/' + log.name}
+        record.write_text(json.dumps(row))
+        boots = ['Persistence VM: case-legacy', 'Persistence VM: case-modern',
+                 'Persistence VM: bootstrap']
+        marker = 'EXAMPLE QEMU PASS: 3 boots; complete'
+
+        def count():
+            return self.runner.release_report.matrix_boots(
+                results, name, 'EXAMPLE', ('case',), ('bootstrap',))
+
+        good = '\n'.join([*boots, marker])
+        log.write_text(good)
+        self.assertEqual(count(), 3)
+        for invalid in (good.replace(boots[1], boots[0]), good.replace(boots[2], ''),
+                        good.replace('3 boots', '2 boots'), good.replace(marker, ''),
+                        good + '\n' + marker, good + '\n' + boots[0]):
+            log.write_text(invalid)
+            with self.assertRaises(ValueError):
+                count()
+        log.write_text(good)
+        for field, value in (('passed', False), ('kind', 'host'), ('name', 'other'),
+                             ('exit_code', 1), ('exit_code', False), ('log', 'other.log')):
+            record.write_text(json.dumps({**row, field: value}))
+            with self.assertRaises(ValueError):
+                count()
+
     def test_aggregate_only_propagates_failed_result(self):
         self.runner.args.aggregate_only = True
         self.runner.evidence.write_result('integration.example', kind='integration',

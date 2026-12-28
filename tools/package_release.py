@@ -393,7 +393,7 @@ if result.get('host_poll_deadline_host_tests') != 8:
     raise SystemExit('Run paused-host polling budgets and silent-guest rejection regressions before packaging')
 if result.get('truncate_host_assertions') != 83 or result.get('resize_fault_scenarios') != 3132 or result.get('truncate_qemu') is not True:
     raise SystemExit('Run truncate/zero-extension fault and VM regressions before packaging')
-if result.get('trust_policy_host') is not True or result.get('trust_policy_host_groups') != 7 or result.get('separate_signing_keys') is not True or result.get('trust_policy_qemu') is not True or result.get('trust_policy_qemu_boots') != 14:
+if result.get('trust_policy_host') is not True or result.get('trust_policy_host_groups') != 7 or result.get('separate_signing_keys') is not True or result.get('trust_policy_qemu') is not True or result.get('trust_policy_qemu_boots') != 18:
     raise SystemExit('Run the key trust/purpose/revocation and rotation VM regressions before packaging')
 if result.get('arguments_host_checks') != 8155 or result.get('arguments_qemu') is not True:
     raise SystemExit('Run native argv bounds and read-only/preflight VM regressions before packaging')
@@ -407,7 +407,7 @@ if result.get('block_reply_channel_qemu') is not True or result.get('block_reply
     raise SystemExit('Run concurrent block reply channel and restart regressions before packaging')
 if result.get('echo_reply_channel_qemu') is not True or result.get('echo_reply_channel_qemu_boots') != 2:
     raise SystemExit('Run per-instance echo reply channel and generation cleanup regressions before packaging')
-if result.get('launch_kind_qemu') is not True or result.get('launch_kind_qemu_boots') != 2:
+if result.get('launch_kind_qemu') is not True or result.get('launch_kind_qemu_boots') != 4:
     raise SystemExit('Run authenticated module/application launch intent regressions before packaging')
 if result.get('manager_dependency_host_checks') != 25080 or result.get('manager_dependency_qemu') is not True:
     raise SystemExit('Run dependency generation and transactional lease regressions before packaging')

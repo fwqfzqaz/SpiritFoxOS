@@ -38,6 +38,24 @@ def persist_verify_host(results):
             'owner_checks': owner, 'owner_cases': owner_cases}
 
 
+def matrix_boots(results, name, label, profiles, extra=()):
+    """Count only a complete guest matrix from this passing QEMU case."""
+    row = json.loads((results / (name + '.json')).read_bytes())
+    if (row.get('name') != name or row.get('kind') != 'qemu' or
+            row.get('passed') is not True or type(row.get('exit_code')) is not int or
+            row['exit_code'] != 0 or row.get('log') != 'build/results/' + name + '.log'):
+        raise ValueError('Invalid QEMU evidence for ' + name)
+    expected = {p + '-' + t for p in profiles for t in ('legacy', 'modern')}
+    expected.update(extra)
+    log = (results / (name + '.log')).read_text(encoding='utf-8')
+    boots = re.findall(r'^Persistence VM: (.*)$', log, re.M)
+    totals = re.findall(r'^' + re.escape(label) + r' QEMU PASS: ([0-9]+) boots;', log, re.M)
+    if (len(boots) != len(expected) or set(boots) != expected or
+            totals != [str(len(boots))]):
+        raise ValueError('Incomplete or ambiguous guest matrix for ' + name)
+    return len(boots)
+
+
 def build_report(started):
     """完整套件的发布门结果。所有 QEMU 分组与宿主/集成都必须已经跑过。"""
     manifest_schema_sha256 = hashlib.sha256((ROOT/'schemas/native-source-v1.schema.json').read_bytes()).hexdigest()
@@ -234,11 +252,18 @@ def build_report(started):
     result['block_reply_channel_qemu'] = not host_only
     result['block_reply_channel_qemu_boots'] = 0 if host_only else 2
     result['launch_kind_qemu'] = not host_only
-    result['launch_kind_qemu_boots'] = 0 if host_only else 2
+    result['launch_kind_qemu_boots'] = 0 if host_only else matrix_boots(
+        ROOT/'build/results', 'qemu_launch_kind_test', 'LAUNCH KIND',
+        ('launch-kind-readonly', 'launch-kind'))
     result['echo_reply_channel_qemu'] = not host_only
     result['echo_reply_channel_qemu_boots'] = 0 if host_only else 2
     result['trust_policy_qemu'] = not host_only
-    result['trust_policy_qemu_boots'] = 0 if host_only else 14
+    result['trust_policy_qemu_boots'] = 0 if host_only else matrix_boots(
+        ROOT/'build/results', 'qemu_trust_policy_test', 'TRUST',
+        ('trust-key-migration', 'trust-key-migrated-strict-readonly', 'trust-key-migrated-strict',
+         'trust-overlap-readonly', 'trust-overlap', 'trust-revoked-old-confirmed',
+         'trust-revoked-stable', 'trust-revoked-pending'),
+        ('trust-bootstrap-next', 'trust-bootstrap-revoked'))
     result['trust_host_assertions'] = 29
     result['trust_qemu'] = not host_only
     result['txn_compat_host_assertions'] = 2046559
