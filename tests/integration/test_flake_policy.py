@@ -116,6 +116,53 @@ class QemuDeterminism(unittest.TestCase):
                     self.assertEqual(os.environ.get('SF_QEMU_DETERMINISTIC'), '1')
 
 
+class HardwareLaunch(unittest.TestCase):
+    def test_ahci_cold_launch_and_reboot(self):
+        """Refresh the private NVRAM on every launch, but preserve writable guest data."""
+        import tempfile
+        import qemu_hardware_test as hardware
+
+        class Intercepted(Exception):
+            pass
+
+        with tempfile.TemporaryDirectory(prefix='hw-vars-', dir=ROOT / '.cache') as tmp:
+            root = Path(tmp)
+            build = root / 'build'
+            build.mkdir()
+            template, nvram = root / 'template.fd', build / 'OVMF_VARS.fd'
+            disk = build / 'hw-ahci.img'
+            template.write_bytes(b'firmware defaults')
+            (build / 'persistent.img').write_bytes(b'pristine disk image')
+            disk.write_bytes(b'writable disk')
+            self.assertFalse(nvram.exists())
+            seen = []
+
+            def intercept(argv, **kwargs):
+                drives = [argv[i + 1] for i in range(len(argv) - 1) if argv[i] == '-drive']
+                self.assertEqual(kwargs['cwd'], root)
+                self.assertIn('ich9-ahci,id=hwa', argv)
+                self.assertIn('if=pflash,format=raw,file=' + str(nvram), drives)
+                self.assertIn('if=none,id=sf-storage,format=raw,readonly=off,file=' + str(disk), drives)
+                seen.append((nvram.read_bytes() if nvram.exists() else None, disk.read_bytes()))
+                # Model two effects of a real boot at the process boundary.
+                nvram.write_bytes(b'private boot variables')
+                disk.write_bytes(b'committed guest data')
+                self.assertEqual(template.read_bytes(), b'firmware defaults')
+                raise Intercepted
+
+            with patch.object(hardware, 'ROOT', root), patch.object(qemu_test, 'ROOT', root), \
+                 patch.object(qemu_test, 'VARS_SRC', template), \
+                 patch.object(hardware.subprocess, 'Popen', side_effect=intercept) as popen:
+                for _ in range(2):
+                    with self.assertRaises(Intercepted):
+                        hardware.launch('ahci', 'ahci', 0)
+            self.assertEqual(popen.call_count, 2)
+            for index, expected_disk in enumerate((b'writable disk', b'committed guest data')):
+                with self.subTest(launch=('clean', 'dirty reboot')[index]):
+                    self.assertEqual(seen[index], (b'firmware defaults', expected_disk))
+            self.assertEqual(template.read_bytes(), b'firmware defaults')
+
+
 class FlakeHistory(unittest.TestCase):
     def setUp(self):
         import tempfile

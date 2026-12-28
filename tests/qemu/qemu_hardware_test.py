@@ -17,6 +17,8 @@ ROOT = qemu_test.ROOT
 
 def launch(model, base, logical_block_size):
     disk = ROOT / ('build/hw-' + model + '.img')
+    # Reset firmware NVRAM on each boot; the hardware test disk must survive reboot.
+    shutil.copyfile(qemu_test.VARS_SRC, ROOT / 'build/OVMF_VARS.fd')
     process = subprocess.Popen(qemu_test.command(256, disk, writable=True, model=base,
                                                  logical_block_size=logical_block_size),
                                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -26,9 +28,9 @@ def launch(model, base, logical_block_size):
     def read():
         while True:
             data = process.stdout.read(1)
+            chunks.put(data)  # EOF follows all diagnostic bytes, even on early exit.
             if not data:
                 break
-            chunks.put(data)
 
     threading.Thread(target=read, daemon=True).start()
     return process, chunks, output
@@ -41,13 +43,16 @@ def expect(model, process, chunks, output, text, timeout=90, start=0):
             raise RuntimeError(model + ' booted without persistence: ' +
                                repr(bytes(output[-512:])))
         if time.monotonic() > until:
-            raise RuntimeError(model + ' timed out waiting for ' + text)
-        if process.poll() is not None and chunks.empty():
-            raise RuntimeError(model + ' exited before ' + text)
+            raise RuntimeError(f'{model} timed out waiting for {text}: {bytes(output[-512:])!r}')
         try:
-            output.extend(chunks.get(timeout=.1))
+            data = chunks.get(timeout=.1)
         except queue.Empty:
             continue
+        if not data:
+            code = process.poll()
+            why = 'closed serial output' if code is None else f'exited ({code})'
+            raise RuntimeError(f'{model} {why} before {text}: {bytes(output[-512:])!r}')
+        output.extend(data)
 
 
 def session(model, base, logical_block_size, commands):
