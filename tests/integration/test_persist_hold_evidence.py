@@ -57,7 +57,8 @@ with tempfile.TemporaryDirectory(prefix='hold-evidence-', dir=ROOT / 'build') as
     def case(mode, state, transport, pid):
         success = mode == 'healthy'
         return {'mode': mode, 'state': state, 'transport': transport, 'passed': True,
-                'held_pid': pid, 'verified_reads': 259, 'phase': 6 if success else 7,
+                'held_pid': pid, 'verified_reads': 102 if state == 'PENDING' else 15,
+                'minimum_reads': 22 if state == 'PENDING' else 4, 'phase': 6 if success else 7,
                 'discard_outcome': 'discarded' if success else 'discard-ack-dropped',
                 'old_hold_deadline_expired': True, 'alice_denied_hold_and_discard': True,
                 'ram_access_retained': True, 'persist_read_blocked': True,
@@ -147,9 +148,11 @@ with tempfile.TemporaryDirectory(prefix='hold-evidence-', dir=ROOT / 'build') as
                              ('phase', 7 if success else 6), ('phase', True),
                              ('phase', False), ('discard_outcome', 'wrong')):
             bad = copy.deepcopy(good); bad['cases'][index][field] = value; check(bad, False)
-        for reads in (True, False, 258, 516):
+        for reads in (True, False, 3, good['cases'][index]['minimum_reads'] - 1, 1025):
             bad = copy.deepcopy(good); bad['cases'][index]['verified_reads'] = reads; check(bad, False)
-        for field in ('held_pid', 'verified_reads', 'phase', 'discard_outcome'):
+        for minimum in (True, 3, 1025, 4.0):
+            bad = copy.deepcopy(good); bad['cases'][index]['minimum_reads'] = minimum; check(bad, False)
+        for field in ('held_pid', 'verified_reads', 'minimum_reads', 'phase', 'discard_outcome'):
             bad = copy.deepcopy(good); bad['cases'][index].pop(field); check(bad, False)
         for field in ('old_hold_deadline_expired', 'alice_denied_hold_and_discard',
                       'ram_access_retained', 'persist_read_blocked', 'disk_bytes_preserved',
@@ -157,7 +160,7 @@ with tempfile.TemporaryDirectory(prefix='hold-evidence-', dir=ROOT / 'build') as
             for value in (False, 1):
                 bad = copy.deepcopy(good); bad['cases'][index][field] = value; check(bad, False)
             bad = copy.deepcopy(good); bad['cases'][index].pop(field); check(bad, False)
-        bad = copy.deepcopy(good); bad['cases'][index]['verified_reads'] = 515; check(bad, True)
+        bad = copy.deepcopy(good); bad['cases'][index]['verified_reads'] = 1024; check(bad, True)
 
     for path in source_paths:
         target = fake_root / path

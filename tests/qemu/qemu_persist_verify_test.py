@@ -3,7 +3,7 @@ from contextlib import nullcontext
 import json
 import re
 import subprocess
-from qemu_persist_test import ROOT, VM
+from qemu_persist_test import ROOT, VM, candidate_min_reads
 from qemu_persist_write_reply_test import command, check_transport
 from qemu_persist_terminal_test import SOURCES as TERMINAL_SOURCES, PRODUCTS, hashes
 from trust_sync_fixture import provider, STATE
@@ -30,6 +30,7 @@ def run():
                         command(vm,'write /persist/notes VERIFY-NOTE','write: OK')
                         command(vm,'install /disk/bin/diskhello.sfk','install: COMMITTED')
                     committed=disk.read_bytes()
+                    minimum=candidate_min_reads(committed)
                     command(vm,'login alice alice','login: alice uid=1000 gid=1000 session=2 home=/home/alice')
                     command(vm,'persist-terminal-test '+mode,'denied: root session required')
                     command(vm,'login root fox-root','login: root uid=0 gid=0 session=3 home=/home/root')
@@ -45,12 +46,11 @@ def run():
                     phase,pid,probe,guard,discard,death,retired,observations=map(int,rows[0])
                     verified,reads,attest_phase=map(int,attest[0]);success=mode=='verify'
                     assert pid>1 and pid!=int(old[0])and probe==1 and attest_phase==phase
-                    assert 1<=reads<=515
+                    assert reads==1 if mode=='verify-readerror' else minimum<=reads<=1024
                     if success:
-                        assert (phase,verified,guard,discard,death,retired)==(6,1,1,1,1,1)and observations>=1 and reads>=259
+                        assert (phase,verified,guard,discard,death,retired)==(6,1,1,1,1,1)and observations>=1
                     else:
                         assert (phase,verified,guard,discard,death,retired,observations)==(7,0,0,0,0,0,0)
-                        if mode=='verify-readerror':assert reads==1
                     assert text.splitlines().count('PERSIST CANDIDATE VERIFY PASSED')==int(success)
                     assert text.splitlines().count('PERSIST CANDIDATE VERIFY FAILED CLOSED')==int(not success)
                     if fault:
@@ -60,7 +60,7 @@ def run():
                 finally:vm.close(clean)
                 assert disk.read_bytes()==committed
                 cases.append({'mode':mode,'state':state,'transport':transport,'passed':True,'verified':success,
-                              'reads':reads,'phase':phase,'normal_discard':bool(discard),'old_capture_preserved':True,
+                              'reads':reads,'minimum_reads':minimum,'phase':phase,'normal_discard':bool(discard),'old_capture_preserved':True,
                               'old_stop_preserved':True,'disk_bytes_preserved':True,'root_read_error_injected':mode=='verify-readerror'})
         assert hashes(PRODUCTS)==products
         assert not STATE.exists()or not json.loads(STATE.read_text(encoding='utf-8'))['active']

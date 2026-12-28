@@ -6,10 +6,36 @@
 """
 import hashlib
 import json
+import re
 import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def persist_verify_host(results):
+    """Use the three actual host results, rejecting absent or ambiguous evidence."""
+    def counts(name, marker, cases=False):
+        row = json.loads((results / (name + '.json')).read_bytes())
+        if (row.get('name') != name or row.get('kind') != 'host' or
+                row.get('passed') is not True or row.get('exit_code') != 0 or
+                row.get('log') != 'build/results/' + name + '.log'):
+            raise ValueError('Invalid host evidence for ' + name)
+        log = (results / (name + '.log')).read_text(encoding='utf-8')
+        pattern = '^' + marker + r' PASS ([1-9][0-9]*) checks'
+        if cases:
+            pattern += r' across ([1-9][0-9]*) cases'
+        matches = list(re.finditer(pattern + ';', log, re.M))
+        if len(matches) != 1:
+            raise ValueError('Missing or duplicate counts for ' + name)
+        return tuple(map(int, matches[0].groups()))
+
+    volume, = counts('test_persist_candidate_volume', 'PERSIST CANDIDATE VOLUME')
+    parser, parser_cases = counts('test_persist_verify', 'PERSIST VERIFY', True)
+    owner, owner_cases = counts('test_persist_verify_owner', 'PERSIST VERIFY OWNER', True)
+    return {'passed': True, 'evidence': 'E1-real-txn-and-mocked-IPC',
+            'volume_checks': volume, 'parser_checks': parser, 'parser_cases': parser_cases,
+            'owner_checks': owner, 'owner_cases': owner_cases}
 
 
 def build_report(started):
@@ -85,7 +111,7 @@ def build_report(started):
     result['persist_candidate_host'] = {'passed':True,'evidence':'E1-host-real-signatures','owner_checks':216690,'owner_cases':67,'image_checks':688,'signed_fixtures':8}
     result['persist_idle_host'] = {'passed':True,'evidence':'E1-host-mocked-kernel','parser_checks':4173,'owner_checks':437812}
     result['persist_snapshot_host'] = {'passed':True,'evidence':'E1-host-independent-canonical-vectors','parser_checks':8197,'volume_checks':87,'owner_checks':170613,'trust_checks':95}
-    result['persist_verify_host'] = {'passed':True,'evidence':'E1-real-txn-and-mocked-IPC','volume_checks':5907,'parser_checks':4441242,'parser_cases':66,'owner_checks':751802,'owner_cases':58}
+    result['persist_verify_host'] = persist_verify_host(ROOT / 'build/results')
     result['ipc_branch_host'] = {'passed':True,'evidence':'E1-real-kernel-branch-revoke-mocked-user-copy','checks':9101}
     result['ipc_branch_qemu'] = {} if host_only else json.loads((ROOT/'build/ipc-branch-results.json').read_text(encoding='utf-8'))
     result['ipc_revocation_host'] = {'passed':True,'evidence':'E1-real-kernel-mocked-user-copy','checks':9151}

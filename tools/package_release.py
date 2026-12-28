@@ -72,7 +72,12 @@ if (fence_guest.get('passed') is not True or fence_guest.get('evidence')!='E2-ac
     raise SystemExit('Run actual Root/Fs admission fence, setter/raw/type guards, retained unknown DIRTY and fresh production recovery before packaging')
 
 # STOP evidence is distinct from non-destructive fencing and from restart.
-terminal_source_paths = ('tests/qemu/qemu_persist_terminal_test.py', 'tests/fixtures/persist_terminal_fault.c', 'tests/qemu/trust_sync_fixture.py', 'services/persist_terminal.c', 'services/persist.c', 'services/persist_client.c', 'services/init.c', 'services/console_policy.c', 'include/persistence.h', 'include/sf.h', 'include/libsf.h', 'services/persist_metadata.c', 'services/persistence.c', 'services/storage.c', 'kernel/core.c', 'kernel/ipc.c', 'tests/qemu/qemu_persist_test.py', 'tests/qemu/qemu_persist_write_reply_test.py', 'services/persist_candidate.c', 'services/persist_candidate.h', 'services/persist_idle.c', 'services/persist_idle.h', 'services/persist_snapshot.c', 'services/persist_snapshot.h', 'services/trust_fingerprint.c', 'services/trust_fingerprint.h', 'services/persist_terminal.h', 'include/persist_server.h', 'services/package.c', 'services/trust.c', 'include/package.h', 'services/persist_verify.c', 'services/persist_verify.h', 'services/persist_stage.c', 'services/persist_stage.h', 'services/storage_reply_owner.c', 'services/storage_reply_owner.h', 'services/storage_reply.h', 'services/persist_driver_info.c', 'services/persist_driver_info.h')
+terminal_source_paths = ('tests/qemu/qemu_persist_terminal_test.py', 'tests/fixtures/persist_terminal_fault.c', 'tests/qemu/trust_sync_fixture.py', 'services/persist_terminal.c', 'services/persist.c', 'services/persist_client.c', 'services/init.c', 'services/console_policy.c', 'include/persistence.h', 'include/sf.h', 'include/libsf.h', 'services/persist_metadata.c', 'services/persistence.c', 'services/storage.c', 'kernel/core.c', 'kernel/ipc.c', 'tests/qemu/qemu_persist_test.py', 'tests/qemu/qemu_persist_write_reply_test.py', 'services/persist_candidate.c', 'services/persist_candidate.h', 'services/persist_idle.c', 'services/persist_idle.h', 'services/persist_snapshot.c', 'services/persist_snapshot.h', 'services/trust_fingerprint.c', 'services/trust_fingerprint.h', 'services/persist_terminal.h', 'include/persist_server.h', 'services/package.c', 'services/trust.c', 'include/package.h', 'services/persist_verify.c', 'services/persist_verify.h', 'services/persist_stage.c', 'services/persist_stage.h', 'services/storage_reply_owner.c', 'services/storage_reply_owner.h', 'services/storage_reply.h', 'services/persist_driver_info.c', 'services/persist_driver_info.h',
+    'services/init_selftest.c', 'services/persist_volume.c', 'include/persist_volume.h',
+    'include/fs_driver.h', 'include/fs_layout.h', 'services/fs_driver.c',
+    'services/gpt.c', 'include/gpt.h', 'services/fat_store.c',
+    'services/fat32.c', 'services/ext2.c', 'tools/build.py',
+)
 terminal_source_sha256 = {p:hashlib.sha256((ROOT/p).read_bytes()).hexdigest() for p in terminal_source_paths}
 terminal_artifact_paths = ('build/bundle.bin', 'build/payload.S', 'build/esp/EFI/BOOT/BOOTX64.EFI', 'build/kernel.elf', 'build/storage.img', 'build/persistent.img', 'build/trust-policy.json')
 terminal_artifact_sha256 = {p:hashlib.sha256((ROOT/p).read_bytes()).hexdigest() for p in terminal_artifact_paths}
@@ -153,14 +158,17 @@ verify_guest = result.get('persist_verify_qemu',{})
 verify_cases = verify_guest.get('cases',[])
 def verify_case_valid(c):
     mode=c.get('mode');success=mode=='verify';reads=c.get('reads')
+    minimum=c.get('minimum_reads')
+    if type(minimum)is not int or not (5 if c.get('state')=='PENDING' else 4)<=minimum<=1024:return False
     if (mode not in ('verify','verify-readerror','verify-badreply','verify-dropped') or
         c.get('passed') is not True or type(reads)is not int or type(c.get('phase'))is not int or
         c.get('verified') is not success or c.get('normal_discard') is not success or
         c.get('phase')!=(6 if success else 7) or
         c.get('root_read_error_injected') is not (mode=='verify-readerror') or
         not all(c.get(k)is True for k in ('old_capture_preserved','old_stop_preserved','disk_bytes_preserved'))):return False
-    return reads==1 if mode=='verify-readerror' else 259<=reads<=515
-if (result.get('persist_verify_host')!={'passed':True,'evidence':'E1-real-txn-and-mocked-IPC','volume_checks':5907,'parser_checks':4441242,'parser_cases':66,'owner_checks':751802,'owner_cases':58} or
+    return reads==1 if mode=='verify-readerror' else minimum<=reads<=1024
+if (result.get('persist_verify_host')!={'passed':True,'evidence':'E1-real-txn-and-mocked-IPC','volume_checks':926,'parser_checks':8611988,'parser_cases':66,'owner_checks':754596,'owner_cases':58} or
+    any(type(result['persist_verify_host'][k]) is not int for k in ('volume_checks','parser_checks','parser_cases','owner_checks','owner_cases')) or
     verify_guest.get('passed') is not True or verify_guest.get('evidence')!='E2-real-isolated-readonly-volume-and-attestation' or
     verify_guest.get('source_sha256')!=verify_source_sha256 or verify_guest.get('production_sha256')!=terminal_artifact_sha256 or
     len(verify_guest.get('source_head',''))!=40 or any(c not in '0123456789abcdef' for c in verify_guest.get('source_head','')) or
@@ -178,9 +186,11 @@ hold_guest = result.get('persist_hold_qemu',{})
 hold_cases = hold_guest.get('cases',[])
 def hold_case_valid(c):
     mode=c.get('mode');success=mode=='healthy'
+    minimum=c.get('minimum_reads')
+    if type(minimum)is not int or not (5 if c.get('state')=='PENDING' else 4)<=minimum<=1024:return False
     return (mode in ('healthy','idle-dropdiscard') and c.get('passed') is True and
             type(c.get('held_pid'))is int and 1<c['held_pid']<=2147483647 and
-            type(c.get('verified_reads'))is int and 259<=c['verified_reads']<=515 and
+            type(c.get('verified_reads'))is int and minimum<=c['verified_reads']<=1024 and
             type(c.get('phase'))is int and c['phase']==(6 if success else 7) and
             c.get('discard_outcome')==('discarded'if success else'discard-ack-dropped') and
             all(c.get(k)is True for k in ('old_hold_deadline_expired','alice_denied_hold_and_discard',

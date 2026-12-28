@@ -7,4 +7,7 @@
 int sf_persist_volume_bounds(const SfFsDev *disk, uint64_t legacy_base,
                              uint64_t legacy_sectors, uint64_t *base,
                              uint64_t *sectors);
+/* Root 的候选校验只能读取选定卷内的相对扇区，不转交写入或刷盘回调。 */
+int sf_persist_volume_read_view(SfFsDev *out, const SfFsDev *disk,
+                               uint64_t legacy_base, uint64_t legacy_sectors);
 #endif

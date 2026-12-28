@@ -461,7 +461,9 @@ def main(policy_path=None):
     # 启动自检独立编译单元：只有测试构建才加入源列表，产品镜像不含其代码。
     init_sources = ['services/init.c', 'services/init_boot.c', 'services/init_launch.c', 'services/init_service.c', 'services/init_shell.c', 'services/init_surface.c', 'services/init_net.c', 'services/init_time.c', 'services/init_projection.c']
     if os.environ.get('SPIRITFOX_BOOT_SELFTEST') == '1':
-        init_sources.append('services/init_selftest.c')
+        # Only the diagnostic Root needs to resolve the candidate's read view.
+        init_sources.extend(['services/init_selftest.c', 'services/persist_volume.c',
+                             'services/gpt.c', 'services/fs_driver.c'])
     # ABI 兼容语料：所有构建校验签名与哈希；测试构建重新签名并写入启动期执行清单。
     if os.environ.get('SPIRITFOX_BOOT_SELFTEST') == '1':
         corpus_packages = abi_corpus.prepare(seed, application_seed)

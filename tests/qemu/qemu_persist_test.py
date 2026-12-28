@@ -161,6 +161,12 @@ def snapshot(data):
     return generation, 0, files
 
 
+def candidate_min_reads(image):
+    """Count a boot sector, root, boot directory, manifest and all listed payloads."""
+    _, _, files = snapshot(image)
+    return 4 + sum((len(data) + 511) // 512 for data in files.values())
+
+
 def rewrite(data, changes):
     """Rebuild the persist volume with repaired hashes, preserving generation."""
     data = bytes(data)

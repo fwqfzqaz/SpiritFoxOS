@@ -2,10 +2,14 @@
 import ast
 import copy
 import hashlib
+import json
 from pathlib import Path
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'tools'))
+from release_report import persist_verify_host
 tree = ast.parse((ROOT / 'tools/package_release.py').read_text(encoding='utf-8'))
 
 
@@ -53,14 +57,45 @@ with tempfile.TemporaryDirectory(prefix='verify-evidence-', dir=ROOT / 'build') 
     source_hashes = {p: hashlib.sha256((fake_root / p).read_bytes()).hexdigest() for p in source_paths}
     artifact_hashes = {p: hashlib.sha256((fake_root / p).read_bytes()).hexdigest() for p in artifact_paths}
     host = {'passed': True, 'evidence': 'E1-real-txn-and-mocked-IPC',
-            'volume_checks': 5907, 'parser_checks': 4441242, 'parser_cases': 66,
-            'owner_checks': 751802, 'owner_cases': 58}
+            'volume_checks': 926, 'parser_checks': 8611988, 'parser_cases': 66,
+            'owner_checks': 754596, 'owner_cases': 58}
+    results = fake_root / 'build/results'
+    results.mkdir(parents=True, exist_ok=True)
+    for name, marker in (
+            ('test_persist_candidate_volume', 'PERSIST CANDIDATE VOLUME PASS 926 checks'),
+            ('test_persist_verify', 'PERSIST VERIFY PASS 8611988 checks across 66 cases'),
+            ('test_persist_verify_owner', 'PERSIST VERIFY OWNER PASS 754596 checks across 58 cases')):
+        row = {'name': name, 'kind': 'host', 'passed': True, 'exit_code': 0,
+               'log': 'build/results/' + name + '.log'}
+        record = results / (name + '.json')
+        record.write_text(json.dumps(row))
+        log = results / (name + '.log')
+        log.write_text(marker + '; fixture\n')
+    assert persist_verify_host(results) == host
+    correct = log.read_text()
+    for text in ('', correct * 2, 'PASS', correct.replace(' checks', ' skipped')):
+        log.write_text(text)
+        try:
+            persist_verify_host(results)
+        except ValueError:
+            continue
+        raise AssertionError('ambiguous or missing host evidence accepted')
+    log.write_text(correct.replace('754596', '754597'))
+    assert persist_verify_host(results)['owner_checks'] == 754597
+    record.write_text(json.dumps(dict(row, passed=False)))
+    try:
+        persist_verify_host(results)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('failed host test accepted')
 
     def case(mode, state, transport):
         success = mode == 'verify'
         return {'mode': mode, 'state': state, 'transport': transport,
                 'passed': True, 'phase': 6 if success else 7,
-                'reads': 1 if mode == 'verify-readerror' else 259,
+                'reads': 1 if mode == 'verify-readerror' else (102 if state == 'PENDING' else 15),
+                'minimum_reads': 22 if state == 'PENDING' else 4,
                 'verified': success, 'normal_discard': success,
                 'root_read_error_injected': mode == 'verify-readerror',
                 'old_capture_preserved': True, 'old_stop_preserved': True,
@@ -139,11 +174,17 @@ with tempfile.TemporaryDirectory(prefix='verify-evidence-', dir=ROOT / 'build') 
         )
         for field, value in mutations:
             bad = copy.deepcopy(good); bad['cases'][index][field] = value; check(bad, False)
-        for reads in (0, 1, 2, 258, 516):
+        for reads in (0, 1, 2, 3, original['minimum_reads'] - 1, 1025):
             if reads == original['reads']:
                 continue
             bad = copy.deepcopy(good); bad['cases'][index]['reads'] = reads; check(bad, False)
         bad = copy.deepcopy(good); bad['cases'][index].pop('reads'); check(bad, False)
+        bad = copy.deepcopy(good); bad['cases'][index].pop('minimum_reads'); check(bad, False)
+        for minimum in (True, 3, 1025, 4.0):
+            bad = copy.deepcopy(good); bad['cases'][index]['minimum_reads'] = minimum; check(bad, False)
+        if original['mode'] != 'verify-readerror':
+            for reads in (original['minimum_reads'], 1024):
+                edge = copy.deepcopy(good); edge['cases'][index]['reads'] = reads; check(edge, True)
         if original['mode'] != 'verify-readerror':
             bad = copy.deepcopy(good); bad['cases'][index]['root_read_error_injected'] = True; check(bad, False)
 
