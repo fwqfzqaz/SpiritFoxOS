@@ -5,6 +5,11 @@ from pathlib import Path
 import re
 import zipfile
 
+if __package__:
+    from . import release_report
+else:
+    import release_report
+
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT/'build'
 result = json.loads((BUILD/'test-results.json').read_text(encoding='utf-8'))
@@ -14,7 +19,7 @@ if result.get('linux_blob_assembly') != {'passed':True,'payloads':3,'windows_and
                                       'space_in_path':True,'actual_assembler_bytes':True,'cache_refresh':True}:
     raise SystemExit('Run production Linux blob assembler path/byte/cache regression before packaging')
 cases = {'missing','badheader','badhash','badsignature','writable','ioerror'}
-if result.get('passed') is not True or result.get('version_policy_host') is not True or result.get('version_policy_qemu') is not True or result.get('update_health_qemu') is not True or result.get('update_fault_scenarios') != 3132 or result.get('iommu_qemu') is not True or result.get('persistence_qemu') is not True or result.get('qemu_memory_mib') != [128,256,512] or set(result.get('storage_failure_cases',[])) != cases:
+if result.get('passed') is not True or result.get('version_policy_host') is not True or result.get('version_policy_qemu') is not True or result.get('update_health_qemu') is not True or result.get('iommu_qemu') is not True or result.get('persistence_qemu') is not True or result.get('qemu_memory_mib') != [128,256,512] or set(result.get('storage_failure_cases',[])) != cases:
     raise SystemExit('Run the full test suite before packaging')
 if result.get('security_host') is not True or result.get('security_qemu') is not True:
     raise SystemExit('Run the kernel boundary and storage failure security regressions before packaging')
@@ -32,8 +37,10 @@ if result.get('namespace_opaque_host_assertions') != 22 or result.get('namespace
     raise SystemExit('Run opaque namespace client and real compile-boundary regressions before packaging')
 if result.get('namespace_handle_map_host_assertions') != 502975 or result.get('namespace_restart_host_assertions') != 24996:
     raise SystemExit('Run namespace client-generation and actual namespace restart regressions before packaging')
-if result.get('namespace_rpc_host_assertions') != [5506,30,52,2638,48065] or result.get('namespace_rpc_host_groups') != 5 or not result.get('namespace_recovery_qemu') or result.get('namespace_recovery_qemu_boots') != 2 or result.get('namespace_recovery_qemu_deaths') != 6:
-    raise SystemExit('Run trusted namespace transport/control, real Fs incarnation loss, dirty drain, stale app/Root and TRYING preservation regressions before packaging')
+try:
+    release_report.verify_current_namespace(result, BUILD/'results')
+except (OSError, ValueError, KeyError) as exc:
+    raise SystemExit('Current namespace RPC, filesystem and recovery evidence required: ' + str(exc)) from exc
 ownership=result.get('namespace_ownership',{})
 if result.get('console_policy_host_assertions') != 689 or result.get('launch_policy_host_assertions') != 2152 or result.get('policy_compile_boundary_tests') != 7:
     raise SystemExit('Run manager console/launch admission and real compile-boundary regressions before packaging')
@@ -394,7 +401,7 @@ if result.get('projection_width_host_assertions') != 9130 or result.get('project
     raise SystemExit('Run projection metadata/full-width seek host and both transport SDK regressions before packaging')
 if result.get('host_poll_deadline_host_tests') != 8:
     raise SystemExit('Run paused-host polling budgets and silent-guest rejection regressions before packaging')
-if result.get('truncate_host_assertions') != 83 or result.get('resize_fault_scenarios') != 3132 or result.get('truncate_qemu') is not True:
+if result.get('truncate_host_assertions') != 83 or result.get('truncate_qemu') is not True:
     raise SystemExit('Run truncate/zero-extension fault and VM regressions before packaging')
 if result.get('trust_policy_host') is not True or result.get('trust_policy_host_groups') != 7 or result.get('separate_signing_keys') is not True or result.get('trust_policy_qemu') is not True or result.get('trust_policy_qemu_boots') != 18:
     raise SystemExit('Run the key trust/purpose/revocation and rotation VM regressions before packaging')
@@ -461,8 +468,10 @@ if result.get('file_dup_host_checks') != 23740 or result.get('file_dup_qemu') is
     raise SystemExit('Run duplicate handle rights/cursor/lifetime host and production transport VM regressions before packaging')
 if result.get('file_pread_host_checks') != 4060596 or result.get('file_pread_qemu') is not True or result.get('file_pread_qemu_boots') != 2:
     raise SystemExit('Run positional read rights/cursor/backend host and production transport VM regressions before packaging')
-if result.get('txn_compat_host_assertions') != 2046559 or result.get('txn_compat_fault_scenarios') != 783 or result.get('txn_compat_qemu') is not True or result.get('txn_compat_qemu_boots') != 6:
-    raise SystemExit('Run legacy transaction geometry, first-upgrade faults and migration/restart VM regressions before packaging')
+try:
+    release_report.verify_current_persistence(result, BUILD/'results')
+except ValueError as exc:
+    raise SystemExit('Current FAT32/ext2, update rollback and truncate evidence required: ' + str(exc)) from exc
 if result.get('trust_host_assertions') != 29 or result.get('trust_qemu') is not True:
     raise SystemExit('Run persistent revocation host and VM regressions before packaging')
 schema_path = ROOT/'schemas/native-source-v1.schema.json'

@@ -217,5 +217,204 @@ class RunnerEvidence(unittest.TestCase):
         self.report.assert_not_called()
 
 
+class CurrentFilesystemReleaseGates(unittest.TestCase):
+    """Synthetic runner records only. No guest, compiler, or live build directory."""
+
+    @staticmethod
+    def source_logs():
+        # Expected producer output, deliberately independent of the report's gate definitions.
+        transport = ('Namespace Root-transport tests passed: 48065 assertions; semantic status/sender '
+                     'separation, full nonce, callback pumping/reentry, bounded timeout/death, cap cleanup; '
+                     'host exchange model')
+        namespace = ('NAMESPACE RECOVERY QEMU PASS: 2 boots/6 actual Fs deaths; disk-independent RAM/pipe, '
+                     'dirty refusal, confirmed-dead leases, stale Root/app rejection, TRYING bytes/package/'
+                     'revocations and accounts/sessions preserved, unavailable shell and bundle fallback')
+        persist = ('PERSIST QEMU PASS: durable file, trial confirmation, fault/nonzero/timeout rollback, '
+                   'interrupted trial, identity/digest/signature/version, idempotent reinstall, pending policy '
+                   'recheck, legacy selector, invalid state, write/flush/health EIO and interrupted commit')
+        trunc = ('TRUNCATE QEMU PASS: shrink/zero extension/clear/reboot, no-op and invalid input unchanged, '
+                 'read-only RPC refusal, unrelated package/state preserved, actual OUT/FLUSH EIO')
+        ext = 'PERSIST EXT2 QEMU PASS: GPT FAT32/ext2 layout, ext2-backed notes, reboot persistence, /disk untouched'
+        profiles = ('write reboot untrusted-slot write-error flush-error error-recovery update-first-failure '
+                    'update-health-failures update-pending-stage update-begin-error update-begin-recovery '
+                    'update-interrupted-trial update-recovery-error update-trial-recovery update-substituted-candidate '
+                    'update-confirm-stage update-confirm-error update-confirm-recovery update-legacy-selector '
+                    'update-invalid-state version-reject version-confirm version-reboot version-signed-malformed '
+                    'version-pending-downgrade version-pending-same-version version-pending-malformed').split()
+        errors = {'write-error', 'flush-error', 'update-begin-error', 'update-recovery-error', 'update-confirm-error'}
+        trunc_profiles = [f'truncate-{mode}-{profile}' for mode in ('legacy', 'modern')
+                         for profile in ('write', 'reboot', 'write-error', 'write-recovery', 'flush-error', 'flush-recovery')]
+
+        def boots(names, unknown, success):
+            lines = []
+            for name in names:
+                lines.append('Persistence VM: ' + name)
+                if name in unknown:
+                    lines.append('ROOT UNKNOWN COMPLETION PRESERVED: ' + name)
+            return '\n'.join([*lines, success])
+
+        return {
+            'test_fat32': 'fat32 checks=132',
+            'test_persist_ext2': 'persist ext2: e2fsck not installed, skipping consistency check\npersist ext2 checks=20',
+            'test_truncate': 'TRUNCATE PASS: 83 namespace assertions',
+            'test_namespace_control': 'Namespace control RPC tests passed: 5515 assertions',
+            'test_namespace_frontend': 'Namespace root-callback tests passed: 245 assertions',
+            'test_namespace_restart': 'Namespace server-restart tests passed: 24996 assertions',
+            'test_namespace_fat32': 'Namespace FAT32 directory tests passed: 71 assertions',
+            'test_namespace_ext2': 'ns ext2: e2fsck not installed, skipping consistency check\n'
+                                   'Namespace ext2 directory tests passed: 72 assertions',
+            'test_namespace_transport': transport,
+            'qemu_persist_test': boots(profiles, errors, persist),
+            'qemu_persist_ext2_test': boots(['ext2-write', 'ext2-reboot'], set(), ext),
+            'qemu_truncate_test': boots(trunc_profiles, {n for n in trunc_profiles if n.endswith('-error')}, trunc),
+            'qemu_namespace_recovery_test': boots(['namespace-recovery-legacy', 'namespace-recovery-modern'],
+                                                  set(), namespace),
+        }
+
+    def setUp(self):
+        import time
+        import release_report
+        self.report = release_report
+        self.results = Path(self.enterContext(tempfile.TemporaryDirectory(dir=ROOT / '.cache')))
+        self.finished = int(time.time()) - 2
+        self.started = self.finished - 60
+        self.logs = self.source_logs()
+        for name in self.logs:
+            self.write_case(name)
+
+    def write_case(self, name, *, changes=None, log=None):
+        from datetime import datetime, timezone
+        qemu = name.startswith('qemu_')
+        group = ('system' if name == 'qemu_truncate_test' else 'persistence') if qemu else None
+        path = self.results / (name + '.log')
+        stamp = datetime.fromtimestamp(self.finished, timezone.utc).strftime('%Y-%m-%dT%H:%M:%S%z')
+        command = (['python3', 'tests/qemu/' + name + '.py'] if qemu else
+                   ['-target', 'x86_64-windows-gnu', '-Iinclude', 'tests/host/' + name + '.c', '-o', 'build/' + name + '.exe'])
+        row = dict(schema='spiritfoxos-test-result-v1', name=name, kind='qemu' if qemu else 'host',
+                   group=group, passed=True, exit_code=0, command=command, duration_s=1.0, finished=stamp,
+                   log='build/results/' + path.name, artifacts={}, evidence={})
+        row.update(changes or {})
+        record = path.with_suffix('.json')
+        record.write_text(json.dumps(row), encoding='utf-8')
+        path.write_text((self.logs[name] if log is None else log) + '\n', encoding='utf-8')
+        for p in (path, record):
+            os.utime(p, (self.finished, self.finished))
+
+    def summary(self):
+        p = self.report.persistence_fields(self.results, self.started)
+        n = self.report.current_namespace_evidence(self.results, self.started)
+        return dict(p, namespace_rpc_current=n,
+                    namespace_restart_host_assertions=n['namespace_host_assertions']['test_namespace_restart'],
+                    namespace_recovery_qemu=True, namespace_recovery_qemu_boots=n['qemu_recovery']['boots'],
+                    namespace_recovery_qemu_deaths=n['qemu_recovery']['fs_deaths'])
+
+    def test_current_filesystems_and_retirement_round_trip(self):
+        summary = self.summary()
+        self.assertEqual(summary['persistence_current']['retired']['status'], 'retired')
+        self.assertEqual(set(summary['persistence_current']['retired']['suites']), {'txn', 'resize', 'update', 'txn_compat'})
+        self.assertEqual(set(summary['persistence_current']['cases']),
+                         {'test_fat32', 'test_persist_ext2', 'test_truncate', 'qemu_persist_test',
+                          'qemu_persist_ext2_test', 'qemu_truncate_test'})
+        n = summary['namespace_rpc_current']
+        self.assertEqual(n['retired_rpc_cases'], {'test_namespace_runtime': 'retired', 'test_namespace_process': 'retired'})
+        self.assertEqual(n['rpc_host_assertions']['test_namespace_frontend'], 245)
+        self.assertEqual(n['qemu_recovery'], {'boots': 2, 'fs_deaths': 6, 'transports': ['legacy', 'modern']})
+        for verify in (self.report.verify_current_persistence, self.report.verify_current_namespace):
+            verify(summary, self.results)
+
+    def test_ext2_checked_and_optional_checker_absent_are_distinct(self):
+        p, n = self.report.current_persistence_evidence, self.report.current_namespace_evidence
+        skipped_p = p(self.results, self.started)
+        skipped_n = n(self.results, self.started)
+        self.write_case('test_persist_ext2', log='persist ext2 checks=21')
+        self.write_case('test_namespace_ext2', log='Namespace ext2 directory tests passed: 73 assertions')
+        checked_p = p(self.results, self.started)
+        checked_n = n(self.results, self.started)
+        self.assertEqual(skipped_p['cases']['test_persist_ext2']['e2fsck'], 'not-run')
+        self.assertEqual(checked_p['cases']['test_persist_ext2']['e2fsck'], 'passed')
+        self.assertEqual((skipped_n['ext2_e2fsck'], checked_n['ext2_e2fsck']), ('skipped', 'passed'))
+
+    def test_canonical_pass_needs_real_current_pair(self):
+        name = 'test_fat32'
+        def read():
+            return self.report.current_case_log(self.results, name, 'host', None, self.started)
+
+        self.assertIn('fat32 checks=132', read())
+        for change in ({'name': 'other'}, {'schema': ''}, {'kind': 'integration'}, {'group': 'system'},
+                       {'log': 'build/results/alias.log'}, {'passed': 1}, {'exit_code': False},
+                       {'evidence': {'skipped': True}}, {'evidence': {'quarantined': True}},
+                       {'finished': '2000-01-01T00:00:00+0000'}, {'command': ['unrelated']}):
+            with self.subTest(change=change):
+                self.write_case(name, changes=change)
+                with self.assertRaises((ValueError, OSError)):
+                    read()
+        for ext in ('.json', '.log'):
+            self.write_case(name)
+            p = self.results / (name + ext)
+            os.utime(p, (self.started - 30, self.started - 30))
+            with self.subTest(stale=ext), self.assertRaises((ValueError, OSError)):
+                read()
+        self.write_case(name)
+
+    def test_marker_only_and_wrong_scope_do_not_prove_coverage(self):
+        p, n = self.report.current_persistence_evidence, self.report.current_namespace_evidence
+        for get, name, old, new in (
+                (p, 'test_fat32', 'checks=132', 'checks=1'),
+                (p, 'test_truncate', 'TRUNCATE PASS: 83 namespace assertions',
+                 'TRUNCATE PASS: 83 namespace assertions\nTRUNCATE PASS: 83 namespace assertions'),
+                (p, 'test_persist_ext2', 'e2fsck not installed, skipping consistency check', ''),
+                (p, 'qemu_persist_test', 'ROOT UNKNOWN COMPLETION PRESERVED: update-confirm-error', ''),
+                (p, 'qemu_persist_ext2_test', 'Persistence VM: ext2-reboot', 'Persistence VM: ext2-write'),
+                (p, 'qemu_truncate_test', 'Persistence VM: truncate-modern-flush-recovery', ''),
+                (n, 'test_namespace_transport', '; host exchange model', ''),
+                (n, 'test_namespace_frontend', '245 assertions', '1 assertions'),
+                (n, 'test_namespace_ext2', '72 assertions', '57 assertions'),
+                (n, 'test_namespace_fat32', '71 assertions', '3 assertions'),
+                (n, 'qemu_namespace_recovery_test', 'namespace-recovery-modern', 'namespace-recovery-legacy')):
+            with self.subTest(case=name):
+                original = self.logs[name]
+                self.assertEqual(original.count(old), 1)
+                self.write_case(name, log=original.replace(old, new))
+                with self.assertRaises((ValueError, OSError)):
+                    get(self.results, self.started)
+                self.write_case(name)
+
+    def test_packaging_rechecks_records_and_rejects_retired_or_altered_summaries(self):
+        import copy
+        summary = self.summary()
+        p, n = self.report.verify_current_persistence, self.report.verify_current_namespace
+        for verify, source, legacy, gate, flag in (
+                (p, 'qemu_persist_test', 'txn_fault_boundaries', 'persistence_current', 'persistence_qemu'),
+                (n, 'test_namespace_frontend', 'namespace_rpc_host_groups', 'namespace_rpc_current', 'namespace_recovery_qemu')):
+            for key, value in ((legacy, 0), (gate, {'passed': True}), (flag, 1), ('current_evidence_started', True)):
+                with self.subTest(gate=gate, key=key), self.assertRaises((ValueError, OSError)):
+                    verify({**summary, key: value}, self.results)
+            path = self.results / (source + '.log')
+            path.unlink()
+            with self.subTest(gate=gate, missing='log'), self.assertRaises((ValueError, OSError)):
+                verify(summary, self.results)
+            self.write_case(source)
+            (self.results / (source + '.json')).unlink()
+            with self.subTest(gate=gate, missing='row'), self.assertRaises((ValueError, OSError)):
+                verify(summary, self.results)
+            self.write_case(source)
+        name = 'test_fat32'
+        self.write_case(name, log='case log capture B\n' + self.logs[name])
+        with self.assertRaises((ValueError, OSError)):
+            p(summary, self.results)
+        self.write_case(name)
+        forged = copy.deepcopy(summary)
+        counts = forged['persistence_current']['cases']['test_fat32']
+        counts['checks'] = float(counts['checks'])
+        with self.assertRaises((ValueError, OSError)):
+            p(forged, self.results)
+        forged = copy.deepcopy(summary)
+        key = 'test_namespace_frontend'
+        counts = forged['namespace_rpc_current']['rpc_host_assertions']
+        counts[key] = float(counts[key])  # Python equality alone accepts 245.0 == 245.
+        with self.assertRaises((ValueError, OSError)):
+            n(forged, self.results)
+
+
 if __name__ == '__main__':
     unittest.main()
