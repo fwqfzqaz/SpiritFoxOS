@@ -28,6 +28,7 @@ int main(void){
  for(unsigned i=0;i<sizeof(terminal_admin)/sizeof(*terminal_admin);i++)CHECK(!sf_console_authorize(p,terminal_admin[i]));
  for(unsigned i=0;i<sizeof(admin)/sizeof(*admin);i++)CHECK(!sf_console_authorize(p,admin[i]));
  CHECK(!sf_console_authorize(p,"file-peer-test"));
+ CHECK(!sf_console_authorize(p,"disk-packages-test"));
  CHECK(!sf_console_authorize(p,"persist-quiescent")&&!sf_console_authorize(p,"persist-quiescence-test"));
  CHECK(!sf_console_login(p,"alice","alice",&id)&&id==2);
  CHECK(!sf_console_identity(p,&uid,&gid,&owner)&&uid==1000&&gid==1000&&owner==0x80000002u);
@@ -40,6 +41,7 @@ int main(void){
  CHECK(!sf_console_authorize(p,"persist-fence-testx")&&!sf_console_authorize(p,"persist-fence-testx healthy"));
  for(unsigned i=0;i<sizeof(admin)/sizeof(*admin);i++)CHECK(sf_console_authorize(p,admin[i])==SF_DENIED);
  CHECK(sf_console_authorize(p,"file-peer-test")==SF_DENIED);
+ CHECK(sf_console_authorize(p,"disk-packages-test")==SF_DENIED);
  CHECK(sf_console_authorize(p,"persist-quiescent")==SF_DENIED&&sf_console_authorize(p,"persist-quiescence-test")==SF_DENIED);
  for(unsigned i=0;i<sizeof(ordinary)/sizeof(*ordinary);i++)CHECK(!sf_console_authorize(p,ordinary[i]));
  CHECK(!memcmp(&before,sf_console_sessions(p),sizeof(before)));

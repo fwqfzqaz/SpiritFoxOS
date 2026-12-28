@@ -27,7 +27,8 @@ int sf_console_identity(const SfConsolePolicy *p,uint32_t *uid,uint32_t *gid,uin
  if(uid)*uid=s->uid;if(gid)*gid=s->gid;if(owner)*owner=sf_session_owner(sf_session_active(&p->sessions));return 0;
 }
 static int administrative(const char *line){
-#if SF_BOOT_SELFTEST
+#if SF_BOOT_SELFTEST || defined(SF_HOST_TEST)
+ if(!strcmp(line,"disk-packages-test"))return 1;
  if(!strcmp(line,"thread-capacity-test")||!strcmp(line,"spawn-grant-test"))return 1;
 #endif
  if(!strncmp(line,"netechobench ",sizeof("netechobench ")-1))return 1;

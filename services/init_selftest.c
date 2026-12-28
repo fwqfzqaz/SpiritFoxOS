@@ -1039,6 +1039,14 @@ void sf_selftest_abi_corpus(void){
  sf_log("ABI CORPUS PASSED entries=");sf_number(passed);sf_log("\n");
 }
 int sf_selftest_command(char*line){
+if(!strcmp(line,"disk-packages-test")){
+ /* Never auto-launch packages from a writable boot. An explicit admin
+  * probe also requires a healthy mount and the current trust policy. */
+ if(sf_persist_fenced()||!sf_persist_ready()||sf_persist_quiescent())
+  sf_log("disk-packages-test: refused\n");
+ else sf_selftest_disk_packages();
+ return 1;
+}
 if(!strcmp(line,"namespace-recovery-test")){namespace_recovery_test();return 1;}
 if(!strcmp(line,"persist-quiescence-test")){persist_quiescence_test();return 1;}
 if(!strcmp(line,"persist-terminal-test")){persist_terminal_test("");return 1;}
