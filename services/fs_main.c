@@ -140,7 +140,7 @@ static int64_t disk_dispatch(SfMessage*m){
   static uint8_t format_pool_memory[512];SfFsPool format_pool;
   sf_fs_pool_init(&format_pool,format_pool_memory,sizeof(format_pool_memory));
   r=sf_fs_format(&persist,"fat32",&pdev,&format_pool);if(r)return r;
-  sf_fs_unmount(&persist);
+  r=sf_fs_unmount(&persist);if(r)return r;
   m->handle=0;m->mode=SF_FS_FORMAT_FAT32;m->length=0;return 0;}
  case OP_FS_ENTRY:{
   if(!mounted)return SF_INVALID;

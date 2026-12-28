@@ -111,6 +111,10 @@ python3 tools/package/mkdisk.py --out build/disk.img \
 legacy 固定偏移，GPT 存在但缺少数据分区时明确失败，不回退裸盘。`mkdisk.py` 的
 `--layout` 同时接受 `fat32:<大小>` 与 `ext2:<大小>`，整盘按需稀疏写出。
 
+对首扇区全零且容量足够的未挂载可写盘，`mkfs /disk` 按固定布局建立两个 FAT32 卷。
+系统卷的 `/etc/readme.txt` 必须完整写入。文件写入返回字节数，格式化成功返回零。
+写入失败、短写、刷新或卸载失败均阻止报告成功。该操作不提供整盘原子回滚。
+
 ## 可插拔文件系统接口（VFS v2）
 
 `include/fs_driver.h` 定义卷、块设备视图与带能力的 vtable。上层不出现 BPB、FAT 或

@@ -11,7 +11,7 @@ static uint8_t pool_memory[256];
 static SfFsPool pool;
 static SfFsVolume volume;
 static SfNsClient client;
-static unsigned checks,leases;
+static unsigned checks,leases,flushes,fail_flush;
 #define CHECK(x) do{checks++;if(!(x)){printf("NS FAT32 FAIL line %d: %s\n",__LINE__,#x);return 1;}}while(0)
 static int dev_read(void*c,uint64_t lba,uint8_t out[512]){
  (void)c;if(lba>=SECTORS)return SF_INVALID;memcpy(out,store+lba*512,512);return 0;
@@ -19,7 +19,7 @@ static int dev_read(void*c,uint64_t lba,uint8_t out[512]){
 static int dev_write(void*c,uint64_t lba,const uint8_t in[512]){
  (void)c;if(lba>=SECTORS)return SF_INVALID;memcpy(store+lba*512,in,512);return 0;
 }
-static int dev_flush(void*c){(void)c;return 0;}
+static int dev_flush(void*c){(void)c;return ++flushes==fail_flush?SF_DEVICE_GONE:0;}
 static SfFsDev device(void){SfFsDev d={dev_read,dev_write,dev_flush,0,SECTORS,0,512,0};return d;}
 static int64_t root_reply(void*context,SfMessage*m){
  (void)context;m->length=0;m->status=0;
@@ -47,7 +47,15 @@ int main(void){
  memset(store,0,sizeof(store));
  sf_fs_pool_init(&pool,pool_memory,sizeof(pool_memory));
  SfFsDev dev=device();
- CHECK(!sf_fs_format(&volume,"fat32",&dev,&pool));
+ /* Exercise the same format + seed path as mkfs, then mount from media. */
+ CHECK(!sf_nsv_format(&dev));
+ unsigned completed_flushes=flushes;
+ CHECK(completed_flushes>0);
+ CHECK(!sf_fs_mount(&volume,"fat32",&dev,0,&pool,0));
+ static const char seed[]="SpiritFoxOS FAT32 volume\n";
+ char readback[sizeof(seed)];
+ CHECK(sf_fs_read(&volume,"/etc/readme.txt",0,readback,sizeof(readback))==(long)sizeof(seed)-1);
+ CHECK(!memcmp(readback,seed,sizeof(seed)-1));
  sf_nsv_init(root_reply,0);
  CHECK(!sf_nsc_connect(&client,77,exchange,0,0,SF_NS_B_ALL));
  CHECK(!mount_rw(1));
@@ -93,5 +101,10 @@ int main(void){
  CHECK(sf_nsc_open(&client,42,"/","/disk/archive/docs/renamed.txt",OPEN_READ,0,0)==SF_NOT_FOUND);
  CHECK(!sf_nsc_close(&client,42,(uint32_t)dir));
  sf_nsv_detach();
+ CHECK(!sf_fs_unmount(&volume));
+ for(fail_flush=1;fail_flush<=completed_flushes;fail_flush++){
+  memset(store,0,sizeof(store));flushes=0;
+  CHECK(sf_nsv_format(&dev)==SF_DEVICE_GONE);
+ }
  printf("Namespace FAT32 directory tests passed: %u assertions\n",checks);return 0;
 }

@@ -260,10 +260,14 @@ int sf_nsv_format(SfFsDev*dev){
  r=sf_fs_create(&volume,"/etc",1);
  if(!r)r=sf_fs_create(&volume,"/etc/readme.txt",0);
  static const char seed[]="SpiritFoxOS FAT32 volume\n";
- if(!r)r=(int)sf_fs_write(&volume,"/etc/readme.txt",0,seed,sizeof(seed)-1);
+ if(!r){
+  long bytes=sf_fs_write(&volume,"/etc/readme.txt",0,seed,sizeof(seed)-1);
+  if(bytes<0)r=(int)bytes;
+  else if(bytes!=(long)(sizeof(seed)-1))r=SF_BAD_FORMAT;
+ }
  if(!r)r=sf_fs_flush(&volume);
- sf_fs_unmount(&volume);
- return r;
+ int unmount=sf_fs_unmount(&volume);
+ return r?r:unmount;
 }
 void sf_nsv_detach(void){
  if(!service.volume.mounted)return;
