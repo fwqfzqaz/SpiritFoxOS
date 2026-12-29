@@ -1,4 +1,4 @@
-/* S3 系统调用探针：逐项验证 35 项子集（含 getdents64）与拒绝策略。
+/* Linux 系统调用探针：验证翻译器支持的调用、虚拟设备与拒绝策略。
  * 通过时打印 "LINUX SYSCALL PROBE PASSED"；任一失败以非零退出。 */
 #include "linux_raw.h"
 
@@ -19,6 +19,63 @@ static int directory_has(void *buffer,long bytes,const char *want){
   offset+=entry->d_reclen;
  }
  return 0;
+}
+
+static void probe_devices(int *failures){
+ int before=*failures;
+ char data[4097];
+ LxStat st;
+ long fd=lx_raw(LX_SYS_OPENAT,LX_AT_FDCWD,(long)"/dev/null",LX_O_RDWR,0,0,0);
+ check(failures,fd>=3,"null open");
+ if(fd>=3){
+  data[0]='n';
+  check(failures,lx_raw(LX_SYS_READ,fd,(long)data,1,0,0,0)==0&&data[0]=='n',"null eof");
+  check(failures,lx_write(fd,data,1)==1,"null discard");
+  check(failures,lx_raw(LX_SYS_FSTAT,fd,(long)&st,0,0,0,0)==0&&
+        (st.st_mode&LX_S_IFMT)==LX_S_IFCHR&&st.st_rdev==0x0103,"null stat");
+  check(failures,lx_raw(LX_SYS_IOCTL,fd,LX_TIOCGWINSZ,(long)data,0,0,0)==-LX_ENOTTY,"null not tty");
+  check(failures,lx_raw(LX_SYS_OPENAT,fd,(long)"dev/zero",LX_O_RDONLY,0,0,0)==-LX_ENOTDIR,"null dirfd");
+  check(failures,lx_raw(LX_SYS_CLOSE,fd,0,0,0,0,0)==0,"null close");
+ }
+ fd=lx_raw(LX_SYS_OPEN,(long)"dev/zero",LX_O_RDONLY,0,0,0,0);
+ check(failures,fd>=3,"zero open");
+ if(fd>=3){
+  for(unsigned i=0;i<sizeof(data);i++)data[i]='z';
+  long n=lx_raw(LX_SYS_READ,fd,(long)data,sizeof(data),0,0,0);
+  unsigned i=0;
+  while(i<4096&&!data[i])i++;
+  check(failures,n==4096&&i==4096&&data[i]=='z',"zero bounded read");
+  check(failures,lx_write(fd,data,1)==-LX_EBADF,"zero readonly");
+  check(failures,lx_raw(LX_SYS_LSEEK,fd,9,LX_SEEK_SET,0,0,0)==0,"zero seek");
+  LxPollfd p={(int)fd,LX_POLLIN,0};
+  check(failures,lx_raw(LX_SYS_POLL,(long)&p,1,0,0,0,0)==1&&p.revents==LX_POLLIN,"zero poll");
+  long copy=lx_raw(LX_SYS_DUP,fd,0,0,0,0,0);
+  check(failures,copy>=3&&copy!=fd,"zero dup");
+  lx_raw(LX_SYS_CLOSE,fd,0,0,0,0,0);
+  check(failures,lx_raw(LX_SYS_READ,fd,(long)data,1,0,0,0)==-LX_EBADF,"zero closed");
+  if(copy>=3){
+   data[0]=data[1]=data[2]='x';
+   LxIovec vec[2]={{(uint64_t)data,1},{(uint64_t)(data+2),1}};
+   check(failures,lx_raw(LX_SYS_READV,copy,(long)vec,2,0,0,0)==2&&
+         !data[0]&&data[1]=='x'&&!data[2],"zero dup readv");
+   check(failures,lx_write(copy,data,1)==-LX_EBADF,"zero dup mode");
+   lx_raw(LX_SYS_CLOSE,copy,0,0,0,0,0);
+  }
+ }
+ fd=lx_raw(LX_SYS_OPEN,(long)"/dev/zero",LX_O_WRONLY,0,0,0,0);
+ check(failures,fd>=3,"zero write open");
+ if(fd>=3){
+  check(failures,lx_raw(LX_SYS_FCNTL,fd,LX_F_GETFL,0,0,0,0)==LX_O_WRONLY,"zero access");
+  check(failures,lx_raw(LX_SYS_READ,fd,(long)data,1,0,0,0)==-LX_EBADF,"zero writeonly");
+  check(failures,lx_write(fd,data,sizeof(data))==(long)sizeof(data),"zero discard");
+  lx_raw(LX_SYS_CLOSE,fd,0,0,0,0,0);
+ }
+ check(failures,lx_raw(LX_SYS_NEWFSTATAT,LX_AT_FDCWD,(long)"/dev/zero",(long)&st,0,0,0)==0&&
+       (st.st_mode&LX_S_IFMT)==LX_S_IFCHR&&st.st_rdev==0x0105,"zero stat");
+ check(failures,lx_raw(LX_SYS_OPEN,(long)"/dev/null",LX_O_DIRECTORY,0,0,0,0)==-LX_ENOTDIR,"null directory");
+ check(failures,lx_raw(LX_SYS_OPEN,(long)"/dev/zero",LX_O_ACCMODE,0,0,0,0)==-LX_EINVAL,"zero bad mode");
+ check(failures,lx_raw(LX_SYS_OPEN,(long)"/dev/null",LX_O_CREAT,0,0,0,0)==-LX_EACCES,"null create denied");
+ if(before==*failures)lx_puts("LINUX NULL ZERO PASSED\n");
 }
 
 static int probe(void){
@@ -54,8 +111,10 @@ static int probe(void){
  if(fd>=3){
   long r=lx_raw(LX_SYS_GETDENTS64,fd,(long)buffer,sizeof(buffer),0,0,0);
   check(&failures,r>0&&directory_has(buffer,r,"readme.txt"),"getdents64");
+  check(&failures,lx_raw(LX_SYS_OPENAT,fd,(long)"dev/null",LX_O_RDONLY,0,0,0)<0,"no device under etc");
   lx_raw(LX_SYS_CLOSE,fd,0,0,0,0,0);
  }
+ probe_devices(&failures);
 
  /* 内存类：brk/mmap/munmap/mprotect */
  long base=lx_raw(LX_SYS_BRK,0,0,0,0,0,0);

@@ -1,7 +1,7 @@
 # 规划：Linux 应用兼容模块（有界兼容层）
 
-状态：S0 已评审 / S1 通过（E1）/ S2 完成（E2）/ S3 完成（E1+E2，工具夹具）/ S4 完成（TLS、线程与 futex）
-日期：2026-11-13
+状态：S0 已评审 / S1 通过（E1）/ S2 完成（E2）/ S3 完成（E1+E2，工具夹具）/ S4 完成（TLS、线程与 futex）/ S5 通过（动态 musl 夹具）/ S6 部分实现
+更新日期：2026-12-29
 适用项目：SpiritFoxOS（x86_64 UEFI 微内核原型）
 
 本文件回答四个问题：兼容到什么程度、由哪个模块承担、需要哪些内核机制增量、按什么顺序实施与验收。
@@ -200,6 +200,8 @@ Core 0
 
 ### S6 文件系统与设备（依赖 GOALS G1）
 
+- 当前进度（2026-12-29）：用户态翻译器支持 `/dev/null`、`/dev/zero`，拒绝共享映射并返回 `ENOTSUP`。详见[映射与设备边界](../../architecture/LINUX-RELATIONSHIP.md#内存映射)。
+- `qemu_linux_compat_test` 使用只读盘启动，检查 legacy 与 modern 两条路径。设备写入只丢弃数据，普通文件写入和掉电恢复仍需单独验收。尚未接入 `/dev/tty` 和 `/dev/urandom`，熵源要求见 §5.5。
 - 交付：可写文件语义（创建/截断/重命名/`fsync`）、`/dev/{null,zero,urandom,console,tty}`、`MAP_SHARED` 的明确边界（首期只支持私有映射，`MAP_SHARED` 返回 `ENOTSUP`）、文件 RPC 吞吐优化。
 - 验收（E2+E3）：文件操作工具集；掉电注入后已提交数据可读；只读拒绝语义与现状一致。
 - 回退：兼容层保持只读可用，写入按 `EROFS` 拒绝。
