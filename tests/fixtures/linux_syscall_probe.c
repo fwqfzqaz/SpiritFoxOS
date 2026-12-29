@@ -21,6 +21,80 @@ static int directory_has(void *buffer,long bytes,const char *want){
  return 0;
 }
 
+static long fd_ctl(long fd,long cmd,long arg){return lx_raw(LX_SYS_FCNTL,fd,cmd,arg,0,0,0);}
+static long fd_dup(long fd){return lx_raw(LX_SYS_DUP,fd,0,0,0,0,0);}
+static long fd_drop(long fd){return lx_raw(LX_SYS_CLOSE,fd,0,0,0,0,0);}
+
+static void probe_fd_limits(int *failures){
+ enum { cap=32,clo=1 };
+ int before=*failures,restore=0,p[2]={-1,-1};
+ long saved=-1,original=fd_ctl(0,LX_F_GETFD,0),base,alias,fill;
+ LxRlimit limit={0,0};
+ check(failures,lx_raw(LX_SYS_PRLIMIT64,0,LX_RLIMIT_NOFILE,0,(long)&limit,0,0)==0&&
+       limit.cur==cap&&limit.max==cap,"fd soft/hard limit");
+ check(failures,lx_raw(LX_SYS_PRLIMIT64,0,LX_RLIMIT_NOFILE,(long)&limit,0,0,0)==-LX_EPERM,"prlimit64 raise");
+ /* Only touch otherwise-empty probe slots; stdout/stderr are never destinations. */
+ if(original<0||fd_ctl(1,LX_F_GETFD,0)<0||fd_ctl(2,LX_F_GETFD,0)<0){
+  check(failures,0,"fd standard descriptors");return;
+ }
+ for(int n=3;n<cap;n++)if(fd_ctl(n,LX_F_GETFD,0)!=-LX_EBADF){
+  check(failures,0,"fd unexpected initial slot");return;
+ }
+#define FD_NEED(ok,label) do { if(!(ok)){check(failures,0,label);goto cleanup;} } while(0)
+ base=lx_raw(LX_SYS_OPEN,(long)"/dev/zero",LX_O_RDWR|LX_O_CLOEXEC,0,0,0,0);
+ FD_NEED(base==3&&fd_ctl(base,LX_F_GETFD,0)==clo,"fd open cloexec");
+ const int cmds[]={LX_F_DUPFD,LX_F_DUPFD_CLOEXEC};
+ for(unsigned i=0;i<sizeof(cmds)/sizeof(cmds[0]);i++){
+  FD_NEED(fd_ctl(base,cmds[i],-1)==-LX_EINVAL&&fd_ctl(base,cmds[i],cap)==-LX_EINVAL&&
+          fd_ctl(base,cmds[i],0x10000000aLL)==-LX_EINVAL,"fd minimum range");
+ }
+ FD_NEED(fd_ctl(base,LX_F_DUPFD,cap-1)==cap-1&&fd_ctl(cap-1,LX_F_GETFD,0)==0&&
+         fd_ctl(base,LX_F_DUPFD_CLOEXEC,cap-1)==-LX_EMFILE,"fd last with lower holes");
+ alias=fd_ctl(base,LX_F_DUPFD_CLOEXEC,10);
+ FD_NEED(alias==10&&fd_ctl(alias,LX_F_GETFD,0)==clo&&fd_ctl(base,LX_F_DUPFD,10)==11,"fd skip occupied");
+ FD_NEED(fd_ctl(base,LX_F_SETFD,0)==0&&fd_ctl(base,LX_F_GETFD,0)==0&&
+         fd_ctl(alias,LX_F_GETFD,0)==clo&&fd_ctl(alias,LX_F_GETFL,0)==LX_O_RDWR&&
+         fd_ctl(base,LX_F_GETFL,0)==LX_O_RDWR,"fd descriptor flags separate from access");
+ FD_NEED(lx_raw(LX_SYS_DUP2,alias,alias,0,0,0,0)==alias&&fd_ctl(alias,LX_F_GETFD,0)==clo&&
+         lx_raw(LX_SYS_DUP3,alias,alias,0,0,0,0)==-LX_EINVAL,"fd self duplication");
+ FD_NEED(lx_raw(LX_SYS_DUP3,base,11,LX_O_CLOEXEC,0,0,0)==11&&fd_ctl(11,LX_F_GETFD,0)==clo&&
+         lx_raw(LX_SYS_DUP2,alias,11,0,0,0,0)==11&&fd_ctl(11,LX_F_GETFD,0)==0&&
+         fd_ctl(alias,LX_F_GETFD,0)==clo,"fd replacement flags");
+ FD_NEED(fd_ctl(base,LX_F_SETFD,clo)==0&&fd_ctl(base,LX_F_GETFD,0)==clo&&
+         fd_ctl(11,LX_F_GETFD,0)==0&&fd_dup(base)==4&&fd_ctl(4,LX_F_GETFD,0)==0,"fd dup clears cloexec");
+
+ saved=fd_dup(0);FD_NEED(saved==5,"fd save stdin");
+ restore=1;
+ FD_NEED(fd_drop(0)==0&&lx_raw(LX_SYS_OPEN,(long)"/dev/null",LX_O_RDONLY,0,0,0,0)==0,"fd open reuses zero");
+ FD_NEED(fd_drop(0)==0&&fd_dup(alias)==0&&fd_ctl(0,LX_F_GETFD,0)==0,"fd dup reuses zero");
+ FD_NEED(fd_drop(0)==0&&lx_raw(LX_SYS_PIPE2,(long)p,LX_O_CLOEXEC,0,0,0,0)==0&&
+         p[0]==0&&p[1]==6&&fd_ctl(p[0],LX_F_GETFD,0)==clo&&fd_ctl(p[1],LX_F_GETFD,0)==clo,"fd pipe endpoints");
+ FD_NEED(fd_ctl(p[0],LX_F_SETFD,0)==0&&fd_ctl(p[0],LX_F_GETFD,0)==0&&fd_ctl(p[1],LX_F_GETFD,0)==clo&&
+         fd_drop(p[0])==0&&fd_drop(p[1])==0&&fd_ctl(0,LX_F_GETFD,0)==-LX_EBADF&&
+         fd_ctl(6,LX_F_GETFD,0)==-LX_EBADF,"fd pipe flags and close");
+ FD_NEED(lx_raw(LX_SYS_DUP2,saved,0,0,0,0,0)==0&&fd_ctl(0,LX_F_SETFD,original)==0&&
+         fd_ctl(0,LX_F_GETFD,0)==original,"fd restore stdin");
+ restore=0;
+
+ for(int n=3;n<cap;n++){
+  fill=fd_ctl(n,LX_F_GETFD,0);
+  FD_NEED(fill>=0||(fill==-LX_EBADF&&fd_dup(base)==n),"fd fill lowest hole");
+ }
+ FD_NEED(fd_dup(base)==-LX_EMFILE&&fd_ctl(base,LX_F_DUPFD,0)==-LX_EMFILE&&
+         lx_raw(LX_SYS_OPEN,(long)"/dev/null",LX_O_RDONLY,0,0,0,0)==-LX_EMFILE,"fd full table");
+ FD_NEED(fd_drop(cap-1)==0,"fd free last slot");
+ p[0]=p[1]=-1;
+ FD_NEED(lx_raw(LX_SYS_PIPE2,(long)p,LX_O_CLOEXEC,0,0,0,0)==-LX_EMFILE&&p[0]==-1&&p[1]==-1&&
+         fd_ctl(cap-1,LX_F_GETFD,0)==-LX_EBADF&&fd_dup(base)==cap-1,"fd failed pipe rolls back last slot");
+cleanup:
+ if(restore)check(failures,lx_raw(LX_SYS_DUP2,saved,0,0,0,0,0)==0&&
+                  fd_ctl(0,LX_F_SETFD,original)==0&&fd_ctl(0,LX_F_GETFD,0)==original,"fd cleanup restore stdin");
+ for(int n=3;n<cap;n++)if(fd_ctl(n,LX_F_GETFD,0)!=-LX_EBADF)
+  check(failures,fd_drop(n)==0&&fd_ctl(n,LX_F_GETFD,0)==-LX_EBADF,"fd cleanup slot");
+ if(before==*failures)lx_puts("LINUX FD LIMITS PASSED\n");
+#undef FD_NEED
+}
+
 static void probe_devices(int *failures){
  int before=*failures;
  char data[4097];
@@ -46,6 +120,11 @@ static void probe_devices(int *failures){
   while(i<4096&&!data[i])i++;
   check(failures,n==4096&&i==4096&&data[i]=='z',"zero bounded read");
   check(failures,lx_write(fd,data,1)==-LX_EBADF,"zero readonly");
+  LxIovec empty={0,0};
+  check(failures,lx_raw(LX_SYS_WRITEV,fd,(long)&empty,1,0,0,0)==-LX_EBADF,"zero empty writev direction");
+  check(failures,lx_raw(LX_SYS_READV,fd,0,0,0,0,0)==0,"zero empty readv");
+  check(failures,lx_raw(LX_SYS_READV,fd,0,1,0,0,0)==-LX_EFAULT,"zero missing readv");
+  check(failures,lx_raw(LX_SYS_READV,fd,0,LX_IOV_MAX+1,0,0,0)==-LX_EINVAL,"zero iov limit");
   check(failures,lx_raw(LX_SYS_LSEEK,fd,9,LX_SEEK_SET,0,0,0)==0,"zero seek");
   LxPollfd p={(int)fd,LX_POLLIN,0};
   check(failures,lx_raw(LX_SYS_POLL,(long)&p,1,0,0,0,0)==1&&p.revents==LX_POLLIN,"zero poll");
@@ -53,6 +132,7 @@ static void probe_devices(int *failures){
   check(failures,copy>=3&&copy!=fd,"zero dup");
   lx_raw(LX_SYS_CLOSE,fd,0,0,0,0,0);
   check(failures,lx_raw(LX_SYS_READ,fd,(long)data,1,0,0,0)==-LX_EBADF,"zero closed");
+  check(failures,lx_raw(LX_SYS_READV,fd,0,0,0,0,0)==-LX_EBADF,"closed empty readv");
   if(copy>=3){
    data[0]=data[1]=data[2]='x';
    LxIovec vec[2]={{(uint64_t)data,1},{(uint64_t)(data+2),1}};
@@ -67,6 +147,8 @@ static void probe_devices(int *failures){
  if(fd>=3){
   check(failures,lx_raw(LX_SYS_FCNTL,fd,LX_F_GETFL,0,0,0,0)==LX_O_WRONLY,"zero access");
   check(failures,lx_raw(LX_SYS_READ,fd,(long)data,1,0,0,0)==-LX_EBADF,"zero writeonly");
+  check(failures,lx_raw(LX_SYS_READV,fd,0,0,0,0,0)==-LX_EBADF,"zero empty readv direction");
+  check(failures,lx_raw(LX_SYS_WRITEV,fd,0,1,0,0,0)==-LX_EFAULT,"zero missing writev");
   check(failures,lx_write(fd,data,sizeof(data))==(long)sizeof(data),"zero discard");
   lx_raw(LX_SYS_CLOSE,fd,0,0,0,0,0);
  }
@@ -76,6 +158,65 @@ static void probe_devices(int *failures){
  check(failures,lx_raw(LX_SYS_OPEN,(long)"/dev/zero",LX_O_ACCMODE,0,0,0,0)==-LX_EINVAL,"zero bad mode");
  check(failures,lx_raw(LX_SYS_OPEN,(long)"/dev/null",LX_O_CREAT,0,0,0,0)==-LX_EACCES,"null create denied");
  if(before==*failures)lx_puts("LINUX NULL ZERO PASSED\n");
+}
+
+/* Probe a negative open without using any unexpected descriptor. */
+static long terminal_open_status(int dirfd,const char *name,int flags){
+ long r=lx_raw(LX_SYS_OPENAT,dirfd,(long)name,flags,0,0,0);
+ if(r>=3)lx_raw(LX_SYS_CLOSE,r,0,0,0,0,0);
+ return r<0?r:0;
+}
+
+static void probe_terminal(int *failures,int etc_fd){
+ enum { probe_enxio=6 }; /* Linux x86_64 ENXIO; no native ABI dependency. */
+ int before=*failures;
+ const char *path="/dev/console";
+ long missing=terminal_open_status(etc_fd,"dev/terminal-absent",LX_O_RDONLY);
+ check(failures,missing<0&&terminal_open_status(etc_fd,"dev/console",LX_O_RDONLY)==missing,"relative console stays under etc");
+ check(failures,terminal_open_status(-1,path,LX_O_RDONLY)==-LX_EACCES,"console absolute readonly");
+ check(failures,terminal_open_status(LX_AT_FDCWD,"dev/console",LX_O_RDWR)==-LX_EACCES,"console rdwr");
+ check(failures,terminal_open_status(LX_AT_FDCWD,path,LX_O_WRONLY|LX_O_DIRECTORY)==-LX_ENOTDIR,"console directory");
+ check(failures,terminal_open_status(LX_AT_FDCWD,path,LX_O_ACCMODE)==-LX_EINVAL,"console bad mode");
+ check(failures,terminal_open_status(LX_AT_FDCWD,path,LX_O_WRONLY|0x40000000)==-LX_EINVAL,"console bad flags");
+ check(failures,terminal_open_status(LX_AT_FDCWD,"/dev/tty",LX_O_RDWR)==-probe_enxio,"no controlling tty");
+ check(failures,terminal_open_status(-1,"dev/console",LX_O_WRONLY)==-LX_EBADF,"console bad dirfd");
+ check(failures,terminal_open_status(1,"dev/console",LX_O_WRONLY)==-LX_ENOTDIR,"console nondir fd");
+ check(failures,lx_raw(LX_SYS_FCNTL,1,LX_F_GETFL,0,0,0,0)==LX_O_WRONLY&&
+       lx_raw(LX_SYS_FCNTL,2,LX_F_GETFL,0,0,0,0)==LX_O_WRONLY,"stdio output mode");
+
+ long fd=lx_raw(LX_SYS_OPENAT,LX_AT_FDCWD,(long)"dev/console",LX_O_WRONLY,0,0,0);
+ check(failures,fd>=3,"relative console open");
+ if(fd<3)return;
+ /* Avoid pulling compiler-rt memset into this freestanding ELF. */
+ LxStat pst,st;
+ pst.st_mode=st.st_mode=0;
+ pst.st_rdev=st.st_rdev=0;
+ check(failures,lx_raw(LX_SYS_NEWFSTATAT,-1,(long)path,(long)&pst,0,0,0)==0&&
+       (pst.st_mode&LX_S_IFMT)==LX_S_IFCHR&&pst.st_rdev==0x0501,"console path stat");
+ LxWinsize ws={0};
+ char unused='x'; /* Request zero bytes even if a future regression accepts input. */
+ check(failures,lx_raw(LX_SYS_READ,fd,(long)&unused,0,0,0,0)==-LX_EBADF,"console no read");
+ check(failures,lx_raw(LX_SYS_FSTAT,fd,(long)&st,0,0,0,0)==0&&
+       (st.st_mode&LX_S_IFMT)==LX_S_IFCHR&&st.st_rdev==0x0501,"console char device");
+ check(failures,lx_raw(LX_SYS_IOCTL,fd,LX_TIOCGWINSZ,(long)&ws,0,0,0)==0&&
+       ws.ws_col==80&&ws.ws_row==25,"console winsize");
+ check(failures,lx_raw(LX_SYS_IOCTL,fd,0xdead,(long)&ws,0,0,0)==-LX_ENOTTY,"console bad ioctl");
+ LxPollfd p={(int)fd,LX_POLLIN|LX_POLLOUT,0};
+ check(failures,lx_raw(LX_SYS_POLL,(long)&p,1,0,0,0,0)==1&&p.revents==LX_POLLOUT,"console output ready");
+ p.events=LX_POLLIN;p.revents=LX_POLLOUT;
+ check(failures,lx_raw(LX_SYS_POLL,(long)&p,1,0,0,0,0)==0&&!p.revents,"console input not ready");
+
+ long copy=lx_raw(LX_SYS_DUP,fd,0,0,0,0,0);
+ check(failures,copy>=3&&copy!=fd,"console dup");
+ check(failures,lx_raw(LX_SYS_CLOSE,fd,0,0,0,0,0)==0&&
+       lx_raw(LX_SYS_FCNTL,fd,LX_F_GETFL,0,0,0,0)==-LX_EBADF,"console close");
+ if(copy>=3&&copy!=fd){
+  static const char line[]="LINUX CONSOLE WRITE OK\n";
+  check(failures,lx_raw(LX_SYS_FCNTL,copy,LX_F_GETFL,0,0,0,0)==LX_O_WRONLY,"console dup mode");
+  check(failures,lx_write(copy,line,sizeof(line)-1)==(long)(sizeof(line)-1),"console dup output");
+  check(failures,lx_raw(LX_SYS_CLOSE,copy,0,0,0,0,0)==0,"console dup close");
+ }
+ if(before==*failures)lx_puts("LINUX TERMINAL ACCESS PASSED\n");
 }
 
 static int probe(void){
@@ -112,6 +253,7 @@ static int probe(void){
   long r=lx_raw(LX_SYS_GETDENTS64,fd,(long)buffer,sizeof(buffer),0,0,0);
   check(&failures,r>0&&directory_has(buffer,r,"readme.txt"),"getdents64");
   check(&failures,lx_raw(LX_SYS_OPENAT,fd,(long)"dev/null",LX_O_RDONLY,0,0,0)<0,"no device under etc");
+  probe_terminal(&failures,(int)fd);
   lx_raw(LX_SYS_CLOSE,fd,0,0,0,0,0);
  }
  probe_devices(&failures);
@@ -135,6 +277,12 @@ static int probe(void){
        ==-LX_ENOSYS,"mmap fixed");
  check(&failures,lx_raw(LX_SYS_MMAP,0,4096,LX_PROT_READ,LX_MAP_SHARED|LX_MAP_ANONYMOUS|0x40000000,-1,0)
        ==-LX_EINVAL,"mmap unknown flag");
+ const int private_anon=LX_MAP_PRIVATE|LX_MAP_ANONYMOUS;
+ check(&failures,lx_raw(LX_SYS_MMAP,0,4096,LX_PROT_NONE,private_anon,-1,0)==-LX_ENOTSUP,"mmap none");
+ check(&failures,lx_raw(LX_SYS_MMAP,0,4096,LX_PROT_READ,private_anon,-1,0)==-LX_ENOTSUP,"mmap readonly");
+ check(&failures,lx_raw(LX_SYS_MMAP,0,4096,LX_PROT_WRITE,private_anon,-1,0)==-LX_ENOTSUP,"mmap writeonly");
+ check(&failures,lx_raw(LX_SYS_MMAP,0,4096,LX_PROT_EXEC,private_anon,-1,0)==-LX_ENOSYS,"mmap exec");
+ check(&failures,lx_raw(LX_SYS_MMAP,0,4096,0x40000000,private_anon,-1,0)==-LX_EINVAL,"mmap unknown prot");
  long mapping=lx_raw(LX_SYS_MMAP,0,4096,LX_PROT_READ|LX_PROT_WRITE,
                      LX_MAP_PRIVATE|LX_MAP_ANONYMOUS,-1,0);
  check(&failures,mapping>0,"mmap");
@@ -145,6 +293,8 @@ static int probe(void){
   check(&failures,r==0,"mprotect rw");
   r=lx_raw(LX_SYS_MPROTECT,mapping,4096,LX_PROT_READ|LX_PROT_EXEC,0,0,0);
   check(&failures,r==-LX_ENOSYS,"mprotect exec");
+  check(&failures,lx_raw(LX_SYS_MPROTECT,mapping,4096,LX_PROT_READ,0,0,0)==-LX_ENOTSUP,"mprotect readonly");
+  check(&failures,lx_raw(LX_SYS_MPROTECT,mapping,4096,LX_PROT_NONE,0,0,0)==-LX_ENOTSUP,"mprotect none");
   r=lx_raw(LX_SYS_MUNMAP,mapping,4096,0,0,0,0);
   check(&failures,r==0,"munmap");
  }
@@ -172,11 +322,7 @@ static int probe(void){
  LxSysinfo info;
  r=lx_raw(LX_SYS_SYSINFO,(long)&info,0,0,0,0,0);
  check(&failures,r==0&&info.totalram>0&&info.mem_unit>0,"sysinfo");
- LxRlimit limit;
- r=lx_raw(LX_SYS_PRLIMIT64,0,LX_RLIMIT_NOFILE,0,(long)&limit,0,0);
- check(&failures,r==0&&limit.cur==64,"prlimit64 query");
- r=lx_raw(LX_SYS_PRLIMIT64,0,LX_RLIMIT_NOFILE,(long)&limit,0,0,0);
- check(&failures,r==-LX_EPERM,"prlimit64 raise");
+ probe_fd_limits(&failures);
 
  /* ioctl/poll/ppoll */
  LxWinsize window;
