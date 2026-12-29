@@ -111,6 +111,10 @@ python3 tools/package/mkdisk.py --out build/disk.img \
 legacy 固定偏移，GPT 存在但缺少数据分区时明确失败，不回退裸盘。`mkdisk.py` 的
 `--layout` 同时接受 `fat32:<大小>` 与 `ext2:<大小>`，整盘按需稀疏写出。
 
+对首扇区全零且容量足够的未挂载可写盘，`mkfs /disk` 按固定布局建立两个 FAT32 卷。
+系统卷的 `/etc/readme.txt` 必须完整写入。文件写入返回字节数，格式化成功返回零。
+写入失败、短写、刷新或卸载失败均阻止报告成功。该操作不提供整盘原子回滚。
+
 ## 可插拔文件系统接口（VFS v2）
 
 `include/fs_driver.h` 定义卷、块设备视图与带能力的 vtable。上层不出现 BPB、FAT 或
@@ -256,13 +260,14 @@ QEMU `qemu_persist_ext2_test` 在 GPT FAT32/ext2 磁盘上验证真实写入、�
 | `OP_FS_ENTRY (98)` | offset=槽号 | 路径与大小 |
 | `OP_FS_FIND (99)` | data=命名空间绝对路径 | 槽号与文件大小 |
 | `OP_FS_READ (100)` | mode=槽号、offset=文件内偏移 | 有界数据块 |
-| `OP_FS_STOP (101)` | 无 | 卸载卷，由管理器回收 |
+| `OP_FS_STOP (101)` | 仅 Root；mode=0 常规卸载，mode=1 显式拆除已死亡驱动的卷；handle、offset、length 为零 | 两种模式均回零 handle、offset、mode、length；成功表示解除卷的发布 |
 | `OP_FS_BLOCK_READ (102)` | offset=512 对齐 | 半扇区 |
 | `OP_FS_BLOCK_WRITE_RUN (128)` | offset=512 对齐；length 为 512 倍数且 ≤ 4096 | 一次写入整段连续扇区 |
 
 `sf-fs` 把连续扇区写先放进 4 KiB 写合并缓冲：满 8 个扇区或出现不连续扇区时以
 `OP_FS_BLOCK_WRITE_RUN` 一次提交，使每个扇区的两次半块 IPC 降为一次运行请求；
-读、flush、挂载与卸载前都会先刷新缓冲，失败时保留缓冲交由上层重试。
+读、flush、挂载与常规卸载前先提交写合并。写合并提交失败时保留待提交扇区。正常可写卷的
+最终刷盘错误（含 `SF_DEVICE_GONE`）原样返回并保留挂载；本次请求不转为离线拆除。
 
 `OP_FS_FORMAT` 只接受空白设备，建立两个 FAT32 卷，并在卷 1 写入
 `/etc/readme.txt`。命名空间目录、RAMFS、`/disk` 节点投影和持久化客户端仍留在
@@ -271,9 +276,15 @@ QEMU `qemu_persist_ext2_test` 在 GPT FAT32/ext2 磁盘上验证真实写入、�
 ## 装载与引用
 
 `/disk` 的文件、目录 open-description 都持有文件系统租约。独立 open 分别计数，dup
-共享租约，最后一次 close 才释放。文件系统模块依赖块驱动；已挂载时停止驱动返回
-依赖阻塞。卸载先关准入，忙时取消并恢复访问；没有引用后才移除节点、释放依赖并停止
-驱动。
+共享租约，最后一次 close 才释放。挂载持有原块驱动的租约。Root 先检查
+OPEN、DIRTY、在途请求和回复流所有权，只对租约匹配且原 PID 已确认死亡的挂载
+选择离线 STOP。发送 STOP 前关闭新访问。Fs 若仍有卷引用或待提交的合并写，
+返回 `SF_BUSY` 并保留状态。离线清理成功时仅释放卷的
+本地投影、后端及缓存，不发送块 I/O，也不对介质上的数据作刷盘承诺。
+
+Root 收到匹配的成功回复才解除挂载、释放该租约。收到已确认的失败才恢复本次准入。
+若回复丢失或不合法，挂载准入保持关闭、租约和槽位保留，不重试 STOP。
+`stop disk` 是后续独立步骤，原有资源与设备隔离检查不变。
 
 从盘装载模块时，进程服务以按需增长的匿名映射持有私有包，校验签名后创建地址空间。
 从盘装载应用时，包体经 `SYS_SHM_CREATE/MAP/GRANT` 以只读共享内存交给 native 运行时；

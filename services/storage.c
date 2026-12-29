@@ -47,6 +47,7 @@ static uint32_t namespace_descriptions;
  * a candidate's shared reply stream while it is borrowed or quarantined. */
 static SfStorageReplyOwner reply_owner;
 static int mount_admission,mount_driver_lease;
+static uint32_t mounted_driver_pid; /* identity pinned by the mount's driver lease */
 static uint8_t load_scratch[SF_STORAGE_SNAPSHOT_BYTES];
 uint8_t* sf_storage_scratch(void){return load_scratch;}
 int sf_storage_driver(uint32_t*ep,uint32_t*reply,uint32_t*pid,uint64_t*bytes,int*writable){
@@ -114,7 +115,7 @@ int sf_storage_broker(unsigned timeout_ms){
    uint8_t data[512];int r=sector(0,m.offset/512,data);m.status=r;
    if(!r){memcpy(m.data,data+m.mode,256);m.length=256;}else m.length=0;
   }
-  else if(!m.mode&&sf_block_run(capacity,m.offset,m.length)){
+  else if(!m.mode&&sf_block_run(capacity/512,m.offset,m.length)){
    int r=run_read(m.offset,(unsigned)m.length,m.data);m.status=r;if(r)m.length=0;
   }
   else{m.status=SF_INVALID;m.length=0;}
@@ -174,21 +175,27 @@ int64_t sf_storage_namespace_exchange(void*context,SfMessage*m){
  fs_transport.service=fs_service_ep;fs_transport.reply=fs_service_reply;fs_transport.peer=fs_pid;
  return sf_nst_exchange(&fs_transport,m);
 }
-static int fs_status_call(SfMessage*m){
+static int fs_status_call(SfMessage*m,int*answered){
  int64_t from=sf_storage_namespace_exchange(0,m);
  if(from<0){sf_ns_peer_lost();return(int)from;}
- if(m->length>sizeof(m->data)||m->status>0||m->status<SF_VERSION_REJECTED){sf_ns_peer_lost();return SF_BAD_FORMAT;}
+ if(m->length>sizeof(m->data)||m->status>0||m->status<SF_VERSION_REJECTED||
+    (m->h.opcode==OP_FS_STOP&&(m->handle||m->offset||m->mode||m->length))){
+  sf_ns_peer_lost();return SF_BAD_FORMAT;
+ }
+ if(answered)*answered=1;
  return(int)m->status;
 }
-static int fs_call(SfMessage*m){
+static int fs_call_result(SfMessage*m,int*answered){
+ if(answered)*answered=0;
  if(!fs_pid||!fs_service_ep||!fs_service_reply)return SF_DEVICE_GONE;
  if(fs_requests==UINT64_MAX)return SF_NO_SPACE;
- m->h.request_id=++fs_requests;m->h.cap_count=0;return fs_status_call(m);
+ m->h.request_id=++fs_requests;m->h.cap_count=0;return fs_status_call(m,answered);
 }
+static int fs_call(SfMessage*m){return fs_call_result(m,0);}
 static int fs_send_cap(SfMessage*m,uint32_t cap){
  if(!fs_pid||!fs_service_ep||!fs_service_reply)return SF_DEVICE_GONE;
  if(fs_requests==UINT64_MAX)return SF_NO_SPACE;
- m->h.request_id=++fs_requests;m->h.cap_count=1;m->handle=cap;return fs_status_call(m);
+ m->h.request_id=++fs_requests;m->h.cap_count=1;m->handle=cap;return fs_status_call(m,0);
 }
 static int create_ep(uint32_t*out){long h=sf_sys(SYS_EP_CREATE,0,0,0);if(h<0)return(int)h;*out=(uint32_t)h;return 0;}
 static int fs_endpoints(void){
@@ -403,6 +410,7 @@ fail:
 }
 int sf_storage_start(void){
  if(sf_persist_fenced())return SF_DRAINING;
+ if(mounted||mount_driver_lease)return SF_BUSY;
  if(!candidate_count)return SF_NOT_FOUND;
  while(candidate_next<candidate_count){
   int r=start_candidate(candidate_next,0);
@@ -440,17 +448,30 @@ int sf_storage_mount(void){
  int r=sf_ns_mount_check(ns,"/disk");if(r)return r;
  r=sfmod_acquire(manager,driver_slot,RES_LEASE);if(r)return r;mount_driver_lease=1;
  r=mount_disk_view();if(r){sfmod_release(manager,driver_slot,RES_LEASE);mount_driver_lease=0;return r;}
- writable=write_grant;mounted=1;mount_admission=1;
+ mounted_driver_pid=driver_pid;writable=write_grant;mounted=1;mount_admission=1;
  sf_log("[STORAGE] format ");sf_number((uint64_t)fs_format_id);sf_log("\n");return 0;
 }
 int sf_storage_unmount(void){
  if(sf_persist_fenced())return SF_DRAINING;
- if(!mounted||fs_slot<0)return SF_NOT_FOUND;mount_admission=0;
- if(manager->modules[fs_slot].resources[RES_OPEN]||manager->modules[fs_slot].resources[RES_DIRTY]){mount_admission=1;return SF_BUSY;}
- int r=sf_ns_unmount(ns,1);if(r){mount_admission=1;return r;}
- SfMessage m;sf_message(&m,OP_FS_STOP,0);r=fs_call(&m);if(r){sf_ns_peer_lost();return r;}
- if(mount_driver_lease){r=sfmod_release(manager,driver_slot,RES_LEASE);if(r)return r;mount_driver_lease=0;}
- mounted=0;writable=0;sf_persist_driver_down();return 0;
+ if(!mounted||fs_slot<0)return SF_NOT_FOUND;
+ if(!mount_admission)return SF_DRAINING;
+ if(!mount_driver_lease||driver_slot<0||!manager->modules[driver_slot].resources[RES_LEASE]||
+    !mounted_driver_pid||mounted_driver_pid!=driver_pid)return SF_STALE_HANDLE;
+ if(fs_transport.inflight||namespace_descriptions||
+    manager->modules[fs_slot].resources[RES_OPEN]||manager->modules[fs_slot].resources[RES_DIRTY])return SF_BUSY;
+ int r=sf_storage_reply_access();if(r)return r;
+ /* PID 1 sees RUNNING (wider than int32), an int32 exit status, or
+  * NOT_FOUND for a retired PID. Never infer death from a block/FLUSH reply. */
+ int64_t state=sf_sys(SYS_TASK_STATUS,mounted_driver_pid,0,0);
+ if(state!=SF_TASK_RUNNING&&(state<INT32_MIN||state>INT32_MAX))return SF_BAD_FORMAT;
+ mount_admission=0;
+ SfMessage m;int answered;sf_message(&m,OP_FS_STOP,0);m.mode=state!=SF_TASK_RUNNING;
+ /* A single STOP. A missing/malformed reply leaves entry closed and the
+  * original lease pinned. A confirmed refusal keeps the volume mounted. */
+ r=fs_call_result(&m,&answered);
+ if(r){if(answered)mount_admission=1;return r;}
+ r=sfmod_release(manager,driver_slot,RES_LEASE);if(r)return r;
+ mount_driver_lease=0;mounted_driver_pid=0;mounted=0;writable=0;sf_persist_driver_down();return 0;
 }
 int sf_storage_stop(void){
  if(sf_persist_fenced())return SF_DRAINING;
@@ -521,5 +542,8 @@ void sf_storage_tests(void){
  sf_assert(!sf_storage_unmount(),"unmount drains file references");sf_message(&m,OP_BLOCK_STOP,0);sf_assert(!call(&m),"driver quiesces before process teardown");
  int candidate_ep=sf_sys(SYS_EP_CREATE,0,0,0);sf_assert(candidate_ep>0,"replacement endpoint allocated");int replacement=spawn("sf-virtio-blk.sfmod",candidate_ep,RIGHT_RECV,granted_device,0,driver_reply);sf_assert(replacement==SF_BUSY,"live stopped driver cannot share DMA arena with replacement");sf_sys(SYS_CAP_REVOKE,candidate_ep,0,0);
  sf_assert(!sf_storage_stop(),"device ownership releases after old address space teardown");sf_assert(!sf_storage_start()&&!sf_storage_mount(),"block driver and filesystem restart cleanly");
- int held=sf_ns_open(ns,1,"/","/disk/etc/readme.txt",1);sf_assert(held>0&&!sf_sys(SYS_KILL,driver_pid,SF_DEVICE_GONE,0),"driver death invokes kernel device reset");sf_persist_driver_down();char text[64];sf_assert(sf_ns_read(ns,1,held,text,sizeof(text))==SF_DEVICE_GONE,"dead driver invalidates cached file access");sf_ns_close(ns,1,held);sf_assert(!sf_storage_unmount()&&!sf_storage_stop()&&!sf_storage_start()&&!sf_storage_mount(),"confirmed reset allows isolated driver recovery");sf_log("STORAGE READY\n");
+ int held=sf_ns_open(ns,1,"/","/disk/etc/readme.txt",1);char text[64];
+ sf_assert(held>0&&sf_ns_pread(ns,1,held,text,sizeof(text),0)>0,"mounted file readable before driver death");
+ sf_assert(!sf_sys(SYS_KILL,driver_pid,SF_DEVICE_GONE,0),"driver death invokes kernel device reset");sf_persist_driver_down();
+ sf_assert(sf_ns_read(ns,1,held,text,sizeof(text))==SF_DEVICE_GONE,"dead driver invalidates cached file access");sf_ns_close(ns,1,held);sf_assert(!sf_storage_unmount()&&!sf_storage_stop()&&!sf_storage_start()&&!sf_storage_mount(),"confirmed reset allows isolated driver recovery");sf_log("STORAGE READY\n");
 }

@@ -752,7 +752,9 @@
           "services/fs_driver.c",
           "services/fat32.c",
           "services/fat_store.c",
-          "services/ext2.c"
+          "services/ext2.c",
+          "services/persist_volume.c",
+          "services/gpt.c"
         ],
         "crypto": true,
         "no_unused": true,
@@ -1250,6 +1252,21 @@
     ],
     "integration": [
       {
+        "name": "integration.test_bootstrap",
+        "kind": "integration",
+        "script": "tests/integration/test_bootstrap.py"
+      },
+      {
+        "name": "integration.test_runner_evidence",
+        "kind": "integration",
+        "script": "tests/integration/test_runner_evidence.py"
+      },
+      {
+        "name": "integration.test_sparse_images",
+        "kind": "integration",
+        "script": "tests/integration/test_sparse_images.py"
+      },
+      {
         "name": "integration.test_packages",
         "kind": "integration",
         "script": "tests/integration/test_packages.py"
@@ -1726,6 +1743,13 @@
         "kind": "qemu",
         "group": "persistence",
         "script": "tests/qemu/qemu_persist_test.py",
+        "args": []
+      },
+      {
+        "name": "qemu_persist_chunk_test",
+        "kind": "qemu",
+        "group": "persistence",
+        "script": "tests/qemu/qemu_persist_chunk_test.py",
         "args": []
       },
       {

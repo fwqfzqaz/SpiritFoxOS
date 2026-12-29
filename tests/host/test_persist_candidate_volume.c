@@ -168,7 +168,8 @@ static void malformed_volume_cases(void){
  memcpy(candidate_media,valid_candidate_media,sizeof(candidate_media));candidate_fresh();
  memset(&out,0xa5,sizeof(out));before=out;before_call();bad_lba=0;read_error=SF_DEVICE_GONE;
  int r=persist_candidate_verify_volume(&expected,candidate_read,candidate_media,&out);
- CVCHECK(r==SF_DEVICE_GONE&&!memcmp(&out,&before,sizeof(out)));check_io_and_quarantine(0);
+ CVCHECK(r==SF_DEVICE_GONE&&!memcmp(&out,&before,sizeof(out)));
+ CVCHECK(candidate_reads==1);check_io_and_quarantine(0);
 }
 
 static void precondition_cases(void){

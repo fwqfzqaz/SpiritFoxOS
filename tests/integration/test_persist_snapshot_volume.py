@@ -11,6 +11,8 @@ def main():
         folder=Path(name);archive=folder/'libsfcore-zig.a';shutil.copyfile(build.rust_lib('host'),archive);exe=folder/('snapshot-volume'+build.EXE)
         build.run(['-target',build.HOST,'-g0','-O2','-Wall','-Wextra','-Werror','-Wno-unused-parameter','-DSF_HOST_TEST',
                    '-Iinclude','-Iservices','-Ibuild','-Ivendor/monocypher','tests/host/test_persist_snapshot_volume.c',
+                   'services/fs_driver.c','services/fat32.c','services/fat_store.c','services/ext2.c',
+                   'services/persist_volume.c','services/gpt.c',
                    'services/update.c','services/version.c',*build.CRYPTO,str(archive),'-o',str(exe)])
         result=subprocess.run([str(exe),expected],capture_output=True,text=True,encoding='utf-8',errors='replace')
         print(result.stdout+result.stderr,end='',flush=True);result.check_returncode()

@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "ext2_host.h"
 #include "fs_driver.h"
 #include "fat32.h"
 #include "gpt.h"
@@ -165,7 +166,7 @@ int main(void){
  CHECK(!sf_fs_unmount(&volume));
 
  /* 7. 工具一致性：mkdisk.py 生成镜像，驱动解析并挂载其分区。 */
- int status=system("python3 tools/package/mkdisk.py --out build/test-gpt.img --layout fat32:2M,fat32:2M --file 1:/etc/readme.txt=README.md");
+ int status=system(GPT_MKDISK "--out build/test-gpt.img --layout fat32:2M,fat32:2M --file 1:/etc/readme.txt=README.md");
  CHECK(status==0);
  FILE*image=fopen("build/test-gpt.img","rb");CHECK(image);
  size_t bytes=fread(media,1,sizeof(media),image);fclose(image);
@@ -182,13 +183,25 @@ int main(void){
 
  /* 8. /persist 选择：GPT 上的 Linux 数据分区；缺分区拒绝；legacy 回退。 */
  uint64_t base=0,sectors=0;
+ SfFsDev candidate;uint8_t sample[512];
  build_disk(16);
  CHECK(sf_persist_volume_bounds(&disk,1111,2222,&base,&sectors)==SF_NOT_FOUND);
+ CHECK(sf_persist_volume_read_view(&candidate,&disk,1111,2222)==SF_NOT_FOUND&&!candidate.read);
  memset(media,0,sizeof(media));
  CHECK(!sf_persist_volume_bounds(&disk,1111,2222,&base,&sectors)&&base==1111&&sectors==2222);
+ media[1111*512]=0x53;media[(1111+2222-1)*512]=0x46;
+ CHECK(!sf_persist_volume_read_view(&candidate,&disk,1111,2222));
+ CHECK(!candidate.write&&!candidate.flush&&disk.write==media_write);
+ CHECK(!sf_fs_dev_read(&candidate,0,sample)&&sample[0]==0x53);
+ CHECK(!sf_fs_dev_read(&candidate,2221,sample)&&sample[0]==0x46);
+ CHECK(sf_fs_dev_read(&candidate,2222,sample)==SF_INVALID);
+ CHECK(sf_fs_dev_read(&candidate,UINT64_MAX,sample)==SF_INVALID);
+ CHECK(sf_fs_dev_write(&candidate,0,sample)==SF_READ_ONLY&&media[1111*512]==0x53);
+ CHECK(sf_persist_volume_read_view(&candidate,&disk,DISK_SECTORS-1,2)==SF_INVALID&&!candidate.read);
  build_disk(16);media[512+16]^=0xFF;
  CHECK(sf_persist_volume_bounds(&disk,1111,2222,&base,&sectors)==SF_BAD_FORMAT);
- status=system("python3 tools/package/mkdisk.py --out build/test-gpt-ext2.img"
+ CHECK(sf_persist_volume_read_view(&candidate,&disk,1111,2222)==SF_BAD_FORMAT&&!candidate.read);
+ status=system(GPT_MKDISK "--out build/test-gpt-ext2.img"
   " --layout fat32:2M,ext2:2M --file 2:/boot/current=README.md");
  CHECK(status==0);
  image=fopen("build/test-gpt-ext2.img","rb");CHECK(image);
@@ -196,6 +209,10 @@ int main(void){
  SfGpt mixed;CHECK(!sf_gpt_parse(&disk,&mixed)&&mixed.count==2);
  CHECK(!sf_persist_volume_bounds(&disk,1111,2222,&base,&sectors));
  CHECK(base==mixed.parts[1].base&&sectors==mixed.parts[1].length);
+ CHECK(!sf_persist_volume_read_view(&candidate,&disk,1111,2222));
+ CHECK(candidate.base==base&&candidate.sectors==sectors&&!candidate.write&&!candidate.flush);
+ CHECK(!sf_fs_dev_read(&candidate,2,sample)&&sample[56]==0x53&&sample[57]==0xef);
+ CHECK(sf_fs_dev_read(&candidate,sectors,sample)==SF_INVALID);
  SfFsDev persist_part;CHECK(!sf_fs_dev_partition(&persist_part,&disk,base,sectors));
  fresh_pool(&pool,pool_memory,sizeof(pool_memory));
  CHECK(!sf_fs_mount(&volume,0,&persist_part,0,&pool,0));

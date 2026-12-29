@@ -48,7 +48,14 @@ Python 3.13、Zig 0.13.0（`tools/bootstrap.py` 下载/校验）、rustup/Cargo 
 
 ## Windows prototype tests
 
-源文件：[windows.yml](../../.github/workflows/windows.yml)。`push` 与 `pull_request` 均触发，120分钟绝对上限；执行完整构建、宿主/集成/QEMU测试和发布门，最后无论成功失败都尝试上传已有产物。2026-11-18核实PR #38的Windows PR作业在90分钟硬上限被取消，尚在事务兼容VM中，没有该步骤断言失败；PR #36同日完整测试用时5217秒，原余量已不足以覆盖runner波动、准备和发布。调整总预算，单次VM期限、断言与完整测试清单不变，超时取消不能算测试通过。
+源文件为 [windows.yml](../../.github/workflows/windows.yml)。`push` 和 `pull_request` 都触发完整构建、宿主和集成测试、QEMU 测试及发布门。作业总时限为 150 分钟。单次 VM 的期限和断言不变，超时取消不能算测试通过。
+
+作业启用 Python UTF-8 模式，在构建前下载并校验图形测试使用的 WAD。它只进入测试盘，不进入发布包。
+逐用例的原始输出和退出码保存在 `build/results/`。完整运行时，
+`build/release-evidence.json` 的 `complete` 检查清单成员是否齐全且无多余项，
+`coverage_complete` 还要求每项实际通过。失败、缺失或多余记录会阻止生成成功报告。
+隔离项不能用于打包。核对全覆盖时还要查 `summary.skipped_cases` 和日志中的子检查，
+例如 Windows 可能缺少 `e2fsck`。旧的成功报告不能代替本次缺失的文件。
 
 ```yaml
 name: Windows prototype tests
@@ -56,7 +63,9 @@ on: [push, pull_request]
 jobs:
   prototype:
     runs-on: windows-latest
-    timeout-minutes: 120
+    timeout-minutes: 150
+    env:
+      PYTHONUTF8: '1'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -66,6 +75,8 @@ jobs:
       - name: Install Rust targets
         # Both native host tests and BOOTX64.EFI use Windows GNU/COFF.
         run: rustup target add x86_64-unknown-none x86_64-pc-windows-gnu
+      - name: Fetch and verify the WAD for the release regression
+        run: python tools/doom_asset.py --fetch
       - run: python tools/test.py
       - run: python tools/package_release.py
       - uses: actions/upload-artifact@v4
@@ -74,6 +85,8 @@ jobs:
           name: spiritfoxos-test-results
           path: |
             build/*.log
+            build/results/
+            build/release-evidence.json
             build/test-results.json
             build/bundle.bin
             build/payload.S
@@ -86,15 +99,21 @@ jobs:
 
 ## Linux 测试证据流水线
 
-源文件：[linux.yml](../../.github/workflows/linux.yml)。固定 `ubuntu-24.04`，push/PR 触发。安装 QEMU/OVMF 后并行运行宿主与四个 QEMU 分组，最后聚合发布证据；Linux 不再只跑宿主。
+源文件为 [linux.yml](../../.github/workflows/linux.yml)。push 和 PR 在 `ubuntu-24.04` 上并行运行宿主作业和四个 QEMU 分组，最后聚合发布证据。宿主作业用 `bootstrap.py --host-only` 准备编译依赖。各 QEMU 分组先安装 QEMU 和 OVMF，再运行默认的完整依赖检查。
 
 | job | 内容 |
 | --- | --- |
-| `host` | 构建 + 宿主/集成测试 + `fuzz.py --smoke`（60 秒覆盖引导 fuzz 门）+ `limits.py --host-only` 与入库基线比对 + `doc_lint.py`。 |
-| `qemu` | matrix：`baseline` / `persistence` / `devices` / `system` 四组并行，各自构建并运行 `tools/test.py --group <组>`。 |
+| `host` | 构建、宿主和集成测试、每目标 20 秒的 smoke 检查、宿主指标和足迹基线比对、失败语义、隔离策略和文档校验。 |
+| `qemu` | `baseline`、`persistence`、`devices`、`system` 四组并行，各自构建并运行 `tools/test.py --deterministic --group <组>`。 |
 | `evidence` | 下载全部 `build/results/*.json`，`tools/test.py --aggregate-only` 生成 `build/release-evidence.json` 与汇总。 |
 
-每个用例只写自己的 `build/results/<name>.json`；新增用例改 `tests/manifest.json` 即可，不需要改编排器。工作流要点：
+每个用例输出 `build/results/<name>.json` 和对应日志。宿主作业的 `qemu-host`
+与四组 QEMU 都只上传 `build/results/` 下的文件，上传前移除各自的
+`summary.json`。这样合并后记录都直接位于 `build/results/`，不会多嵌套一层
+`results/`。其他宿主诊断保存在 `host-diagnostics` 中。Linux 的 devices 组
+尝试获取 WAD，缺镜像时该项明确记为跳过，不能据此认定图形测试通过。
+
+以下为主要步骤节选。
 
 ```yaml
 on: [push, pull_request]
@@ -105,10 +124,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: {python-version: '3.13'}
-      - run: python3 tools/bootstrap.py
+      - run: python3 tools/bootstrap.py --host-only
       - run: rustup target add x86_64-unknown-none x86_64-unknown-linux-gnu x86_64-pc-windows-gnu
       - run: python3 tools/test.py --host-only
       - run: python3 tools/fuzz.py --smoke
+      - run: python3 tools/build.py
       - run: python3 tools/limits.py --host-only --json build/limits-pr.json
       - run: python3 tools/limits_compare.py --current build/limits-pr.json
       - run: python3 tools/doc_lint.py --check-generated
@@ -120,7 +140,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: python3 tools/bootstrap.py
-      - run: python3 tools/test.py --group ${{ matrix.group }}
+      - if: matrix.group == 'devices'
+        continue-on-error: true
+        run: python3 tools/doom_asset.py --fetch
+      - run: python3 tools/test.py --deterministic --group ${{ matrix.group }}
   evidence:
     needs: [host, qemu]
     steps:
@@ -146,6 +169,7 @@ Windows PowerShell（每步成功后再执行下一步）：
 ```powershell
 python tools/bootstrap.py
 rustup target add x86_64-unknown-none x86_64-pc-windows-gnu
+python tools/doom_asset.py --fetch
 python tools/test.py
 python tools/package_release.py
 ```
@@ -158,10 +182,13 @@ sudo apt-get install -y qemu-system-x86 ovmf
 python3 tools/bootstrap.py
 rustup target add x86_64-unknown-none x86_64-unknown-linux-gnu x86_64-pc-windows-gnu
 python3 tools/test.py --host-only
-python3 tools/test.py --group baseline       # 单组 QEMU，可换 persistence/devices/system
-python3 tools/fuzz.py --smoke                # 60 秒覆盖引导 fuzz；长跑用 --seconds 600
+python3 tools/test.py --deterministic --group baseline  # 可换 persistence/devices/system
+python3 tools/fuzz.py --smoke                # Linux CI 每目标 20 秒
+python3 tools/build.py                       # 恢复产品镜像，排除启动自检占用
 python3 tools/limits.py --host-only --json build/limits-pr.json
 python3 tools/limits_compare.py --current build/limits-pr.json
+python3 tools/limits.py --footprint-only --json build/footprint.json
+python3 tools/limits_compare.py --current build/footprint.json --footprint-only
 python3 tools/doc_lint.py --check-generated
 ```
 
@@ -190,7 +217,7 @@ Linux 如需完整 VM 验证，改用 `python3 tools/test.py`；只有完整测�
 
 额度阶段改为先申请一块含 32 个独立 16 KiB 访客栈的测试 arena，循环中只调用 clone。每个栈都有独立区域，最后一次被拒绝的尝试也使用独立栈；要求 31 个子线程成功、下一次 clone 精确返回 EAGAIN。原 TLS/互斥测试仍使用 64 KiB 访客栈，内核为兼容线程分配的 64 KiB 栈和原有 ABI 均未修改。所有已启动线程退出后才整体释放 arena；mmap 失败与其他 clone 错误仍使测试失败，日志保留错误码和创建数。
 
-复现和验证入口为 `python tests/qemu/qemu_posix_test.py`（只读 storage 盘启动）与 `python tests/qemu/qemu_linux_compat_test.py`（持久盘副本启动）。每次源码变化后先重新构建；本地专项与完整托管结果分别记录。
+复现和验证入口为 `python tests/qemu/qemu_posix_test.py`（只读 storage 盘启动）与 `python tests/qemu/qemu_linux_compat_test.py`（将持久盘副本作为只读设备启动）。后者要求 `STORAGE READY`，并核对动态 musl、七个工具、系统调用和线程探针。可写盘启动会跳过依赖只读根的测试。每次源码变化后先重新构建。本地专项与完整托管结果分别记录。
 
 ## Persist 终止证据的原始产物
 

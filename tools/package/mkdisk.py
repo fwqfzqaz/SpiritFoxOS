@@ -129,24 +129,6 @@ class _ByteSink:
         return bytes(self.data)
 
 
-class _FileSink:
-    def __init__(self, path, total):
-        path = Path(path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        self.file = open(path, 'wb')
-        self.file.truncate(total)
-        self.total = total
-
-    def write_at(self, offset, data):
-        self.file.seek(offset)
-        self.file.write(data)
-
-    def finish(self):
-        self.file.truncate(self.total)
-        self.file.close()
-        return None
-
-
 def _layout_parts(parts):
     cursor = ALIGN
     for part in parts:
@@ -195,9 +177,8 @@ def create_image(layout, out):
     parts = parse_layout(layout) if isinstance(layout, str) else layout
     disk_sectors = _layout_parts(parts)
     total = disk_sectors * SECTOR
-    sink = _FileSink(out, total)
-    _write_disk(parts, sink, disk_sectors)
-    sink.finish()
+    with mkext2.image_file(out, total) as sink:
+        _write_disk(parts, sink, disk_sectors)
     return disk_sectors
 
 

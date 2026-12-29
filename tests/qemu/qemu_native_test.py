@@ -1,19 +1,13 @@
 """Two-base private native images, signed relocation refusal and persistence."""
 import struct
-from qemu_persist_test import VM,ROOT
+from qemu_persist_test import CORE_RESOURCES, ROOT, VM, resource_files
 from mkpersist import create
 from sfpack import Crypto,seal
 
 
 def run():
-    source=(ROOT/'build/persistent.img').read_bytes()
-    count=struct.unpack_from('<I',source,24)[0]
-    files={}
-    for i in range(count):
-        name,off,size=struct.unpack_from('<64sQQ',source,512+i*128)
-        path=name.rstrip(b'\0').decode()
-        if path in ('/etc/readme.txt','/modules/disk-echo.sfmod','/bin/diskhello.sfk','/bin/pieprobe.sfk'):
-            files[path]=source[off:off+size]
+    source = (ROOT / 'build/persistent.img').read_bytes()
+    files = resource_files(source, CORE_RESOURCES)
     good=(ROOT/'build/pieprobe.sfk').read_bytes()
     relocation=struct.unpack_from('<Q',good,96+3*64+8)[0]
     crypto=Crypto();seed=(ROOT/'.keys/application.seed').read_bytes()

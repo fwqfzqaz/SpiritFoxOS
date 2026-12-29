@@ -8,7 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/wait.h>
+#include "ext2_host.h"
 #include "ext2.h"
 #include "fs_driver.h"
 
@@ -21,7 +21,6 @@ static unsigned checks;
 static uint64_t wall=1700000000ull;
 
 #define CHECK(c) do{checks++;if(!(c)){fprintf(stderr,"EXT2 LARGE FAIL line %d\n",__LINE__);exit(1);}}while(0)
-static int run(const char*cmd){int status=system(cmd);return status>=0?WEXITSTATUS(status):-1;}
 #ifdef _WIN32
 static int seek64(FILE*f,long long off){return _fseeki64(f,off,SEEK_SET);}
 #else
@@ -45,14 +44,8 @@ static SfFsDev device(void){
  return dev;
 }
 int main(void){
-#ifdef _WIN32
- /* Windows 宿主没有可移植的稀疏文件 API；100 GiB 夹具会触发整卷零填充。
-  * 容量验收由 Linux 宿主与 QEMU/真机证据承担。 */
- printf("ext2 large: skipped on Windows host (sparse 100 GiB fixture)\n");
- return 0;
-#endif
  remove("build/test-ext2-large.img");
- int status=system("python3 tools/package/mkext2.py --out build/test-ext2-large.img --size-mib 102400"
+ int status=system(EXT2_MKFS "--out build/test-ext2-large.img --size-mib 102400"
   " --inodes 131072 --empty-files 100000 --empty-dir /data");
  CHECK(status==0);
  image=fopen("build/test-ext2-large.img","r+b");CHECK(image);
@@ -86,8 +79,8 @@ int main(void){
  CHECK(!sf_fs_fsync(&v,"/data/huge.bin"));
  CHECK(!sf_fs_unmount(&v));
  CHECK(!fclose(image));
- if(system("command -v e2fsck >/dev/null 2>&1")==0){
-  CHECK(run("e2fsck -fn build/test-ext2-large.img >/dev/null 2>&1")==0);
+ if(ext2_have_fsck()){
+  CHECK(EXT2_FSCK("-fn build/test-ext2-large.img")==0);
  }else printf("ext2 large: e2fsck not installed, skipping consistency check\n");
  remove("build/test-ext2-large.img");
  printf("ext2 large checks=%u\n",checks);

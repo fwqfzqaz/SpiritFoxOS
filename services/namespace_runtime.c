@@ -1,4 +1,5 @@
 #include "namespace_runtime.h"
+#include "namespace_state.h"
 /* 卷节点槽表：external = SF_NS_RW_BIT | slot，slot 0 固定为卷根。
  * 该表只保存卷内路径，真正的解析与 I/O 全部交给 SfFsVolume。 */
 #define VOL_BIT SF_NS_RW_BIT
@@ -54,7 +55,7 @@ static int slot_alloc(void){
 }
 static int slot_find(const char*path){
  for(unsigned i=0;i<SF_NS_VOL_NODE_MAX;i++)if(service.used[i]&&!strcmp(service.paths[i],path))return(int)i;
- return -1;
+ return SF_NOT_FOUND;
 }
 static void slot_free(const char*path){
  int i=slot_find(path);if(i>=0){service.used[i]=0;service.paths[i][0]=0;}
@@ -69,10 +70,7 @@ static int beneath(const char*root,const char*path){
  * 读写由 sf-init 的 external hook 处理，不能落入 /disk 的卷节点槽表。 */
 static long volume_read(unsigned index,uint64_t offset,void*out,size_t bytes){
  if(index==UINT32_MAX)return callback_read(OP_NS_CB_READ,index,offset,out,bytes);
- if(!service.volume.mounted)return SF_DEVICE_GONE;
- unsigned slot=VOL_SLOT(index);
- if(!slot_ok(slot))return SF_INVALID;
- return sf_fs_read(&service.volume,service.paths[slot],offset,out,bytes);
+ return sf_nsv_slot_read(VOL_SLOT(index),offset,out,bytes);
 }
 static long volume_write(unsigned index,uint64_t offset,const void*data,size_t bytes){
  if(index==UINT32_MAX){
@@ -215,7 +213,7 @@ static int publish(int writable){
    char name[SF_FS_NAME_MAX+1];unsigned kind=0;
    int rc=sf_fs_readdir(&service.volume,dir,index,name,sizeof(name),&kind);
    if(rc==SF_NOT_FOUND)break;
-   if(rc)return SF_BAD_FORMAT;
+   if(rc)return rc;
    char rel[SF_NS_PATH_MAX],full[SF_NS_PATH_MAX];
    size_t n=strlen(dir);
    if(!strcmp(dir,"/")){rel[0]='/';memcpy(rel+1,name,strlen(name)+1);}
@@ -227,7 +225,9 @@ static int publish(int writable){
    if(kind==SF_FS_KIND_DIR){
     r=add_entry(entries,&count,full,NODE_DIR,VOL_BIT|(unsigned)slot,0,writable?0:1);if(r)return r;
    }else{
-    SfFsStat st;r=sf_fs_stat(&service.volume,rel,&st);if(r)return SF_BAD_FORMAT;
+    SfFsStat st;r=sf_fs_stat(&service.volume,rel,&st);
+    if(r==SF_NOT_FOUND)return SF_BAD_FORMAT; /* readdir listed this entry */
+    if(r)return r;
     if(st.bytes>UINT32_MAX)return SF_NO_SPACE;
     r=add_entry(entries,&count,full,NODE_DISK,VOL_BIT|(unsigned)slot,(uint32_t)st.bytes,writable?0:1);if(r)return r;
    }
@@ -260,19 +260,38 @@ int sf_nsv_format(SfFsDev*dev){
  r=sf_fs_create(&volume,"/etc",1);
  if(!r)r=sf_fs_create(&volume,"/etc/readme.txt",0);
  static const char seed[]="SpiritFoxOS FAT32 volume\n";
- if(!r)r=(int)sf_fs_write(&volume,"/etc/readme.txt",0,seed,sizeof(seed)-1);
+ if(!r){
+  long bytes=sf_fs_write(&volume,"/etc/readme.txt",0,seed,sizeof(seed)-1);
+  if(bytes<0)r=(int)bytes;
+  else if(bytes!=(long)(sizeof(seed)-1))r=SF_BAD_FORMAT;
+ }
  if(!r)r=sf_fs_flush(&volume);
- sf_fs_unmount(&volume);
- return r;
+ int unmount=sf_fs_unmount(&volume);
+ return r?r:unmount;
 }
-void sf_nsv_detach(void){
- if(!service.volume.mounted)return;
+static int detach_volume(void*context){return sf_fs_try_unmount((SfFsVolume*)context);}
+/* The FAT32/ext2 mount state lives in this private pool. Destroy it locally
+ * only after reference checks; never call a dead backend or claim a flush. */
+static int forget_dead_volume(void*context){
+ SfFsVolume*v=context;
+ if(v->pool!=&service.pool)return SF_BAD_FORMAT;
+ if(v->state){int r=sf_fs_pool_free(v->pool,v->state);if(r)return r;}
+ memset(v,0,sizeof(*v));return 0;
+}
+static int detach_with(int(*finish)(void*)){
+ int r=sf_ns_unmount_after(service.control.ns,1,finish,&service.volume);
+ if(r)return r;
  sf_ns_dir_backend(service.control.ns,0);
- sf_ns_unmount(service.control.ns,1);
  sf_ns_external(service.control.ns,0,0,0);
- sf_fs_unmount(&service.volume);
  service.writable=0;
  memset(service.used,0,sizeof(service.used));
+ return 0;
+}
+int sf_nsv_detach(void){return service.volume.mounted?detach_with(detach_volume):0;}
+int sf_nsv_detach_dead(unsigned pending_sectors){
+ if(pending_sectors)return SF_BUSY;
+ if(!service.volume.mounted)return SF_DEVICE_GONE;
+ return detach_with(forget_dead_volume);
 }
 int sf_nsv_find(const char*path){
  if(!service.volume.mounted||!path||path[0]!='/')return SF_INVALID;
@@ -281,6 +300,9 @@ int sf_nsv_find(const char*path){
 long sf_nsv_slot_read(unsigned slot,uint64_t offset,void*out,size_t bytes){
  if(!service.volume.mounted)return SF_DEVICE_GONE;
  if(!slot_ok(slot))return SF_INVALID;
+ /* A cached read may never reach the block broker. Check Root admission
+  * before exposing any volume bytes, including through an open handle. */
+ SfMessage m={0};int64_t r=broker(&m,OP_NS_CB_STORAGE_LIVE);if(r)return(long)r;
  return sf_fs_read(&service.volume,service.paths[slot],offset,out,bytes);
 }
 int sf_nsv_slot_info(unsigned slot,char*path,size_t capacity,uint64_t*bytes){

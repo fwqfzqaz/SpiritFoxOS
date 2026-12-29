@@ -114,6 +114,8 @@ long sf_main(const SfBootArgs*a,size_t size){
    else result=sf_bridge_write(&bridge,m.offset,capacity,m.mode,m.data);
   }
   else if(m.h.opcode==OP_BLOCK_READ)result=sf_block_range(capacity,m.offset,m.mode,m.length)?sf_bridge_read(&bridge,m.offset,capacity,m.mode,m.data):SF_INVALID;
+  /* Root retries unsupported runs as sector operations only on SF_INVALID. */
+  else result=SF_INVALID;
   m.status=result;if(result)m.length=0;sf_send(a->manager,&m);
  }
 }

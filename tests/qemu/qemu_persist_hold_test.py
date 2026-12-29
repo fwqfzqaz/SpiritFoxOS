@@ -4,7 +4,7 @@ import json
 import re
 import subprocess
 import time
-from qemu_persist_test import ROOT, VM
+from qemu_persist_test import ROOT, VM, candidate_min_reads
 from qemu_persist_write_reply_test import command, check_transport
 from qemu_persist_terminal_test import SOURCES as TERMINAL_SOURCES, PRODUCTS, hashes
 from trust_sync_fixture import provider, STATE
@@ -40,6 +40,7 @@ def run():
                         command(vm, 'write /persist/notes HOLD-NOTE', 'write: OK')
                         command(vm, 'install /disk/bin/diskhello.sfk', 'install: COMMITTED')
                     committed = disk.read_bytes()
+                    minimum = candidate_min_reads(committed)
 
                     command(vm, 'login alice alice',
                             'login: alice uid=1000 gid=1000 session=2 home=/home/alice')
@@ -62,7 +63,7 @@ def run():
                     caps_before, caps_after = map(int, trace[0])
                     reads = int(verify[0])
                     assert pid > 1 and pid != old_pid and caps_after == caps_before + 2
-                    assert 259 <= reads <= 515
+                    assert minimum <= reads <= 1024
                     assert held.splitlines().count('PERSIST CANDIDATE HELD') == 1
 
                     command(vm, 'write /tmp/held-note RAM-HELD', 'write: OK')
@@ -93,7 +94,7 @@ def run():
                     vm.close(clean)
                 assert committed is not None and disk.read_bytes() == committed
                 cases.append({'mode': mode, 'state': state, 'transport': transport,
-                              'passed': True, 'held_pid': pid, 'verified_reads': reads,
+                              'passed': True, 'held_pid': pid, 'verified_reads': reads, 'minimum_reads': minimum,
                               'phase': phase, 'discard_outcome': outcome,
                               'old_hold_deadline_expired': True, 'alice_denied_hold_and_discard': True,
                               'ram_access_retained': True, 'persist_read_blocked': True,

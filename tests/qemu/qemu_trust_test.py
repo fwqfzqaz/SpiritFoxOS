@@ -47,10 +47,26 @@ def run():
     vm = machine('reboot')
     try:
         vm.boot('PERSIST READY generation='+str(gen))
-        assert b'[PASS] signed sfmod loaded from disk without bundle fallback' in vm.output
-        assert b'DISK PACKAGE REJECTED app code=13' in vm.output
+        # A writable boot must not auto-execute disk packages. Request the
+        # existing package probe only after durable policy is active.
+        module_ok = b'[PASS] signed sfmod loaded from disk without bundle fallback'
+        rejected = b'DISK PACKAGE REJECTED app code=13'
+        assert module_ok not in vm.output and rejected not in vm.output
+        vm.command('login alice alice','alice@fox> ')
+        denied = vm.send('disk-packages-test')
+        vm.expect('denied: root session required',denied)
+        vm.expect('alice@fox> ',denied)
+        assert module_ok not in vm.output[denied:] and rejected not in vm.output[denied:]
+        vm.command('logout','logout: session 2 closed')
+        vm.command('whoami','whoami: name=root uid=0 gid=0 session=1')
         vm.command('trust','trust: anchors=3 revoked=1')
         vm.command('trust','trust: revoked key='+fingerprint)
+        start = vm.send('disk-packages-test')
+        vm.expect('disk-packages-test\r\n',start)
+        vm.expect('fox> ',len(vm.output))
+        probe = bytes(vm.output[start:])
+        assert module_ok in probe and rejected in probe, probe
+        assert b'signed disk application runs through native runtime' not in probe
         vm.command('run hello.sfk','sfexec: failed code=13')
         vm.command('run installed','sfexec: failed code=16')
         vm.command('run /disk/bin/disknext.sfk','sfexec: exit 0')
@@ -63,6 +79,10 @@ def run():
     vm = machine('tampered')
     try:
         vm.boot('PERSIST UNAVAILABLE code=3')
+        start = vm.send('disk-packages-test')
+        vm.expect('disk-packages-test: refused',start)
+        vm.expect('fox> ',len(vm.output))
+        assert module_ok not in vm.output[start:] and b'DISK PACKAGE' not in vm.output[start:]
         vm.command('run installed','sfexec: failed code=10')
         vm.command('persist','persist: UNAVAILABLE')
     finally:

@@ -7,6 +7,7 @@
 import json
 import re
 from qemu_persist_test import VM,ROOT
+from qemu_smp_test import check_thread_probe
 
 CAPACITY=re.compile(rb'capacity: tasks=(\d+)/(\d+) threads=(\d+) endpoints=(\d+) caps=(\d+) '
                     rb'pages=(\d+)/(\d+) free=(\d+) usable=(\d+)MiB')
@@ -40,7 +41,7 @@ def check_large_guest(source, memory, minimum_pool_mib, minimum_cr3, smp=1):
         assert used+free==total and minimum_pool_mib<=usable<=memory, (memory,usable,total)
         vm.command('echo','echo: ping')
         if smp>1:
-            vm.command('threads-test','THREAD TEST PASSED')
+            check_thread_probe(vm)
             start = vm.send('spawn-grant-test')
             vm.expect('SPAWN GRANT CHILD RAN', start)
             vm.expect('SPAWN GRANT TEST PASSED', start)

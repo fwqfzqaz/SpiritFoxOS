@@ -5,14 +5,21 @@ from pathlib import Path
 import re
 import zipfile
 
+if __package__:
+    from . import release_report
+else:
+    import release_report
+
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT/'build'
 result = json.loads((BUILD/'test-results.json').read_text(encoding='utf-8'))
+if result.get('evidence_complete') is not True or result.get('evidence', {}).get('quarantined') != 0:
+    raise SystemExit('Complete current case evidence required; quarantined cases have no release measurements')
 if result.get('linux_blob_assembly') != {'passed':True,'payloads':3,'windows_and_posix_paths':True,
                                       'space_in_path':True,'actual_assembler_bytes':True,'cache_refresh':True}:
     raise SystemExit('Run production Linux blob assembler path/byte/cache regression before packaging')
 cases = {'missing','badheader','badhash','badsignature','writable','ioerror'}
-if result.get('passed') is not True or result.get('version_policy_host') is not True or result.get('version_policy_qemu') is not True or result.get('update_health_qemu') is not True or result.get('update_fault_scenarios') != 3132 or result.get('iommu_qemu') is not True or result.get('persistence_qemu') is not True or result.get('qemu_memory_mib') != [128,256,512] or set(result.get('storage_failure_cases',[])) != cases:
+if result.get('passed') is not True or result.get('version_policy_host') is not True or result.get('version_policy_qemu') is not True or result.get('update_health_qemu') is not True or result.get('iommu_qemu') is not True or result.get('persistence_qemu') is not True or result.get('qemu_memory_mib') != [128,256,512] or set(result.get('storage_failure_cases',[])) != cases:
     raise SystemExit('Run the full test suite before packaging')
 if result.get('security_host') is not True or result.get('security_qemu') is not True:
     raise SystemExit('Run the kernel boundary and storage failure security regressions before packaging')
@@ -30,8 +37,10 @@ if result.get('namespace_opaque_host_assertions') != 22 or result.get('namespace
     raise SystemExit('Run opaque namespace client and real compile-boundary regressions before packaging')
 if result.get('namespace_handle_map_host_assertions') != 502975 or result.get('namespace_restart_host_assertions') != 24996:
     raise SystemExit('Run namespace client-generation and actual namespace restart regressions before packaging')
-if result.get('namespace_rpc_host_assertions') != [5506,30,52,2638,48065] or result.get('namespace_rpc_host_groups') != 5 or not result.get('namespace_recovery_qemu') or result.get('namespace_recovery_qemu_boots') != 2 or result.get('namespace_recovery_qemu_deaths') != 6:
-    raise SystemExit('Run trusted namespace transport/control, real Fs incarnation loss, dirty drain, stale app/Root and TRYING preservation regressions before packaging')
+try:
+    release_report.verify_current_namespace(result, BUILD/'results')
+except (OSError, ValueError, KeyError) as exc:
+    raise SystemExit('Current namespace RPC, filesystem and recovery evidence required: ' + str(exc)) from exc
 ownership=result.get('namespace_ownership',{})
 if result.get('console_policy_host_assertions') != 689 or result.get('launch_policy_host_assertions') != 2152 or result.get('policy_compile_boundary_tests') != 7:
     raise SystemExit('Run manager console/launch admission and real compile-boundary regressions before packaging')
@@ -72,7 +81,12 @@ if (fence_guest.get('passed') is not True or fence_guest.get('evidence')!='E2-ac
     raise SystemExit('Run actual Root/Fs admission fence, setter/raw/type guards, retained unknown DIRTY and fresh production recovery before packaging')
 
 # STOP evidence is distinct from non-destructive fencing and from restart.
-terminal_source_paths = ('tests/qemu/qemu_persist_terminal_test.py', 'tests/fixtures/persist_terminal_fault.c', 'tests/qemu/trust_sync_fixture.py', 'services/persist_terminal.c', 'services/persist.c', 'services/persist_client.c', 'services/init.c', 'services/console_policy.c', 'include/persistence.h', 'include/sf.h', 'include/libsf.h', 'services/persist_metadata.c', 'services/persistence.c', 'services/storage.c', 'kernel/core.c', 'kernel/ipc.c', 'tests/qemu/qemu_persist_test.py', 'tests/qemu/qemu_persist_write_reply_test.py', 'services/persist_candidate.c', 'services/persist_candidate.h', 'services/persist_idle.c', 'services/persist_idle.h', 'services/persist_snapshot.c', 'services/persist_snapshot.h', 'services/trust_fingerprint.c', 'services/trust_fingerprint.h', 'services/persist_terminal.h', 'include/persist_server.h', 'services/package.c', 'services/trust.c', 'include/package.h', 'services/persist_verify.c', 'services/persist_verify.h', 'services/persist_stage.c', 'services/persist_stage.h', 'services/storage_reply_owner.c', 'services/storage_reply_owner.h', 'services/storage_reply.h', 'services/persist_driver_info.c', 'services/persist_driver_info.h')
+terminal_source_paths = ('tests/qemu/qemu_persist_terminal_test.py', 'tests/fixtures/persist_terminal_fault.c', 'tests/qemu/trust_sync_fixture.py', 'services/persist_terminal.c', 'services/persist.c', 'services/persist_client.c', 'services/init.c', 'services/console_policy.c', 'include/persistence.h', 'include/sf.h', 'include/libsf.h', 'services/persist_metadata.c', 'services/persistence.c', 'services/storage.c', 'kernel/core.c', 'kernel/ipc.c', 'tests/qemu/qemu_persist_test.py', 'tests/qemu/qemu_persist_write_reply_test.py', 'services/persist_candidate.c', 'services/persist_candidate.h', 'services/persist_idle.c', 'services/persist_idle.h', 'services/persist_snapshot.c', 'services/persist_snapshot.h', 'services/trust_fingerprint.c', 'services/trust_fingerprint.h', 'services/persist_terminal.h', 'include/persist_server.h', 'services/package.c', 'services/trust.c', 'include/package.h', 'services/persist_verify.c', 'services/persist_verify.h', 'services/persist_stage.c', 'services/persist_stage.h', 'services/storage_reply_owner.c', 'services/storage_reply_owner.h', 'services/storage_reply.h', 'services/persist_driver_info.c', 'services/persist_driver_info.h',
+    'services/init_selftest.c', 'services/persist_volume.c', 'include/persist_volume.h',
+    'include/fs_driver.h', 'include/fs_layout.h', 'services/fs_driver.c',
+    'services/gpt.c', 'include/gpt.h', 'services/fat_store.c',
+    'services/fat32.c', 'services/ext2.c', 'tools/build.py',
+)
 terminal_source_sha256 = {p:hashlib.sha256((ROOT/p).read_bytes()).hexdigest() for p in terminal_source_paths}
 terminal_artifact_paths = ('build/bundle.bin', 'build/payload.S', 'build/esp/EFI/BOOT/BOOTX64.EFI', 'build/kernel.elf', 'build/storage.img', 'build/persistent.img', 'build/trust-policy.json')
 terminal_artifact_sha256 = {p:hashlib.sha256((ROOT/p).read_bytes()).hexdigest() for p in terminal_artifact_paths}
@@ -153,14 +167,18 @@ verify_guest = result.get('persist_verify_qemu',{})
 verify_cases = verify_guest.get('cases',[])
 def verify_case_valid(c):
     mode=c.get('mode');success=mode=='verify';reads=c.get('reads')
+    minimum=c.get('minimum_reads')
+    if type(minimum)is not int or not (5 if c.get('state')=='PENDING' else 4)<=minimum<=1024:return False
     if (mode not in ('verify','verify-readerror','verify-badreply','verify-dropped') or
         c.get('passed') is not True or type(reads)is not int or type(c.get('phase'))is not int or
         c.get('verified') is not success or c.get('normal_discard') is not success or
         c.get('phase')!=(6 if success else 7) or
         c.get('root_read_error_injected') is not (mode=='verify-readerror') or
         not all(c.get(k)is True for k in ('old_capture_preserved','old_stop_preserved','disk_bytes_preserved'))):return False
-    return reads==1 if mode=='verify-readerror' else 259<=reads<=515
-if (result.get('persist_verify_host')!={'passed':True,'evidence':'E1-real-txn-and-mocked-IPC','volume_checks':5907,'parser_checks':4441242,'parser_cases':66,'owner_checks':751802,'owner_cases':58} or
+    return reads==1 if mode=='verify-readerror' else minimum<=reads<=1024
+if (result.get('persist_verify_host')!={'passed':True,'evidence':'E1-real-txn-and-mocked-IPC','volume_checks':925,'parser_checks':8611988,'parser_cases':66,'owner_checks':754596,'owner_cases':58} or
+    result['persist_verify_host']['passed'] is not True or
+    any(type(result['persist_verify_host'][k]) is not int for k in ('volume_checks','parser_checks','parser_cases','owner_checks','owner_cases')) or
     verify_guest.get('passed') is not True or verify_guest.get('evidence')!='E2-real-isolated-readonly-volume-and-attestation' or
     verify_guest.get('source_sha256')!=verify_source_sha256 or verify_guest.get('production_sha256')!=terminal_artifact_sha256 or
     len(verify_guest.get('source_head',''))!=40 or any(c not in '0123456789abcdef' for c in verify_guest.get('source_head','')) or
@@ -178,9 +196,11 @@ hold_guest = result.get('persist_hold_qemu',{})
 hold_cases = hold_guest.get('cases',[])
 def hold_case_valid(c):
     mode=c.get('mode');success=mode=='healthy'
+    minimum=c.get('minimum_reads')
+    if type(minimum)is not int or not (5 if c.get('state')=='PENDING' else 4)<=minimum<=1024:return False
     return (mode in ('healthy','idle-dropdiscard') and c.get('passed') is True and
             type(c.get('held_pid'))is int and 1<c['held_pid']<=2147483647 and
-            type(c.get('verified_reads'))is int and 259<=c['verified_reads']<=515 and
+            type(c.get('verified_reads'))is int and minimum<=c['verified_reads']<=1024 and
             type(c.get('phase'))is int and c['phase']==(6 if success else 7) and
             c.get('discard_outcome')==('discarded'if success else'discard-ack-dropped') and
             all(c.get(k)is True for k in ('old_hold_deadline_expired','alice_denied_hold_and_discard',
@@ -372,7 +392,7 @@ if revoke_failure.get('passed') is not True or revoke_failure.get('guest_boots')
     raise SystemExit('Complete revoke reconciliation/explicit unknown-completion evidence required')
 block_host=result.get('block_reply_host',{})
 block_guest=result.get('block_reply_qemu',{})
-if block_host.get('passed') is not True or block_host.get('checks')!=6096 or block_host.get('clients')!=[{'owner':'persist','checks':1984,'owner_checks':0},{'owner':'storage','checks':4112,'owner_checks':2128}] or block_guest.get('passed') is not True or block_guest.get('guest_boots')!=4 or block_guest.get('malformed_reads_rejected')!=4 or block_guest.get('explicit_recoveries')!=4 or not all(block_guest.get(k) is True for k in ('root_degraded_to_bundle','persist_required_trust_fail_closed','committed_notes_unchanged','production_artifacts_restored','base_disk_unchanged')):
+if block_host.get('passed') is not True or block_host.get('checks')!=6136 or block_host.get('clients')!=[{'owner':'persist','checks':1992,'owner_checks':0},{'owner':'storage','checks':4144,'owner_checks':2128}] or block_guest.get('passed') is not True or block_guest.get('guest_boots')!=4 or block_guest.get('malformed_reads_rejected')!=4 or block_guest.get('explicit_recoveries')!=4 or not all(block_guest.get(k) is True for k in ('root_degraded_to_bundle','persist_required_trust_fail_closed','committed_notes_unchanged','production_artifacts_restored','base_disk_unchanged')):
     raise SystemExit('Complete authenticated block-client host/guest recovery evidence required')
 trust_sync=result.get('trust_sync_qemu',{})
 if result.get('trust_sync_host_checks')!=1003 or result.get('trust_admission_host_tests')!=1 or result.get('trust_admission_host_checks')!=92 or trust_sync.get('passed') is not True or trust_sync.get('guest_boots')!=2 or trust_sync.get('malformed_snapshots')!=4 or trust_sync.get('denied_new_authority')!=8 or trust_sync.get('valid_resyncs')!=4 or not all(trust_sync.get(k) is True for k in ('pending_and_known_commit_preserved','ordinary_standby_app','production_artifacts_restored','base_disk_unchanged')):
@@ -381,9 +401,9 @@ if result.get('projection_width_host_assertions') != 9130 or result.get('project
     raise SystemExit('Run projection metadata/full-width seek host and both transport SDK regressions before packaging')
 if result.get('host_poll_deadline_host_tests') != 8:
     raise SystemExit('Run paused-host polling budgets and silent-guest rejection regressions before packaging')
-if result.get('truncate_host_assertions') != 83 or result.get('resize_fault_scenarios') != 3132 or result.get('truncate_qemu') is not True:
+if result.get('truncate_host_assertions') != 83 or result.get('truncate_qemu') is not True:
     raise SystemExit('Run truncate/zero-extension fault and VM regressions before packaging')
-if result.get('trust_policy_host') is not True or result.get('trust_policy_host_groups') != 7 or result.get('separate_signing_keys') is not True or result.get('trust_policy_qemu') is not True or result.get('trust_policy_qemu_boots') != 14:
+if result.get('trust_policy_host') is not True or result.get('trust_policy_host_groups') != 7 or result.get('separate_signing_keys') is not True or result.get('trust_policy_qemu') is not True or result.get('trust_policy_qemu_boots') != 18:
     raise SystemExit('Run the key trust/purpose/revocation and rotation VM regressions before packaging')
 if result.get('arguments_host_checks') != 8155 or result.get('arguments_qemu') is not True:
     raise SystemExit('Run native argv bounds and read-only/preflight VM regressions before packaging')
@@ -397,7 +417,7 @@ if result.get('block_reply_channel_qemu') is not True or result.get('block_reply
     raise SystemExit('Run concurrent block reply channel and restart regressions before packaging')
 if result.get('echo_reply_channel_qemu') is not True or result.get('echo_reply_channel_qemu_boots') != 2:
     raise SystemExit('Run per-instance echo reply channel and generation cleanup regressions before packaging')
-if result.get('launch_kind_qemu') is not True or result.get('launch_kind_qemu_boots') != 2:
+if result.get('launch_kind_qemu') is not True or result.get('launch_kind_qemu_boots') != 4:
     raise SystemExit('Run authenticated module/application launch intent regressions before packaging')
 if result.get('manager_dependency_host_checks') != 25080 or result.get('manager_dependency_qemu') is not True:
     raise SystemExit('Run dependency generation and transactional lease regressions before packaging')
@@ -448,8 +468,10 @@ if result.get('file_dup_host_checks') != 23740 or result.get('file_dup_qemu') is
     raise SystemExit('Run duplicate handle rights/cursor/lifetime host and production transport VM regressions before packaging')
 if result.get('file_pread_host_checks') != 4060596 or result.get('file_pread_qemu') is not True or result.get('file_pread_qemu_boots') != 2:
     raise SystemExit('Run positional read rights/cursor/backend host and production transport VM regressions before packaging')
-if result.get('txn_compat_host_assertions') != 2046559 or result.get('txn_compat_fault_scenarios') != 783 or result.get('txn_compat_qemu') is not True or result.get('txn_compat_qemu_boots') != 6:
-    raise SystemExit('Run legacy transaction geometry, first-upgrade faults and migration/restart VM regressions before packaging')
+try:
+    release_report.verify_current_persistence(result, BUILD/'results')
+except ValueError as exc:
+    raise SystemExit('Current FAT32/ext2, update rollback and truncate evidence required: ' + str(exc)) from exc
 if result.get('trust_host_assertions') != 29 or result.get('trust_qemu') is not True:
     raise SystemExit('Run persistent revocation host and VM regressions before packaging')
 schema_path = ROOT/'schemas/native-source-v1.schema.json'

@@ -88,9 +88,11 @@ def deterministic_mode():
 def command(memory=256, disk=None, writable=False, ioerror=False, iommu=False,
             model='virtio', logical_block_size=0, *, smp=DEFAULT_SMP, cpu=DEFAULT_CPU,
             modern=False, display='none', vga=None, qmp=None, debug_exit=True,
-            devices=()):
+            devices=(), require_smp=False, host_timing=False):
     """Build a QEMU command line for the shared UEFI boot image."""
-    deterministic = deterministic_mode()
+    # An explicit multi-CPU matrix row cannot run on the single-vCPU profile.
+    # Leave the environment untouched for the next boot in the same process.
+    deterministic = deterministic_mode() and not (require_smp and smp > 1)
     if deterministic:
         smp = 1
     accel = 'tcg,thread=single' if deterministic else 'tcg'
@@ -104,8 +106,11 @@ def command(memory=256, disk=None, writable=False, ioerror=False, iommu=False,
         '-monitor', 'none', '-no-reboot',
     ]
     if deterministic:
-        args += ['-icount', 'shift=0,align=off,sleep=off',
-                 '-rtc', 'base=2026-01-01T00:00:00,clock=vm',
+        # A busy-loop watchdog and a delayed host socket cannot use guest
+        # instruction counts as a wall clock. Keep the other controls local.
+        if not host_timing:
+            args += ['-icount', 'shift=0,align=off,sleep=off']
+        args += ['-rtc', 'base=2026-01-01T00:00:00,clock=vm',
                  '-seed', '1']
     if vga:
         args += ['-vga', vga]
@@ -139,25 +144,42 @@ def run(memory=256, interactive=False, storage='normal', persistent=False, iommu
             shutil.copyfile(ROOT/'build/persistent.img', disk)
         return subprocess.call(command(memory, disk, writable=True, iommu=iommu,
                                        cpu=cpu, smp=smp, modern=iommu))
-    disk = None if storage == 'missing' else ROOT / 'build/storage.img'
-    if storage in ('badheader', 'badhash', 'badsignature'):
+    source = ROOT / 'build/storage.img'
+    disk = None if storage == 'missing' else source
+    if storage == 'writable':
+        # The first writable mount initializes /persist. Never attach the
+        # shared read-only fixture with writes enabled.
+        import mkfat
+        disk = ROOT / 'build/storage-writable.img'
+        shutil.copyfile(source, disk)
+    elif storage in ('badheader', 'badhash', 'badsignature'):
         import mkfat
         raw = disk.read_bytes()
-        data = bytearray(raw)
         if storage == 'badheader':
-            data[0] ^= 1
+            # The jump opcode at byte zero is not part of the FAT32 probe.
+            data = bytearray(raw)
+            assert data[82:90] == b'FAT32   '
+            data[82] ^= 1
         else:
-            files, _ = mkfat.parse_volume(mkfat.disk_volume(raw, 0))
+            files, dirs = mkfat.parse_volume(mkfat.disk_volume(raw, 0))
             image = bytearray(files['/bin/diskhello.sfk'])
-            image[-1 if storage == 'badsignature' else len(image)//2] ^= 1
+            if storage == 'badsignature':
+                image[-1] ^= 1
+            else:
+                # Alter signed section data, leaving the container and signature intact.
+                table, = struct.unpack_from('<Q', image, 40)
+                offset, size = struct.unpack_from('<QQ', image, table + 8)
+                assert size and offset + size <= len(image) - 104
+                image[offset + size // 2] ^= 1
             files['/bin/diskhello.sfk'] = bytes(image)
-            data = bytearray(mkfat.build_volume(mkfat.VOLUME_SECTORS, files) +
-                             mkfat.disk_volume(raw, 1))
+            data = mkfat.build_volume(mkfat.VOLUME_SECTORS, files, dirs) + mkfat.disk_volume(raw, 1)
         disk = ROOT / ('build/storage-'+storage+'.img')
-        disk.write_bytes(bytes(data))
+        disk.write_bytes(data)
+        del raw, data
     if storage == 'ioerror':
         (ROOT / 'build/storage-blkdebug.conf').write_text('[inject-error]\nevent = "read_aio"\nerrno = "5"\n')
-    before = hashlib.sha256(disk.read_bytes()).hexdigest() if disk else None
+    protected = source if storage == 'writable' else disk
+    before = hashlib.sha256(protected.read_bytes()).hexdigest() if protected else None
     if interactive:
         return subprocess.call(command(memory, disk, storage=='writable', storage=='ioerror',
                                        iommu, cpu=cpu, smp=smp, modern=iommu))
@@ -209,9 +231,14 @@ def run(memory=256, interactive=False, storage='normal', persistent=False, iommu
         if storage in ('normal', 'v2'):
             if b'STORAGE READY' not in output or b'signed disk application runs through native runtime' not in output:
                 raise RuntimeError('Disk-backed module/application path not exercised')
-        elif storage == 'badsignature':
-            if b'DISK PACKAGE REJECTED app code=4' not in output or b'Hello from diskhello.sfk!' in output:
+        elif storage in ('badhash', 'badsignature'):
+            if (b'STORAGE READY' not in output or b'DISK PACKAGE REJECTED app code=4' not in output
+                    or b'Hello from diskhello.sfk!' in output):
                 raise RuntimeError('Untrusted disk application executed or rejection missing')
+        elif storage == 'writable':
+            if (b'PERSIST READY generation=1' not in output.splitlines()
+                    or b'[PASS] dirty transaction prevents unmount and restores admission' not in output.splitlines()):
+                raise RuntimeError('Writable storage initialization or transaction check missing')
         elif b'STORAGE UNAVAILABLE' not in output:
             raise RuntimeError('Unavailable storage was not diagnosed')
         tests = [
@@ -239,10 +266,15 @@ def run(memory=256, interactive=False, storage='normal', persistent=False, iommu
                 ('mount /disk', 'disk: MOUNTED'),
                 ('run /disk/bin/diskhello.sfk', 'sfexec: exit 0'),
             ]
-        elif storage == 'badsignature':
+        elif storage in ('badhash', 'badsignature'):
             tests[-1:-1] = [
                 ('run /disk/bin/diskhello.sfk', 'sfexec: failed code=4'),
                 ('run hello.sfk', 'sfexec: exit 0'),
+            ]
+        elif storage == 'writable':
+            tests[-1:-1] = [
+                ('cat /disk/etc/readme.txt', 'SpiritFoxOS read-only disk mounted'),
+                ('persist', 'persist: notes-bytes=0'),
             ]
         for cmd, marker in tests:
             # A UART has a finite FIFO; emulate a human/baud-paced sender.
@@ -260,7 +292,14 @@ def run(memory=256, interactive=False, storage='normal', persistent=False, iommu
         code = process.wait(timeout=10)
         if code != 1:
             raise RuntimeError('Unexpected QEMU exit code '+str(code))
-        print('QEMU PASS ('+str(memory)+' MiB, '+storage+', smp='+str(smp)+', cpu='+cpu+')', flush=True)
+        if storage == 'writable':
+            updated = disk.read_bytes()
+            with source.open('rb') as original:
+                assert original.read(mkfat.VOLUME_BYTES) == mkfat.disk_volume(updated, 0), 'Resource volume changed'
+            assert len(updated) == 2 * mkfat.VOLUME_BYTES
+            assert mkfat.read_manifest(mkfat.disk_volume(updated, 1)) == (1, {}), 'Unexpected initial persist manifest'
+        launched_smp = process.args[process.args.index('-smp') + 1]
+        print('QEMU PASS ('+str(memory)+' MiB, '+storage+', smp='+launched_smp+', cpu='+cpu+')', flush=True)
     finally:
         if process.poll() is None:
             process.kill()
@@ -268,8 +307,8 @@ def run(memory=256, interactive=False, storage='normal', persistent=False, iommu
         while not chunks.empty():
             output.extend(chunks.get())
         log.write_bytes(output)
-        if disk and hashlib.sha256(disk.read_bytes()).hexdigest() != before:
-            raise RuntimeError('Read-only test changed the storage image')
+        if protected and hashlib.sha256(protected.read_bytes()).hexdigest() != before:
+            raise RuntimeError('Protected storage image changed')
 
 
 if __name__ == '__main__':

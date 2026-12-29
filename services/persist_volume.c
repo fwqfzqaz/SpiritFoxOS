@@ -28,3 +28,19 @@ int sf_persist_volume_bounds(const SfFsDev *disk, uint64_t legacy_base,
     *sectors = part->length;
     return 0;
 }
+
+int sf_persist_volume_read_view(SfFsDev *out, const SfFsDev *disk,
+                               uint64_t legacy_base, uint64_t legacy_sectors) {
+    if (!out || out == disk) return SF_INVALID;
+    *out = (SfFsDev){0};
+    uint64_t base, sectors;
+    int r = sf_persist_volume_bounds(disk, legacy_base, legacy_sectors, &base, &sectors);
+    if (r) return r;
+    SfFsDev view;
+    r = sf_fs_dev_partition(&view, disk, base, sectors);
+    if (r) return r;
+    view.write = 0;
+    view.flush = 0;
+    *out = view;
+    return 0;
+}

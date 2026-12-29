@@ -7,7 +7,7 @@
 | 脚本 | 作用 |
 | --- | --- |
 | `fox/`（根入口 `fox`） | 统一 CLI：把下列入口收拢为 `fox build`、`fox test`、`fox qemu <场景>` 等子命令，并提供 `fox doctor` 环境诊断与 `fox new` 应用/模块生成器。 |
-| `bootstrap.py` | 下载并校验固定版本 Zig、检查系统 QEMU/OVMF，准备 Monocypher。 |
+| `bootstrap.py` | 下载并校验固定版本 Zig，准备 Monocypher。默认也准备或检查 QEMU/OVMF，仅跑宿主测试时可用 `--host-only`。 |
 | `build.py` | 构建内核、UEFI 镜像、sfmod、应用与测试盘。 |
 | `test.py` | 按 `tests/manifest.json` 运行宿主/集成/QEMU 用例；每个用例写 `build/results/<name>.json`，完整套件再聚合 `build/test-results.json`。 |
 | `evidence.py` | 用例证据的唯一写入/读取/汇总实现，供 `test.py` 与发布工具复用。 |

@@ -341,4 +341,15 @@ long sf_ns_enumerate_at(SfNamespace*n,uint32_t owner,uint32_t h,uint32_t index,c
  return 0;
 }
 void sf_ns_reap(SfNamespace*n,uint32_t owner){for(unsigned i=0;i<SF_NS_HANDLE_MAX;i++)if(n->handles[i].description&&n->handles[i].owner==owner)sf_ns_close(n,owner,(n->handles[i].generation<<8)|(i+1));}
-int sf_ns_unmount(SfNamespace*n,unsigned tag){if(!tag)return SF_INVALID;for(unsigned i=0;i<SF_NS_DESCRIPTION_MAX;i++)if(n->descriptions[i].refs&&n->nodes[n->descriptions[i].node].mount_tag==tag)return SF_BUSY;for(unsigned i=0;i<SF_NS_NODE_MAX;i++)if(n->nodes[i].mount_tag==tag){if(!strcmp(n->nodes[i].path,"/disk")){n->nodes[i].mount_tag=0;n->nodes[i].readonly=0;n->nodes[i].external=0;}else memset(&n->nodes[i],0,sizeof(n->nodes[i]));}return 0;}
+int sf_ns_unmount_after(SfNamespace*n,unsigned tag,int(*prepare)(void*),void*context){
+ if(!tag)return SF_INVALID;
+ for(unsigned i=0;i<SF_NS_DESCRIPTION_MAX;i++)
+  if(n->descriptions[i].refs&&n->nodes[n->descriptions[i].node].mount_tag==tag)return SF_BUSY;
+ if(prepare){int r=prepare(context);if(r)return r;}
+ for(unsigned i=0;i<SF_NS_NODE_MAX;i++)if(n->nodes[i].mount_tag==tag){
+  if(!strcmp(n->nodes[i].path,"/disk")){n->nodes[i].mount_tag=0;n->nodes[i].readonly=0;n->nodes[i].external=0;}
+  else memset(&n->nodes[i],0,sizeof(n->nodes[i]));
+ }
+ return 0;
+}
+int sf_ns_unmount(SfNamespace*n,unsigned tag){return sf_ns_unmount_after(n,tag,0,0);}

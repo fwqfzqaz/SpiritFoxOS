@@ -574,7 +574,7 @@ static int fat_mount(SfFsVolume*v,SfFsDev*dev,const SfFsMountOptions*options){
  memcpy(v->volume_id,&f->serial,4);
  return 0;
 }
-static int fat_unmount(SfFsVolume*v){return flush_dev(v);}
+static int fat_unmount(SfFsVolume*v){return v->writable?flush_dev(v):0;}
 int sf_fat32_geometry(uint64_t sectors,SfFat32Geometry*out){
  if(!out||sectors<2048||sectors>0xFFFFFFFFull)return SF_INVALID;
  uint32_t spc=1;

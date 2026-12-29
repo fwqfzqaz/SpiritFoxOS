@@ -1,17 +1,11 @@
 """RAM-only deletion, bounded directory creation and delegated RPC denial."""
-import struct
-from qemu_persist_test import VM,ROOT
+from qemu_persist_test import CORE_RESOURCES, ROOT, VM, resource_files
 from mkpersist import create
 
 
 def run():
-    source=(ROOT/'build/persistent.img').read_bytes();files={}
-    keep={'/etc/readme.txt','/modules/disk-echo.sfmod','/bin/diskhello.sfk','/bin/pieprobe.sfk'}
-    for i in range(struct.unpack_from('<I',source,24)[0]):
-        name,off,size=struct.unpack_from('<64sQQ',source,512+i*128)
-        name=name.rstrip(b'\0').decode()
-        if name in keep: files[name]=source[off:off+size]
-    assert set(files)==keep
+    source = (ROOT / 'build/persistent.img').read_bytes()
+    files = resource_files(source, CORE_RESOURCES)
     for iommu in (False,True):
         label='modern' if iommu else 'legacy';disk=ROOT/'build'/('ram-unlink-'+label+'.img');disk.write_bytes(create(files))
         vm=VM(disk,'ram-unlink-'+label,iommu=iommu)
@@ -24,10 +18,11 @@ def run():
             assert b'ORIGINAL-SECRET' not in vm.output[start:]
             vm.command('rm /tmp/work/item','rm: OK')
             vm.command('mkdir "/tmp/quoted dir"','mkdir: OK');vm.command('mkdir "/tmp/quoted dir"','mkdir: failed code=7')
-            # More creates than the fixed node quota, each reclaimed before reuse.
+            # The old name must be reusable after each unlink.
             for _ in range(40):
                 vm.command('write /tmp/work/recycled DATA','write: OK');vm.command('rm "/tmp/work/recycled"','rm: OK')
-            for command,code in [('rm /disk/etc/readme.txt',17),('rm /persist/notes',17),('rm /run/pipe',1),('rm /dev/console',1),('rm /tmp/work',1),('rm /tmp/missing',16),('rm /tmp/../notes',1),('rm /tmp//notes',1),('rm /tmp/notes/',1),('rm relative',1),('rm /tmp/a /tmp/b',1),('rm "unterminated',1),('rm',1),('mkdir /disk/etc/new',17),('mkdir /persist/new',17),('mkdir /tmp/../escape',1),('mkdir',1)]:
+            # /persist is a protected projection. See qemu_openat_test for read-only /disk.
+            for command,code in [('rm /persist/notes',17),('rm /run/pipe',1),('rm /dev/console',1),('rm /tmp/work',1),('rm /tmp/missing',16),('rm /tmp/../notes',1),('rm /tmp//notes',1),('rm /tmp/notes/',1),('rm relative',1),('rm /tmp/a /tmp/b',1),('rm "unterminated',1),('rm',1),('mkdir /persist/new',17),('mkdir /tmp/../escape',1),('mkdir',1)]:
                 vm.command(command,command.split()[0]+': failed code='+str(code))
             vm.command('runat /disk/etc readprobe.sfk','OPENAT APP PASSED');vm.command('runat /tmp fileprobe.sfk','OPENAT APP PASSED')
             vm.command('cat /persist/notes','UNLINK-PRESERVED');vm.command('cat /disk/etc/readme.txt','SpiritFoxOS read-only disk')

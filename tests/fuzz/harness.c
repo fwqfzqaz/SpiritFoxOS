@@ -41,6 +41,13 @@ static uint32_t g_guards;
 
 /* ---------- 覆盖率回调（-fsanitize-coverage=trace-pc-guard） ---------- */
 
+#ifdef _WIN32
+/* COFF 按 $ 后缀合并节。Clang 把 guard 放在 .SCOV$GM，初始化器从
+ * 起始符号后 8 字节开始遍历。末尾标记按字节对齐，避免把填充算作 guard。 */
+uint64_t __start___sancov_guards __attribute__((section(".SCOV$GA"))) = 0;
+uint8_t __stop___sancov_guards __attribute__((section(".SCOV$GZ"), aligned(1))) = 0;
+#endif
+
 void __sanitizer_cov_trace_pc_guard_init(uint32_t *start, uint32_t *stop) {
     static uint32_t next = 1;
     if (start == stop || *start) return;
@@ -225,6 +232,9 @@ static int run_once(const uint8_t *data, size_t size, const char *crash_dir, uns
     memset(g_bitmap, 0, GUARD_MAX);
 #ifdef _WIN32
     /* 无 fork：进程内执行，崩溃即终止本次运行。 */
+    (void)crash_dir;
+    (void)crashes;
+    (void)hangs;
     fuzz_target_run(data, size);
     g_new_coverage = bitmap_refresh();
     return 0;
@@ -260,6 +270,7 @@ static int run_once(const uint8_t *data, size_t size, const char *crash_dir, uns
 
 /* ---------- 语料加载 ---------- */
 
+#ifndef _WIN32
 static void load_corpus_file(const char *path, size_t max_bytes) {
     FILE *file = fopen(path, "rb");
     if (!file) return;
@@ -283,6 +294,7 @@ static void load_corpus_file(const char *path, size_t max_bytes) {
     if (got) corpus_add(buffer, got, max_bytes);
     free(buffer);
 }
+#endif
 
 static void load_corpus_dir(const char *dir, size_t max_bytes) {
     /* 目录遍历不依赖 shell：POSIX 用 dirent，Windows 只接受显式文件列表。 */

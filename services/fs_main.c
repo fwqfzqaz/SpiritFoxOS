@@ -3,7 +3,7 @@
  * 本进程不包含任何具体磁盘格式的分派逻辑：挂载时由 fs_driver 自动探测，
  * 之后所有文件操作都经过 SfFsVolume 的 vtable。新增格式只影响驱动层。 */
 #include "libsf.h"
-#include "virtio.h"
+#include "fs_stop.h"
 #include "fs_driver.h"
 #include "fs_layout.h"
 #include "gpt.h"
@@ -11,13 +11,8 @@
 static uint32_t broker_ep,broker_reply;
 static uint64_t capacity,sequence=0x500000000ull;
 static int mounted;
-/* 顺序读缓存：一次消息向 broker 取多个扇区（SF_BLOCK_RUN_BYTES），
- * 逐扇区的 512 字节回调直接命中缓存，避免每扇区两次 IPC。 */
-#define FS_BLOCK_SECTORS (SF_BLOCK_RUN_BYTES/512u)
-static uint8_t block_cache[SF_BLOCK_RUN_BYTES];
-static uint64_t block_base;
-static unsigned block_count;
-static void block_invalidate(void){block_count=0;}
+static SfReadCache read_cache;
+static void block_invalidate(void){sf_rc_invalidate(&read_cache);}
 static int64_t exchange(void*context,SfMessage*m){
  (void)context;if(!broker_ep||!broker_reply)return SF_DEVICE_GONE;
  int r=sf_send(broker_ep,m);if(r)return r;
@@ -50,19 +45,21 @@ static int write_run(void*context,uint64_t lba,unsigned sectors,const uint8_t*da
 static int write_flush(void){return sf_wc_flush(&write_combine);}
 /* 块设备视图：扇区回调只认整盘 LBA，分区基址由 SfFsDev.base 换算。
  * legacy 镜像没有分区表，两个固定卷仍以 base 表达自己的区域。 */
+/* This service processes one request at a time. Keep the broker frame off
+ * the call stack: the shared cache uses one transient 4-KiB staging window. */
+static int read_run(void*context,uint64_t base,unsigned want,uint8_t*data){
+ (void)context;
+ static SfMessage m;sf_message(&m,OP_FS_BLOCK_READ,0);
+ m.offset=base*512;m.mode=0;m.length=want*512;
+ int r=broker_call(&m);if(r)return r;
+ if(m.offset!=base*512||m.mode||m.length!=want*512)return SF_BAD_FORMAT;
+ memcpy(data,m.data,want*512);return 0;
+}
 static int sector_read(void*context,uint64_t lba,uint8_t out[512]){
  (void)context;
  if(!capacity||lba>=capacity/512)return SF_INVALID;
- /* 未刷新的写优先于读：先提交缓冲，避免读到旧块或旧缓存。 */
  int pending=write_flush();if(pending)return pending;
- if(block_count&&lba>=block_base&&lba<block_base+block_count){memcpy(out,block_cache+(lba-block_base)*512,512);return 0;}
- uint64_t base=lba/FS_BLOCK_SECTORS*FS_BLOCK_SECTORS,total=capacity/512;
- unsigned want=(unsigned)(total-base);if(want>FS_BLOCK_SECTORS)want=FS_BLOCK_SECTORS;
- SfMessage m;sf_message(&m,OP_FS_BLOCK_READ,0);m.offset=base*512;m.mode=0;m.length=want*512;
- int r=broker_call(&m);if(r)return r;
- if(m.offset!=base*512||m.mode||m.length!=want*512)return SF_BAD_FORMAT;
- memcpy(block_cache,m.data,want*512);block_base=base;block_count=want;
- memcpy(out,block_cache+(lba-base)*512,512);return 0;
+ return sf_rc_read(&read_cache,capacity/512,lba,out);
 }
 static int sector_write(void*context,uint64_t lba,const uint8_t in[512]){
  (void)context;
@@ -113,20 +110,21 @@ static int64_t disk_dispatch(SfMessage*m){
  case OP_FS_ATTACH_SEND:
   if(!m->handle||m->handle>UINT32_MAX||m->h.cap_count!=1||mounted)return SF_BAD_FORMAT;
   if(broker_ep)sf_cap_close(broker_ep);
-  broker_ep=(uint32_t)m->handle;capacity=m->offset;block_invalidate();return 0;
+  broker_ep=(uint32_t)m->handle;capacity=m->offset;sf_rc_set_readonly(&read_cache,0);return 0;
  case OP_FS_ATTACH_REPLY:
   if(!m->handle||m->handle>UINT32_MAX||m->h.cap_count!=1||mounted)return SF_BAD_FORMAT;
   if(broker_reply)sf_cap_close(broker_reply);
-  broker_reply=(uint32_t)m->handle;return 0;
+  broker_reply=(uint32_t)m->handle;sf_rc_set_readonly(&read_cache,0);return 0;
  case OP_FS_MOUNT:{
   if(mounted)return SF_BUSY;
   if(!capacity)return SF_NO_SPACE;
   int pending=write_flush();if(pending)return pending;
-  block_invalidate();
+  sf_rc_set_readonly(&read_cache,0);
   int r=select_volume();if(r)return r;
   if(!using_gpt&&capacity<SF_FS_DISK_BYTES)return SF_NO_SPACE;
   SfFsDev dev=volume_dev(system_base,system_sectors);unsigned format=0;
   r=sf_nsv_mount(&dev,m->handle!=0,&format);if(r)return r;
+  if(!m->handle)sf_rc_set_readonly(&read_cache,1);
   mounted=1;m->handle=0;m->mode=format;m->length=0;return 0;}
  case OP_FS_FORMAT:{
   if(mounted)return SF_BUSY;
@@ -140,7 +138,7 @@ static int64_t disk_dispatch(SfMessage*m){
   static uint8_t format_pool_memory[512];SfFsPool format_pool;
   sf_fs_pool_init(&format_pool,format_pool_memory,sizeof(format_pool_memory));
   r=sf_fs_format(&persist,"fat32",&pdev,&format_pool);if(r)return r;
-  sf_fs_unmount(&persist);
+  r=sf_fs_unmount(&persist);if(r)return r;
   m->handle=0;m->mode=SF_FS_FORMAT_FAT32;m->length=0;return 0;}
  case OP_FS_ENTRY:{
   if(!mounted)return SF_INVALID;
@@ -160,11 +158,7 @@ static int64_t disk_dispatch(SfMessage*m){
   long n=sf_nsv_slot_read((unsigned)m->mode,m->offset,m->data,m->length);
   if(n<0)return(int)n;
   m->length=(uint32_t)n;return 0;}
- case OP_FS_STOP:
-  {int pending=write_flush();if(pending)return pending;}
-  block_invalidate();
-  if(mounted){sf_nsv_detach();mounted=0;}
-  return 0;
+ case OP_FS_STOP:return sf_fs_stop_disk(m,&mounted,&write_combine,&read_cache);
  }return SF_INVALID;
 }
 /* 实际接收发送者固定为 PID 1，首条消息也不例外。 */
@@ -181,6 +175,7 @@ static int64_t process_request(int64_t from,SfMessage*m){
 }
 long sf_main(const SfBootArgs*a,size_t size){
  if(!a||size!=sizeof(*a)||a->abi_major!=1||!a->service||!a->manager)return SF_ABI_MISMATCH;
+ sf_rc_init(&read_cache,0,read_run);
  sf_nsv_init(exchange,0);sf_wc_init(&write_combine,0,write_run);
  sf_log("[FS] generic filesystem service in ring 3\n");
  for(;;){

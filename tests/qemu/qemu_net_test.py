@@ -101,7 +101,8 @@ def main(disk=False, benchmark=False, smp=qemu_test.DEFAULT_SMP):
     else:
         servers = [threading.Thread(target=server, args=(stop,), daemon=True)
                    for server in (udp_echo_server, tcp_echo_server)]
-    args = qemu_test.command(memory=256 if disk else 128, smp=smp,
+    # slirp and the delayed loopback reply use host time even under CI.
+    args = qemu_test.command(memory=256 if disk else 128, smp=smp, host_timing=True,
                              disk=(ROOT / 'build/storage.img') if disk else None)
     index = args.index('-net')
     assert args[index + 1] == 'none'

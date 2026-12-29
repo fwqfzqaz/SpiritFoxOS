@@ -46,9 +46,49 @@ static SfRuntimeTrust trust_before;
 static SfTrustKey policy_keys[2];
 #define CHECK(c) do{checks++;if(!(c)){fprintf(stderr,"PERSIST TERMINAL OWNER FAIL line %d variant%u mutation%u: %s\n",__LINE__,variant,mutation,#c);exit(1);}}while(0)
 
+/* Offline STOP tests use the same Root, namespace and module code as this
+ * fixture. Only kernel task state and the peer's wire replies are scripted. */
+enum {SL_OK,SL_GONE,SL_STALE,SL_BAD_MODE,SL_LOST};
+static struct {
+ int active,fault,ds,fs;
+ int64_t driver_state;
+ uint32_t pid;
+ unsigned mode,limit,sent,received,polled,peer_lost;
+ SfMessage last;
+ SfManager before;
+} sl;
+static unsigned sl_checks;
+#define SL(c) do{++sl_checks;if(!(c)){fprintf(stderr,"STORAGE STOP LEDGER FAIL line %d: %s\n",__LINE__,#c);exit(EXIT_FAILURE);}}while(0)
+
+static int sl_open(void){return sf_ns_open(ns,7,"/","/disk/file",1);}
+static int64_t sl_send(uint32_t ep,SfMessage*m){
+ SL(ep==fs_service_ep&&m->h.opcode==OP_FS_STOP&&m->h.request_id);
+ SL(sl.sent<sl.limit&&m->h.request_id!=sl.last.h.request_id&&m->mode==sl.mode);
+ sl.sent++;sl.last=*m;
+ /* Interleave actual admission and lifecycle calls while STOP is in flight. */
+ SL(!mount_admission&&fs_transport.inflight);
+ SL(sl_open()==SF_DRAINING&&sf_storage_unmount()==SF_DRAINING);
+ SL(sf_storage_start()==SF_BUSY&&!candidate_next);
+ return 0;
+}
+static int64_t sl_recv(uint32_t ep,SfMessage*m){
+ SL(ep==fs_service_reply&&++sl.received==sl.sent);
+ if(sl.fault==SL_LOST){clock_ticks+=3000;return SF_TIMEOUT;} /* real wait_reply deadline */
+ *m=sl.last;m->h.flags=fs_pid;m->h.deadline_ns=0;m->mode=0;
+ if(sl.fault==SL_GONE){m->status=SF_DEVICE_GONE;sl.driver_state=0;} /* death raced with online STOP */
+ if(sl.fault==SL_STALE)m->h.request_id++;
+ if(sl.fault==SL_BAD_MODE)m->mode=1;
+ return fs_pid;
+}
+
 static void mutate(unsigned);
 static int no_spawn(const char*p,uint32_t a,uint32_t b,uint32_t c,uint32_t d,uint32_t e){(void)p;(void)a;(void)b;(void)c;(void)d;(void)e;CHECK(0);return SF_DENIED;}
 static int64_t sf_sys(long op,uint64_t a,uint64_t b,uint64_t c){
+ if(sl.active){
+  SL(op==SYS_TASK_STATUS&&!b&&!c);
+  if(a==sl.pid){sl.polled++;return sl.driver_state;}
+  SL(a==fs_pid);return SF_TASK_RUNNING;
+ }
 #ifdef SF_TEST_STAGE_OWNER
  int64_t caps_result;if(caps_owner_sys_hook(op,a,b,c,&caps_result))return caps_result;
 #endif
@@ -88,7 +128,7 @@ static long sf_send_cap(uint32_t ep,SfMessage*m,uint64_t cap){
  (void)ep;(void)m;(void)cap;CHECK(0);return SF_DENIED;
 }
 int sf_ns_client_healthy(void){return namespace_alive;}
-void sf_ns_peer_lost(void){CHECK(0);}
+void sf_ns_peer_lost(void){if(sl.active){sl.peer_lost++;return;}CHECK(0);}
 int64_t sf_ns_client_callback(uint32_t from,SfMessage*m){(void)from;(void)m;CHECK(0);return SF_DENIED;}
 static void locked(void){
  unsigned before=sends;
@@ -99,6 +139,7 @@ static void locked(void){
  CHECK(sf_persist_quiescent()==SF_DRAINING&&sends==before);
 }
 static int64_t sf_send(uint32_t ep,SfMessage*m){
+ if(sl.active)return sl_send(ep,m);
 #ifdef SF_TEST_IDLE_OWNER
  int64_t hook_result;if(idle_owner_send_hook(ep,m,&hook_result))return hook_result;
 #endif
@@ -115,6 +156,7 @@ static int64_t sf_send(uint32_t ep,SfMessage*m){
  return send_result;
 }
 static int64_t sf_recv(uint32_t ep,SfMessage*m,uint64_t deadline){
+ if(sl.active)return sl_recv(ep,m);
 #ifdef SF_TEST_STAGE_OWNER
  int64_t caps_result;if(caps_owner_recv_hook(ep,m,deadline,&caps_result))return caps_result;
 #endif
@@ -326,8 +368,57 @@ static void changed_after_acceptance_tests(void){
   CHECK(persist_ep==(at==1?0x101u:0u)&&persist_reply==(at==2?0x102u:0u));no_retry(token);unchanged();cases++;
  }
 }
+static void sl_boot(void){
+ memset(&sl,0,sizeof(sl));sl.active=1;sl.limit=1;sl.driver_state=SF_TASK_RUNNING;
+ memset(&admission_fence,0,sizeof(admission_fence));memset(&reply_owner,0,sizeof(reply_owner));
+ memset(&fs_transport,0,sizeof(fs_transport));memset(&ledger,0,sizeof(ledger));manager=&ledger;ns=&space;
+ sl.ds=driver_slot=sfmod_add(manager,"blk",0,0);sl.fs=fs_slot=sfmod_add(manager,"fs",0,0);
+ SL(driver_slot>=0&&fs_slot>=0&&!sfmod_start(manager,driver_slot)&&!sfmod_start(manager,fs_slot));
+ /* A second lease is independently owned. Only the mount's one may drop. */
+ SL(!sfmod_acquire(manager,driver_slot,RES_LEASE)&&!sfmod_acquire(manager,driver_slot,RES_LEASE));
+ SL(!sfmod_acquire(manager,driver_slot,RES_DMA));sl.before=ledger;
+ sl.pid=mounted_driver_pid=driver_pid=22;fs_pid=21;fs_service_ep=0x301;fs_service_reply=0x302;
+ fs_broker_ep=persist_ep=0; /* no block callbacks or optional Persist peer in this fixture */
+ fs_requests=0x400000000ull;clock_ticks=10;candidate_count=2;candidate_next=0;
+ namespace_descriptions=0;namespace_alive=mounted=writable=mount_driver_lease=mount_admission=1;
+ sf_ns_init(ns,0);sf_storage_namespace_bind(ns);
+ const SfMountEntry disk[]={{"/disk",NODE_DIR,1,0,0},{"/disk/file",NODE_DISK,1,0,4}};
+ SL(!sf_ns_mount_publish(ns,disk,2,1));
+}
+static void sl_pinned(int admission){
+ SL(mounted&&writable&&mount_driver_lease&&mount_admission==admission);
+ SL(driver_pid==sl.pid&&mounted_driver_pid==sl.pid&&driver_slot==sl.ds&&fs_slot==sl.fs);
+ SL(!memcmp(&ledger,&sl.before,sizeof(ledger))&&!namespace_descriptions&&!fs_transport.inflight);
+}
+static void stop_ledger_tests(void){
+ unsigned old_checks=checks,old_cases=cases;
+ sl_boot();int h=sl_open();SL(h>0);
+ SL(sf_storage_unmount()==SF_BUSY&&!sl.sent&&!sl.polled);SL(!sf_ns_close(ns,7,h));
+ sl.fault=SL_GONE;SL(sf_storage_unmount()==SF_DEVICE_GONE);sl_pinned(1);
+ SL(sl.sent==1&&sl.received==1&&sl.polled==1&&!sl.peer_lost&&sl.driver_state==0);
+ h=sl_open();SL(h>0);SL(!sf_ns_close(ns,7,h));
+ /* The caller retries explicitly; a fresh kernel observation now reports exit. */
+ sl.limit=2;sl.mode=1;sl.fault=SL_OK;SL(sf_storage_unmount()==0);
+ SL(sl.sent==2&&sl.received==2&&sl.polled==2&&!sl.peer_lost);
+ SL(!mounted&&!writable&&!mount_admission&&!mount_driver_lease&&!mounted_driver_pid);
+ sl.before.modules[sl.ds].resources[RES_LEASE]--;
+ SL(driver_pid==sl.pid&&driver_slot==sl.ds&&fs_slot==sl.fs&&!memcmp(&ledger,&sl.before,sizeof(ledger)));
+ SL(sf_storage_unmount()==SF_NOT_FOUND&&sl.sent==2);
+ const int faults[]={SL_STALE,SL_BAD_MODE,SL_LOST},errors[]={SF_STALE_HANDLE,SF_BAD_FORMAT,SF_TIMEOUT};
+ for(unsigned i=0;i<sizeof(faults)/sizeof(faults[0]);i++){
+  sl_boot();sl.mode=1;sl.driver_state=SF_NOT_FOUND;sl.fault=faults[i];
+  SL(sf_storage_unmount()==errors[i]);sl_pinned(0);
+  SL(sl.sent==1&&sl.received==1&&sl.polled==1&&sl.peer_lost==1);
+  sl.fault=SL_OK;sl.driver_state=SF_TASK_RUNNING; /* a late reply must not be solicited */
+  SL(sl_open()==SF_DRAINING&&sf_storage_start()==SF_BUSY&&!candidate_next);
+  SL(sf_storage_unmount()==SF_DRAINING&&sl.sent==1&&sl.received==1&&sl.polled==1);sl_pinned(0);
+ }
+ sl.active=0;SL(checks==old_checks&&cases==old_cases);
+ printf("STORAGE STOP LEDGER PASS %u checks; 4 scenarios; real Root/namespace, simulated peer\n",sl_checks);
+}
 int main(void){
  healthy_tests();precondition_tests();refusal_tests();malformed_tests();transport_tests();observation_tests();changed_after_acceptance_tests();
+ stop_ledger_tests();
  printf("PERSIST TERMINAL OWNER PASS %u checks; %u cases; E1 actual Root owners, fake kernel/transport; no candidate, guest or full-suite claim\n",checks,cases);
  return 0;
 }

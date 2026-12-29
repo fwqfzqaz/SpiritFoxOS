@@ -84,6 +84,22 @@ def boot_rejection(label, replacement):
         efi.write_bytes(original)
 
 
+def readonly_rejection(disk, original, name, modern, kind):
+    """init checks disk package purposes on read-only media before the shell."""
+    vm = VM(disk, name, iommu=modern, writable=False)
+    clean = False
+    try:
+        vm.boot('STORAGE READY')
+        assert (b'[VIRTIO] modern ACCESS_PLATFORM transport' in vm.output) == modern
+        assert b'[VIRTIO] readonly block service in ring 3' in vm.output
+        marker = f'DISK PACKAGE REJECTED {kind} code=2'.encode()
+        assert vm.output.splitlines().count(marker) == 1, (name, marker)
+        clean = True
+    finally:
+        vm.close(clean)
+    assert disk.read_bytes() == original, name + ': read-only check changed disk'
+
+
 def run():
     names = ['esp/EFI/BOOT/BOOTX64.EFI','storage.img','persistent.img','development.pub','application.pub','trust-policy.json']
     baseline = {n:hashlib.sha256((ROOT/'build'/n).read_bytes()).digest() for n in names}
@@ -116,10 +132,10 @@ def run():
             label = 'modern' if iommu else 'legacy'
             disk = ROOT/'build'/('trust-legacy-key-'+label+'.img')
             disk.write_bytes(data)
+            readonly_rejection(disk, data, 'trust-key-migrated-strict-readonly-'+label, iommu, 'app')
             vm = VM(disk,'trust-key-migrated-strict-'+label,iommu=iommu)
             try:
                 vm.boot()
-                vm.expect('DISK PACKAGE REJECTED app code=2')
                 vm.command('run installed','sfexec: exit 0')
                 vm.command('run /disk/bin/diskhello.sfk','sfexec: failed code=2')
                 vm.command('install /disk/bin/diskhello.sfk','install: failed code=2')
@@ -136,10 +152,10 @@ def run():
             label = 'modern' if iommu else 'legacy'
             disk = ROOT/'build'/('trust-'+label+'.img')
             disk.write_bytes(original)
+            readonly_rejection(disk, original, 'trust-overlap-readonly-'+label, iommu, 'module')
             vm = VM(disk,'trust-overlap-'+label,iommu=iommu)
             try:
                 vm.boot()
-                vm.expect('DISK PACKAGE REJECTED module code=2')
                 vm.command('trust','trust: build-time keys=5')
                 for name,code in [('revoked',13),('module',2),('unknown',4)]:
                     before = disk.read_bytes()
@@ -191,7 +207,7 @@ def run():
         child(['tools/build.py','--trust-policy',str(restore_policy)],'restore-default')
         changed = [n for n,h in baseline.items() if hashlib.sha256((ROOT/'build'/n).read_bytes()).digest()!=h]
         assert not changed, 'Default deliverables changed after trust fixture restore: '+', '.join(changed)
-    print('TRUST QEMU PASS: 14 boots; separate default keys and explicit legacy signer migration, bootstrap purpose/revocation rejection, cross-key install/confirm, revoked/unknown/wrong-purpose rejection without writes, revoked confirmed floor fails closed, pending revoked trial rollback, legacy and modern, original artifacts restored',flush=True)
+    print('TRUST QEMU PASS: 18 boots; separate default keys and explicit legacy signer migration, read-only app/module rejection, bootstrap purpose/revocation rejection, cross-key install/confirm, revoked/unknown/wrong-purpose rejection without writes, revoked confirmed floor fails closed, pending revoked trial rollback, legacy and modern, original artifacts restored',flush=True)
 
 
 if __name__ == '__main__':

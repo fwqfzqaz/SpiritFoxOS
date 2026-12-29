@@ -35,6 +35,54 @@ MIN_FPS = 5.0 if DETERMINISTIC else 20.0
 MAX_INPUT_P95_US = 500000 if DETERMINISTIC else 100000
 
 
+def _wait_interactive_frames(output, mark, pump_new, pump_count_new, process, chunks):
+    """Log host observations; the original attach and five-present gates own the verdict."""
+    started = time.monotonic()
+    seen = {}
+    dots = dot_time = None
+    size = 0
+    last_byte = None
+
+    def observe(data, now):
+        nonlocal dots, dot_time, size, last_byte
+        elapsed = now - started
+        if len(data) != size:
+            size, last_byte = len(data), elapsed
+        for name, marker in (('attach', b'WM: surface attach w=320 h=200'),
+                             ('R_Init', b'R_Init: Init DOOM refresh daemon - '),
+                             ('P_Init', b'P_Init: Init Playloop state.'),
+                             ('graphics', b'I_InitGraphics: framebuffer:')):
+            if name not in seen and marker in data:
+                seen[name] = elapsed
+        match = re.search(rb'R_Init: Init DOOM refresh daemon - (\.*)', data)
+        if match and len(match[1]) != dots:
+            dots, dot_time = len(match[1]), elapsed
+        n = data.count(b'WM: surface present')
+        for needed in (1, 5):
+            if n >= needed:
+                seen.setdefault('present%d' % needed, elapsed)
+
+    try:
+        pump_new(b'WM: surface attach w=320 h=200', mark, timeout=60)
+        observe(output[mark:], time.monotonic())
+        pump_count_new(b'WM: surface present', 5, mark, timeout=120, observe=observe)
+    finally:
+        now = time.monotonic()
+        data = output[mark:]
+        observe(data, now)
+        args = process.args
+        profile = ' '.join('%s=%s' % (f[1:], args[args.index(f) + 1] if f in args else 'default')
+                           for f in ('-smp', '-accel', '-icount', '-rtc', '-seed'))
+        milestones = ' '.join('%s=%.3fs' % item for item in seen.items()) or 'none'
+        print('DOOM startup: %s | host_elapsed=%.3fs observed=[%s] R_dots=%s '
+              'present_markers=%d serial_bytes=%d last_serial_seen=%s queue_approx=%d qemu_rc=%s'
+              % (profile, now - started, milestones,
+                 '%d@%.3fs' % (dots, dot_time) if dots is not None else 'unseen',
+                 data.count(b'WM: surface present'), size,
+                 '%.3fs' % last_byte if last_byte is not None else 'unseen',
+                 chunks.qsize(), process.poll()), flush=True)
+
+
 def main(runs=3, benchmark=False):
     if not qemu_test.QEMU or not qemu_test.FIRMWARE:
         raise RuntimeError('Linux needs qemu-system-x86_64 and OVMF (ovmf package) installed')
@@ -87,11 +135,16 @@ def main(runs=3, benchmark=False):
             process.stdin.flush()
             time.sleep(pace)
 
-    def pump_count_new(needle, count, mark, timeout=RUN_TIMEOUT):
+    def pump_count_new(needle, count, mark, timeout=RUN_TIMEOUT, observe=None):
         until = time.monotonic() + timeout
+        next_sample = 0.0
         while output[mark:].count(needle) < count:
-            if time.monotonic() > until:
+            now = time.monotonic()
+            if now > until:
                 raise RuntimeError('Timed out waiting for %r x%d' % (needle, count))
+            if observe is not None and (now >= next_sample or output.endswith((b'\n', needle))):
+                observe(output[mark:], now)
+                next_sample = now + 1.0
             if process.poll() is not None and chunks.empty():
                 raise RuntimeError('QEMU exited before %r' % (needle,))
             try:
@@ -135,8 +188,7 @@ def main(runs=3, benchmark=False):
         print('DOOM interactive input probe', flush=True)
         mark = len(output)
         send('guit /disk/games doom.sfk -warp 1 1 -nosound\n')
-        pump_new(b'WM: surface attach w=320 h=200', mark, timeout=60)
-        pump_count_new(b'WM: surface present', 5, mark, timeout=120)
+        _wait_interactive_frames(output, mark, pump_new, pump_count_new, process, chunks)
         time.sleep(1.0)
         width, height, before = capture(qmp, 'doom-level')
         colors = len({before[i:i + 3] for i in range(0, len(before) - 2, 39)})
@@ -189,6 +241,8 @@ def main(runs=3, benchmark=False):
             send('guit /disk/games doom.sfk -timedemo demo1 -nosound\n')
             pump_new(b'GUIT: started pid=', mark)
             pump_new(b'WM: surface attach w=320 h=200', mark, timeout=30)
+            # Attaching the window precedes loading the renderer and data.
+            pump_new(b'WM: surface present', mark)
             first_frame_ms = (time.monotonic() - started) * 1000.0
             pump_new(b'DOOM: timed ', mark)
             pump_new(b'realtics', mark)
@@ -292,4 +346,6 @@ if __name__ == '__main__':
     parser.add_argument('--runs', type=int, default=3, help='连续 timedemo 次数（默认 3）')
     parser.add_argument('--benchmark', action='store_true', help='单次运行并输出指标（limits.py 使用）')
     args = parser.parse_args()
-    main(runs=1 if args.benchmark else args.runs, benchmark=args.benchmark)
+    metrics = main(runs=1 if args.benchmark else args.runs, benchmark=args.benchmark)
+    if metrics.get('skipped') is True:
+        raise SystemExit(77)  # optional disk absent; no guest assertion ran

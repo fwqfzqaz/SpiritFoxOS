@@ -37,9 +37,8 @@ static int dev_write(void*ctx,uint64_t lba,const uint8_t in[512]){
 static int dev_flush(void*ctx){(void)ctx;return 0;}
 
 static SfFsDev device(void){
- SfFsDev d;
- d.read=dev_read;d.write=dev_write;d.flush=dev_flush;d.context=0;d.sectors=DISK_SECTORS;
- return d;
+ return (SfFsDev){.read=dev_read,.write=dev_write,.flush=dev_flush,
+                  .sectors=DISK_SECTORS,.logical_bytes=512};
 }
 static int same(const char*a,const char*b){return!strcmp(a,b);}
 

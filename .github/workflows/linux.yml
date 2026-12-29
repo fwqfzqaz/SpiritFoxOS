@@ -16,14 +16,14 @@ jobs:
         with:
           path: .tools
           key: zig-0.13.0-${{ runner.os }}
-      - name: Bootstrap workspace toolchain
-        run: python3 tools/bootstrap.py
+      - name: Bootstrap host toolchain
+        run: python3 tools/bootstrap.py --host-only
       - name: Install Rust targets
         # host-only still builds BOOTX64.EFI, so it also needs the COFF target.
         run: rustup target add x86_64-unknown-none x86_64-unknown-linux-gnu x86_64-pc-windows-gnu
       - name: Build and run host tests
         run: python3 tools/test.py --host-only
-      - name: Coverage-guided fuzz smoke (60 s)
+      - name: Coverage-guided fuzz smoke (20 s per target)
         run: python3 tools/fuzz.py --smoke
       - name: Rebuild product image for limits/footprint gates
         run: python3 tools/build.py
@@ -49,8 +49,13 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: qemu-host
+          path: build/results/
+      - name: Upload host diagnostics separately
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: host-diagnostics
           path: |
-            build/results/
             build/test-results.partial.json
             build/limits-pr.json
             build/footprint.json

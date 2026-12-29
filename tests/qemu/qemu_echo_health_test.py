@@ -7,7 +7,8 @@ def run():
     source=(ROOT/'build/persistent.img').read_bytes()
     for iommu in (False,True):
         label='modern' if iommu else 'legacy';disk=ROOT/'build'/('echo-health-'+label+'.img');disk.write_bytes(source)
-        vm=VM(disk,'echo-health-'+label,iommu=iommu)
+        vm=VM(disk,'echo-health-'+label,iommu=iommu,host_timing=True)
+        clean=False
         try:
             vm.boot();vm.command('write /persist/notes HEALTH-PRESERVED','write: OK');before=disk.read_bytes()
             faults=[('echo-hang','hang'),('echo-bad-reply','bad reply'),('echo-bad-op','bad opcode')]
@@ -24,7 +25,8 @@ def run():
             status(vm,'RUNNING',0)
             assert disk.read_bytes()==before,'Health/recovery changed persistent bytes'
             vm.command('unmount /disk','disk: UNMOUNTED');vm.command('stop disk','disk: STOPPED')
-        finally:vm.close()
+            clean=True
+        finally:vm.close(graceful=clean)
     assert (ROOT/'build/persistent.img').read_bytes()==source
     print('ECHO HEALTH QEMU PASS: 2 boots; actual preemptible hang, authenticated error/wrong-opcode replies, 3 recoveries then blocked, explicit retry, apps and cold concurrent reads preserved',flush=True)
 

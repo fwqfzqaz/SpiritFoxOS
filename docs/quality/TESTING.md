@@ -12,8 +12,28 @@
 - `test_ext2_atomic` 对替换目标、跨目录移动和目录移动记录写序列，逐条回放
   359 个前缀；意图提交 flush 之前的任意前缀保留旧名字，之后的任意前缀必须
   恢复为新名字，随后 `e2fsck -fy` 修复、`-fn` 复查。`test_ext2_large` 使用
-  100 GiB 稀疏卷、100k 文件、多块组和 99 GiB 偏移；Windows 宿主因无可移植
-  稀疏文件 API 跳过该 100 GiB 夹具。
+  100 GiB 稀疏卷、100k 文件、多块组和 99 GiB 偏移。
+- Windows 宿主也运行容量用例。独立卷和 GPT 整盘超过 512 MiB 时，生成器先用
+  `FSCTL_SET_SPARSE` 设置并核验文件属性，再定位写入末字节。若宿主卷不支持
+  稀疏文件，生成器在扩容前报错。用例结束后删除容量测试镜像。
+  `integration.test_sparse_images` 核对小镜像字节和扩容失败路径。
+- 无 `e2fsck` 时，`test_ext2_atomic` 仍逐前缀验证名字状态，`test_ext2_power`
+  只读重挂载并遍历初始与完整回放镜像。两者均明确记录缺少外部检查，
+  掉电中间态的修复与一致性验收需要安装 e2fsprogs。
+- FAT32 回归中，`qemu_openat_test` 使用只读设备核对资源卷属性及删除、建目录、
+  截断拒绝。可写设备上的 `qemu_stat_test` 和 `qemu_rmdir_test` 分别核对可写
+  挂载属性和非空挂载点的忙状态。两种设备均核对操作前后的镜像内容。
+- `qemu_truncate_test` 按当前 FAT32 目录定位笔记首个数据扇区，分别在数据写入和
+  第一次刷盘时注入 I/O 错误。两者都必须报告提交结果未知，并阻止继续访问。
+  前者在数据落盘前失败，重启后应能读回原内容。后者可能已经写入新长度，
+  而提交清单仍是旧版。此用例核对清单失配、无关文件不变、重启拒绝挂载及
+  笔记不可读。这里没有双副本回滚保证。
+- 候选服务的校验请求使用卷内扇区号。测试构建中的 Root 只在首次读取时定位
+  `/persist`，用只读分区视图将每个请求换算成整盘扇区。缺失数据分区或损坏
+  GPT 时拒绝读取。候选服务没有获得驱动端点、写入或刷盘权限。
+  FAT32 校验至少读取启动扇区、根目录、boot 目录、清单以及清单列出的文件数据，
+  上限为协议的 1024 次。首个读请求注入错误时只允许一次请求。
+  发布检查核对实际读取次数、按镜像计算的下限和宿主日志中的检查次数。
 - QEMU `python3 tests/qemu/qemu_persist_ext2_test.py` 通过：GPT FAT32(/disk) +
   ext2(/persist)，真实写入笔记、重启读回、`/disk` 分区未变化，分区
   `e2fsck -fn` 干净。legacy persist 的启动自检和 `/persist/notes` 写入/读回
@@ -29,7 +49,25 @@
 
 2026-11-18回复流所有权前置：Root私有ROOT/BORROWED/TAINTED门禁已接入真实块call，借用/隔离时先拒绝传输，精确seal/单调serial约束已知归还，未知/漂移保持隔离并撤销候选父权限。最终初始构建全宿主219.38秒、20次实际相关访客与三组实际门通过（批次588.77秒），ABI681保持。无候选driver RPC、真实驱动超时注入、普通后端或激活；完整新headCI/原始审计独立见PROGRESS。
 
+## 可写盘启动后的密钥撤销检查
+
+`python fox.py test --only qemu_trust_test` 依次验证撤销、重启、损坏撤销记录和恢复。
+只读盘沿用启动期包自检。可写盘启动时不自动运行磁盘包。测试先确认撤销记录已经加载，
+再由管理员在测试镜像上显式调用 `disk-packages-test`，检查模块仍可用、被撤销的应用
+返回错误 13、备用密钥签名的应用仍能运行。普通用户、挂载异常或持久化服务未就绪时
+均不得执行该探针。生产构建不包含该命令。
+
 ## 失败语义目录与 QEMU 确定性（R8）
+
+- `build/release-evidence.json` 的 `complete` 表示用例记录与清单的成员一致。
+  `coverage_complete` 还要求每个用例实际通过。聚合时核对文件名、用例名、
+  类型和分组，拒绝重复字段与相互矛盾的结果。只选部分用例时，未知名称会在
+  构建前报错。Linux 的 `qemu-host` 和四组 QEMU 产物只上传同一层级的用例
+  记录和日志，宿主诊断另存为 `host-diagnostics`。
+- 本地需要完整图形覆盖时，在构建前执行 `python3 tools/doom_asset.py --fetch`。
+  只有 devices 组的 `qemu_doom_test` 缺少可选镜像时用退出码 77 表示跳过。
+  Windows 发布作业先获取并校验 WAD，发布包不包含该资源。跳过与隔离单列，
+  都不计入通过数。隔离中的用例不能提供本次发布所需的实测结果。
 
 - `fox lint failure`（`python3 tools/failure_semantics.py --check`）校验
   `SYS_*`/`OP_*` 是否全部在 `tests/failure-semantics.json` 登记，并核对错误码、
@@ -46,10 +84,15 @@
   30 天的 flake 率与隔离项可查。
 - `python3 tools/flake.py --history 30 --fail-on-overdue` 是同一
   窗口的阻断门：存在超期隔离项时返回非零，Linux CI 在证据聚合后执行。
-- `fox test --deterministic`（`python3 tools/test.py --deterministic`）强制
-  QEMU 单 vCPU、`-icount shift=0,align=off,sleep=off`、固定 RTC 基准与固定
-  随机种子；需要多 vCPU 的用例不应在此模式下运行。Linux CI 的四个 QEMU 组均以
-  该模式运行，nightly 另跑一次非确定性完整套件作为时序对照。
+- `fox test --deterministic`（`python3 tools/test.py --deterministic`）默认使用
+  单 vCPU、`-icount shift=0,align=off,sleep=off`、固定 RTC 基准与固定随机种子。
+  共享 `VM` 明确请求多核时（例如 4 GiB 容量测试、SMP 和 IPC 矩阵的双核行），
+  仅该次启动使用普通 TCG 并保留要求的核数，同时核对来宾串口报告的在线 CPU 数。
+  FPU 超时隔离、Echo 与 Native 挂起恢复、带延迟回包的网络测试依赖实际计时。
+  这些启动显式传入 `host_timing=True`，仅移除 `-icount`，保留单 vCPU、
+  单线程 TCG、RTC 基准和种子。挂起、超时、延迟回包和中断断言仍须通过。
+  同一进程内的其他启动继续使用原配置。Linux CI 的四个 QEMU 组均启用此选项，
+  nightly 另跑一次非确定性完整套件作为时序对照。
 
 
 ## FAT32 迁移验证（2026-12-16）
@@ -64,8 +107,14 @@
   文件、写入/读回、重命名、非空目录拒绝、跨目录移动、只读挂载拒绝创建与重挂载
   后删除。
 - `tools/package/mkfat.py` 与 `services/fat32.c` 使用同一几何算法；构建脚本生成
-  `/disk`、`/persist` 两个 64 MiB 卷。`qemu_test.py` 的坏头/坏摘要/坏签名镜像
-  通过重新构建 FAT32 资源卷生成。
+  `/disk`、`/persist` 两个 64 MiB 卷。`qemu_test.py` 的坏头用例破坏 FAT32
+  探测标识，要求挂载失败。坏摘要与坏签名分别修改包内已签名节和签名字节，
+  要求资源卷仍可读取，但启动自检和显式运行都拒绝受损应用。可写用例只挂载
+  临时副本，核对资源卷逐字节不变、持久卷只初始化首代空清单、原始镜像摘要不变。
+- 信任策略测试共 18 次启动。两次固件拒绝之外，legacy 和 modern 各运行八次，
+  包括两个只读启动分别验证旧签名应用和用途不符模块被拒绝。安装、迁移和撤销仍在
+  可写盘验证。启动类型测试的 4 次启动也区分只读与可写。发布报告逐项核对两组
+  测试的启动名称和结果总数，缺失、重复或总数不符时拒绝打包。
 - 边界：本机没有 zig 与 QEMU，因此只直接运行了上述两个 gcc 宿主用例；完整构建、
   QEMU 启动、mkfs 与持久化重启场景需 CI 复核。FAT32 的 commit 是尽力而为顺序写，
   不再有旧双银行的 261 个操作边界故障注入。
@@ -94,17 +143,18 @@ Root 仍独占 pid 1 的 `SYS_CONSOLE_READ`。`test_namespace_mutations` 与
 
 
 
-此前第 46 行的“1500 次随机单比特变异”是确定性有界变异，不是 fuzzing。现在补正式覆盖引导 fuzz 机制，三个目标都直接驱动产品解析器：
+## 覆盖率回归
+
+下列两个目标直接使用产品解析器。固定样本回放和生成输入的轮数分别记录。
 
 | 目标 | 被测代码 | 种子 |
 | --- | --- | --- |
 | `package` | `services/package.c` 容器布局 + `rust/sfcore` 清单 CBOR、app 预算、原生导入/导出/重定位校验 | 全部构建包 `build/*.sfk`、`build/*.sfmod` |
 | `linux_image` | `services/linux_image.c` 的 ELF 校验、段装载、重定位与初始栈 | `build/linux_hello.elf`（ET_DYN） |
-| `sfrwfs` | `services/sfrw.c` 的超级块、inode/位图/日志挂载与 fsck | 由真实 `sf_rw_format` 现场生成的合法卷 |
 
-机制要点：`tests/fuzz/harness.c` 自行实现 `-fsanitize-coverage=trace-pc-guard` 回调与 libFuzzer 式变异循环，命中写入 `MAP_SHARED` 位图；每次输入在 `fork` 出的子进程执行，父进程据退出状态区分调用崩溃（信号）与挂起（5 秒 `SIGALRM`），产生新覆盖的输入回灌语料队列。Rust 侧解析器无法插桩，目标通过 `fuzz_observe()` 把每个阶段的返回码也计入位图，使“拒绝原因变化”同样推进语料。
+`tests/fuzz/harness.c` 实现覆盖率回调。Linux 用 `fork` 隔离输入，父子进程共享位图，子进程设有 5 秒超时。Windows 在进程内回放显式传入的固定文件，缺少子进程隔离和目录加载，报告中的 `generated runs=0` 表示没有生成新输入。Windows 版通过 [LLVM 的 COFF 节约定](https://github.com/llvm/llvm-project/blob/llvmorg-18.1.8/compiler-rt/lib/sanitizer_common/sanitizer_coverage_win_sections.cpp) 标记插桩范围。任一目标未注册覆盖率回调都会使回归检查失败。
 
-重现命令：`python3 tools/fuzz.py --smoke`（三目标各 20 秒，CI 门），`python3 tools/fuzz.py --seconds 600`（长跑），`python3 tools/fuzz.py --replay-only`（只回放 `tests/fuzz/corpus/` 固化样本）。崩溃/挂起样本落在 `build/fuzz/crashes/<目标>/`，需人工最小化后复制进 `tests/fuzz/corpus/<目标>/` 作为永久回归。nightly 由 [fuzz-nightly.yml](../../.github/workflows/fuzz-nightly.yml) 每目标 15 分钟运行并上传语料。
+固定样本放在 `tests/fuzz/corpus/`。Linux CI 的 smoke 检查为每个目标分配 20 秒，[夜间作业](../../.github/workflows/fuzz-nightly.yml) 为每个目标分配 15 分钟。运行证据位于 `build/fuzz/`。
 
 以公开接口为界的覆盖：签名验证（Ed25519、密钥策略）不在 fuzz 范围内；`sf_package_parse` 是验签前的结构解析视图，仅供 fuzz 与离线分析，运行时装载仍只经 `sf_package_open_trusted`。
 
@@ -191,9 +241,10 @@ M5 回归为 151 条 C 断言、14 组 Python 测试中的包/只读格式部分
 2026-11-12 磁盘逻辑扇区：`tests/host/test_storage.c` 追加 ATA IDENTIFY 逻辑扇区解析、
 512 字节偏移映射与共享块桥断言，覆盖 4096 字节逻辑块中 512 字节写入的读-改-写、未覆盖
 字节保持、写后缓存读取、失败重试、半块配对和 FLUSH 丢弃未完成半块后的重新配对。
-`tests/qemu/qemu_hardware_test.py` 以 `ide-hd`、`nvme` 各启动一次 512 字节设备，并新增
-`nvme,logical_block_size=4096,physical_block_size=4096` 场景：写入持久笔记、关机重启后
-读回标记，确认实际读-改-写与 FLUSH 路径。QEMU 的 IDE/AHCI 模型只接受 512 字节逻辑扇区，
+`tests/qemu/qemu_hardware_test.py` 分别以 512 字节的 `ide-hd`、`nvme` 和
+`nvme,logical_block_size=4096,physical_block_size=4096` 各启动两次。三个场景均写入
+持久笔记，离线核对清单代数增加 1 和笔记字节，再重启读回并比较整个磁盘。测试覆盖
+批量请求回退、4Kn 读改写与 FLUSH 路径。QEMU 的 IDE/AHCI 模型只接受 512 字节逻辑扇区，
 AHCI 的 4096 字节路径未在 QEMU 覆盖，需真实硬件确认。
 
 ## VT-d 与 modern DMA 端到端
@@ -696,11 +747,13 @@ Root 占用等于原值加一个控制端点，结束恢复；普通 hello/echo�
 回归挂住宿主测试。新增不改 I/O/cache/trust 的快照从新测试块起点建立，原 DIRTY
 用例的括号计数断言保持。
 
-`qemu_persist_chunk_test.py` 使用 SFRFS2 的合法空文件和已有 8336 字节签名应用，
-legacy/modern 两次真实启动。三块 STAGE 后核对事务中的完整签名包，实际预览/导出
+`qemu_persist_chunk_test.py` 在 FAT32 资源卷副本上创建合法空文件，保留原来的
+8336 字节签名应用和数据卷。legacy/modern 分别从独立副本启动。
+三块 STAGE 后核对数据卷上的完整签名包，实际预览/导出
 执行；PENDING 与 STABLE 下各重复空路径安装/撤销拒绝，合计 32 次且盘字节/信任/笔记
 不变，普通应用仍运行。每个 VM 两次停/启磁盘并重新附着，再运行已安装包，合计四次。
-含构建冻结专项 281.24 秒/10 VM 通过；完整与托管另核对。
+发布报告核对本轮清单记录、时间、两种传输各自的启动与计数、唯一汇总。
+单独保留的 `persist-chunk-results.json` 仅供诊断，不能替代运行日志。
 
 旧镜像的单 VM 基线实际出现空文件撤销复用旧暂存、代次 2→3/撤销数 0→1，已另存
 证明；首个 SFRFS1 夹具因不允许空文件在启动前失败，改用作者支持的 SFRFS2 后才
@@ -733,6 +786,10 @@ python tests/qemu/trust_sync_fixture.py --restore
 没有用 E1 代替真实访客故障，也没有用 E2 代替 E3/E4。
 
 ## 块回复与真实故障驱动（2026-11-13）
+
+FAT32 测试夹具等待笔记数据、新清单以及最终刷新成功后才允许注入一次读取回复错误。
+Root 路径核对整段读取 `OP_BLOCK_READ_RUN`，Persist 路径核对半扇区读取。注入前检查
+实际清单的代数和笔记内容，拒绝及恢复后分别比较整盘字节。
 
 `test_block_reply.py` 编译两个实际call、扇区复制循环及共享私有校验器，合计3968项。
 覆盖七种正常操作、20种坏帧/64位状态/能力/关联、全部21个既有负错误的语义与传输

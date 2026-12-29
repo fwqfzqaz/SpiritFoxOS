@@ -91,6 +91,8 @@ int main(void){
  CHECK(sf_file_enumerate_at(&c,root,0,name,1)==SF_NO_SPACE);
  CHECK(sf_file_enumerate_at(&c,root,0,name,0)==SF_INVALID);
  CHECK(sf_file_enumerate_at(&c,root,UINT32_MAX,name,sizeof(name))==SF_INVALID);
+ CHECK(sf_file_enumerate_at(&c,root,SF_NS_NODE_MAX,name,sizeof(name))==0);
+ CHECK(sf_file_enumerate_at(&c,root,SF_NS_NODE_MAX+1,name,sizeof(name))==SF_INVALID);
  CHECK(sf_file_enumerate_at(&c,file,0,name,sizeof(name))==SF_INVALID);
  int64_t output=sf_file_console(&c);CHECK(output>0);console_bytes=0;CHECK(sf_file_write(&c,output,buffer,sizeof(buffer))==SF_MSG_BYTES&&console_bytes==SF_MSG_BYTES);CHECK(!sf_file_close(&c,output));
  CHECK(!sf_file_close(&c,root)&&!real_root);CHECK(sf_file_root(&c)==SF_DENIED);CHECK(!sf_file_stat(&c,file,&info)&&info.offset==5);CHECK(!sf_file_close(&c,file));memset(&info,0xa5,sizeof(info));info_copy=info;CHECK(sf_file_stat(&c,file,&info)==SF_STALE_HANDLE&&!memcmp(&info,&info_copy,sizeof(info)));

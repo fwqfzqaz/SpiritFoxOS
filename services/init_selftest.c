@@ -1,6 +1,7 @@
 /* sf-init：启动自检与测试命令；仅 SPIRITFOX_BOOT_SELFTEST=1 的测试构建编译。 */
 #include "init_internal.h"
 #include "abi_corpus.h"
+#include "persist_volume.h"
 static void file_peer_test(void){
  long before=sf_task_cap_usage(1),during=-1,after=-1;int control=0,pid=0,r=0;unsigned completed=0;
  if(before<0||before>SF_CAP_LIMIT_MAX-2){r=SF_NO_SPACE;goto done;}
@@ -359,11 +360,21 @@ static int64_t persist_candidate_spawn_idle(const SfRuntimeTrust*trust,uint32_t 
  candidate.plan.service_rights=RIGHT_RECV;
  return sf_sys(SYS_SPAWN,(uint64_t)&candidate.plan,0,0);
 }
+typedef struct {SfFsDev view;int fail_read;} CandidateMedia;
 static int persist_candidate_sector(void*context,uint64_t lba,uint8_t out[512]){
- /* Explicit read-error injection belongs only to the disposable diagnostic.
-  * The production broker callback grants no endpoint or write operation. */
- if(context&&*(const int*)context)return SF_DEVICE_GONE;
- return sf_storage_sector_read(0,lba,out);
+ CandidateMedia*media=context;
+ if(!media||!out||lba>=SF_FS_VOLUME_SECTORS)return SF_INVALID;
+ if(media->fail_read)return SF_DEVICE_GONE;
+ /* Bind once per fenced verification. The candidate speaks volume-relative
+  * LBAs, while the storage driver expects absolute disk sectors. */
+ if(!media->view.read){
+  uint64_t bytes=0;int r=sf_storage_driver(0,0,0,&bytes,0);if(r)return r;
+  if(!bytes||bytes%512)return SF_INVALID;
+  SfFsDev disk={.read=sf_storage_sector_read,.sectors=bytes/512,.logical_bytes=512};
+  r=sf_persist_volume_read_view(&media->view,&disk,SF_FS_PERSIST_LBA,SF_FS_VOLUME_SECTORS);
+  if(r)return r;
+ }
+ return sf_fs_dev_read(&media->view,lba,out);
 }
 static uint64_t held_candidate_token;
 static void persist_candidate_stage_test(void){
@@ -615,8 +626,9 @@ static void persist_terminal_test(const char*mode){
                  !memcmp(&candidate,&repeated,sizeof(candidate))&&sf_task_cap_usage(1)==caps);
   TERMINAL_CHECK(!sf_persist_fence_stop_status(token,&again)&&!memcmp(&after,&again,sizeof(after))&&sf_persist_fenced());
   sf_log("PERSIST CANDIDATE INSPECT PASSED\n");
-  int idle_result=hold?sf_persist_candidate_hold(token,persist_candidate_spawn_idle,0,persist_candidate_sector,0):
-                  verify?sf_persist_candidate_verify_cycle(token,persist_candidate_spawn_idle,0,persist_candidate_sector,&verify_read_error):
+  CandidateMedia media={.fail_read=verify_read_error};
+  int idle_result=hold?sf_persist_candidate_hold(token,persist_candidate_spawn_idle,0,persist_candidate_sector,&media):
+                  verify?sf_persist_candidate_verify_cycle(token,persist_candidate_spawn_idle,0,persist_candidate_sector,&media):
                          sf_persist_candidate_cycle(token,persist_candidate_spawn_idle,0);
   SfPersistIdleStatus idle;
   TERMINAL_CHECK(!sf_persist_candidate_status(token,&idle)&&idle.pid>1&&idle.pid!=after.pid);
@@ -656,8 +668,8 @@ static void persist_terminal_test(const char*mode){
    if(verify)sf_log("PERSIST CANDIDATE VERIFY PASSED\n");
   }
   TERMINAL_CHECK(sf_persist_candidate_cycle(token,persist_candidate_spawn_idle,0)<0);
-  if(verify)TERMINAL_CHECK(sf_persist_candidate_verify_cycle(token,persist_candidate_spawn_idle,0,persist_candidate_sector,0)<0);
-  if(hold)TERMINAL_CHECK(sf_persist_candidate_hold(token,persist_candidate_spawn_idle,0,persist_candidate_sector,0)<0);
+  if(verify)TERMINAL_CHECK(sf_persist_candidate_verify_cycle(token,persist_candidate_spawn_idle,0,persist_candidate_sector,&media)<0);
+  if(hold)TERMINAL_CHECK(sf_persist_candidate_hold(token,persist_candidate_spawn_idle,0,persist_candidate_sector,&media)<0);
   TERMINAL_CHECK(!sf_persist_fence_capture_status(token,&capture_again)&&!memcmp(&capture,&capture_again,sizeof(capture)));
   TERMINAL_CHECK(!sf_persist_fence_stop_status(token,&again)&&!memcmp(&after,&again,sizeof(after))&&sf_persist_fenced());
   sf_log("PERSIST CANDIDATE IDLE RESULT phase=");sf_number(idle.phase);sf_log(" pid=");sf_number(idle.pid);
@@ -1027,6 +1039,14 @@ void sf_selftest_abi_corpus(void){
  sf_log("ABI CORPUS PASSED entries=");sf_number(passed);sf_log("\n");
 }
 int sf_selftest_command(char*line){
+if(!strcmp(line,"disk-packages-test")){
+ /* Never auto-launch packages from a writable boot. An explicit admin
+  * probe also requires a healthy mount and the current trust policy. */
+ if(sf_persist_fenced()||!sf_persist_ready()||sf_persist_quiescent())
+  sf_log("disk-packages-test: refused\n");
+ else sf_selftest_disk_packages();
+ return 1;
+}
 if(!strcmp(line,"namespace-recovery-test")){namespace_recovery_test();return 1;}
 if(!strcmp(line,"persist-quiescence-test")){persist_quiescence_test();return 1;}
 if(!strcmp(line,"persist-terminal-test")){persist_terminal_test("");return 1;}

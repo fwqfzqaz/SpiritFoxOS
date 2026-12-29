@@ -226,7 +226,23 @@ typedef struct {
 ### 4.5 块 I/O 层
 
 当前 `OP_BLOCK_READ_RUN`/`OP_BLOCK_WRITE_RUN` 已与读对齐，但受 4 KiB 消息体限制，
-单次仍只搬运 8 个扇区。生产级改造：
+单次仍只搬运 8 个扇区。`sf-fs` 在只读挂载成功后，按先进先出保留 16 个
+4 KiB 读窗口，数据区合计 64 KiB。探测、挂载和可写卷仍只用一个窗口。
+切换设备、挂载模式变化、写入和成功卸载时清空缓存。读取失败或回复不符合
+请求时，既有窗口与调用方缓冲区保持原样。命名空间服务在返回文件字节前
+仍向 Root 确认卷可用，命中缓存不能绕过此检查。
+
+可在仓库根目录用宿主 C 编译器运行独立对照。使用 40 MiB 内存盘、实际
+FAT32 驱动与同一份 3 MiB 加 137 字节的文件，分别从冷缓存顺序读完文件、
+执行 830 次固定种子的混合读。核对每个字节，比较单窗口与多窗口的后端
+请求数。此数值只衡量块请求，不等于虚拟机或物理设备上的耗时。
+
+```sh
+cc -std=c11 -O2 -DSF_HOST_TEST -Iinclude tests/host/bench_fs_read.c services/fat32.c services/fs_driver.c services/ext2.c -o build/bench_fs_read
+./build/bench_fs_read
+```
+
+生产级改造：
 
 - ~~增加 `OP_BLOCK_WRITE_RUN`，与读对称~~（已完成：单条消息最多 8 扇区/4 KiB；
   `sf-fs` 写合并缓冲把每扇区两次半块 IPC 压成一次运行请求，virtio-blk 直接实现，

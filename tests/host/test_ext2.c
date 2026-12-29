@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "ext2_host.h"
 #include "ext2.h"
 #include "fs_driver.h"
 
@@ -38,6 +39,11 @@ static int dev_read(void*context,uint64_t lba,uint8_t out[512]){
  if(lba>=DISK_SECTORS)return SF_INVALID;
  memcpy(out,disk+lba*512,512);
  return 0;
+}
+static int fail_first_read(void*context,uint64_t lba,uint8_t out[512]){
+ unsigned*reads=context;
+ if(++*reads==1)return SF_DEVICE_GONE;
+ return dev_read(0,lba,out);
 }
 static int dev_write(void*context,uint64_t lba,const uint8_t in[512]){
  (void)context;
@@ -81,7 +87,7 @@ int main(void){
  write_fixture("build/test-ext2-a.txt",(const uint8_t*)text,sizeof(text)-1);
  write_fixture("build/test-ext2-b.bin",expected_b,BIG_BYTES);
  write_fixture("build/test-ext2-c.bin",expected_c,HUGE_BYTES);
- int status=system("python3 tools/package/mkext2.py --out build/test-ext2.img --size-mib 32"
+ int status=system(EXT2_MKFS "--out build/test-ext2.img --size-mib 32"
   " --dir /empty"
   " --file /etc/hello.txt=build/test-ext2-a.txt"
   " --file /boot/app.bin=build/test-ext2-b.bin"
@@ -101,6 +107,16 @@ int main(void){
  SfFsDev dev=device();
  unsigned format=0;
  SfFsVolume volume;
+ /* A valid ext2 superblock must not hide an earlier probe I/O failure. */
+ SfFsDev faulty=dev;
+ unsigned reads=0;
+ faulty.read=fail_first_read;faulty.context=&reads;
+ CHECK(sf_fs_probe(&faulty,&format)==SF_DEVICE_GONE);
+ CHECK(reads==1&&!format);
+ reads=0;
+ SfFsVolume rejected={0};
+ CHECK(sf_fs_mount(&rejected,0,&faulty,0,0,&format)==SF_DEVICE_GONE);
+ CHECK(reads==1&&!format&&!rejected.mounted);
  CHECK(!sf_fs_probe(&dev,&format)&&format==SF_FS_FORMAT_EXT2);
  CHECK(!sf_fs_mount(&volume,0,&dev,0,new_pool(),&format));
  CHECK(format==SF_FS_FORMAT_EXT2&&volume.mounted&&volume.writable&&volume.state&&volume.state_bytes);
@@ -371,8 +387,8 @@ int main(void){
 
  /* 12. 写后的镜像必须通过 e2fsck（系统无 e2fsprogs 时跳过）。 */
  dump_image();
- if(system("command -v e2fsck >/dev/null 2>&1")==0){
-  CHECK(system("e2fsck -fn build/test-ext2.img >/dev/null 2>&1")==0);
+ if(ext2_have_fsck()){
+  CHECK(EXT2_FSCK("-fn build/test-ext2.img")==0);
  }else printf("ext2: e2fsck not installed, skipping consistency check\n");
 
  /* 13. 重新挂载验证持久化与空闲计数。 */

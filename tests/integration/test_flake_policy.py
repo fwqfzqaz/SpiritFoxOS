@@ -4,12 +4,14 @@ import os
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
 sys.path.insert(0, str(ROOT / 'tests' / 'qemu'))
 import flake
 import qemu_test
+from qemu_persist_test import VM
 
 
 class FlakePolicy(unittest.TestCase):
@@ -75,6 +77,90 @@ class QemuDeterminism(unittest.TestCase):
         self.assertEqual(args[args.index('-smp') + 1], '2')
         self.assertNotIn('-icount', args)
         self.assertNotIn('-seed', args)
+
+    def test_host_timing_only_removes_icount_for_one_boot(self):
+        with patch.dict(os.environ, {'SF_QEMU_DETERMINISTIC': '1'}), \
+             patch('qemu_persist_test.shutil.copyfile'), \
+             patch('qemu_persist_test.subprocess.Popen', side_effect=OSError('no boot')) as launch:
+            disk = ROOT / 'build' / 'persistent.img'
+            baseline = qemu_test.command(disk=disk, writable=True, smp=1)
+            expected = baseline.copy()
+            index = expected.index('-icount')
+            del expected[index:index + 2]
+            self.assertEqual(qemu_test.command(disk=disk, writable=True, smp=2,
+                                               host_timing=True), expected)
+            for enabled in (True, False):
+                with self.assertRaisesRegex(OSError, 'no boot'):
+                    VM(disk, 'timing', host_timing=enabled)
+                self.assertEqual(launch.call_args.args[0], expected if enabled else baseline)
+            self.assertEqual(os.environ.get('SF_QEMU_DETERMINISTIC'), '1')
+        with patch.dict(os.environ, {'SF_QEMU_DETERMINISTIC': '0'}):
+            self.assertEqual(qemu_test.command(host_timing=True), qemu_test.command())
+
+    def test_explicit_vm_topology_is_local_to_one_boot(self):
+        # Inspect the real VM command without opening firmware or launching QEMU.
+        with patch.dict(os.environ, {'SF_QEMU_DETERMINISTIC': '1'}), \
+             patch('qemu_persist_test.shutil.copyfile'), \
+             patch('qemu_persist_test.subprocess.Popen', side_effect=OSError('no boot')) as launch:
+            for requested in (1, 2, 8, None, 1):
+                with self.subTest(smp=requested):
+                    with self.assertRaisesRegex(OSError, 'no boot'):
+                        VM(ROOT / 'build' / 'persistent.img', 'topology', smp=requested)
+                    args = launch.call_args.args[0]
+                    self.assertEqual(args.count('-smp'), 1)
+                    self.assertEqual(args[args.index('-smp') + 1], str(requested or 1))
+                    single = requested in (None, 1)
+                    self.assertEqual(args[args.index('-accel') + 1], 'tcg,thread=single' if single else 'tcg')
+                    for flag in ('-icount', '-rtc', '-seed'):
+                        self.assertEqual(flag in args, single)
+                    self.assertEqual(os.environ.get('SF_QEMU_DETERMINISTIC'), '1')
+
+
+class HardwareLaunch(unittest.TestCase):
+    def test_ahci_cold_launch_and_reboot(self):
+        """Refresh the private NVRAM on every launch, but preserve writable guest data."""
+        import tempfile
+        import qemu_hardware_test as hardware
+
+        class Intercepted(Exception):
+            pass
+
+        with tempfile.TemporaryDirectory(prefix='hw-vars-', dir=ROOT / '.cache') as tmp:
+            root = Path(tmp)
+            build = root / 'build'
+            build.mkdir()
+            template, nvram = root / 'template.fd', build / 'OVMF_VARS.fd'
+            disk = build / 'hw-ahci.img'
+            template.write_bytes(b'firmware defaults')
+            (build / 'persistent.img').write_bytes(b'pristine disk image')
+            disk.write_bytes(b'writable disk')
+            self.assertFalse(nvram.exists())
+            seen = []
+
+            def intercept(argv, **kwargs):
+                drives = [argv[i + 1] for i in range(len(argv) - 1) if argv[i] == '-drive']
+                self.assertEqual(kwargs['cwd'], root)
+                self.assertIn('ich9-ahci,id=hwa', argv)
+                self.assertIn('if=pflash,format=raw,file=' + str(nvram), drives)
+                self.assertIn('if=none,id=sf-storage,format=raw,readonly=off,file=' + str(disk), drives)
+                seen.append((nvram.read_bytes() if nvram.exists() else None, disk.read_bytes()))
+                # Model two effects of a real boot at the process boundary.
+                nvram.write_bytes(b'private boot variables')
+                disk.write_bytes(b'committed guest data')
+                self.assertEqual(template.read_bytes(), b'firmware defaults')
+                raise Intercepted
+
+            with patch.object(hardware, 'ROOT', root), patch.object(qemu_test, 'ROOT', root), \
+                 patch.object(qemu_test, 'VARS_SRC', template), \
+                 patch.object(hardware.subprocess, 'Popen', side_effect=intercept) as popen:
+                for _ in range(2):
+                    with self.assertRaises(Intercepted):
+                        hardware.launch('ahci', 'ahci', 0)
+            self.assertEqual(popen.call_count, 2)
+            for index, expected_disk in enumerate((b'writable disk', b'committed guest data')):
+                with self.subTest(launch=('clean', 'dirty reboot')[index]):
+                    self.assertEqual(seen[index], (b'firmware defaults', expected_disk))
+            self.assertEqual(template.read_bytes(), b'firmware defaults')
 
 
 class FlakeHistory(unittest.TestCase):

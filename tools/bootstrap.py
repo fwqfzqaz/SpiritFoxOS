@@ -1,4 +1,5 @@
 """Workspace-local tools. No installers, registry changes or global caches."""
+import argparse
 import concurrent.futures
 import hashlib
 import json
@@ -11,8 +12,6 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 STORE = ROOT / '.tools'
-STORE.mkdir(exist_ok=True)
-os.environ['TEMP'] = os.environ['TMP'] = str(ROOT / '.cache')
 LINUX = os.uname().sysname == 'Linux' if hasattr(os, 'uname') else False
 ZIG_BIN = STORE / 'zig' / ('zig' if LINUX else 'zig.exe')
 # The publisher rotates builds out of the top-level Windows directory.
@@ -99,7 +98,19 @@ def crypto():
     print('Monocypher ready', flush=True)
 
 
-if __name__ == '__main__':
-    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
-        for result in pool.map(lambda action: action(), [zig, qemu, crypto]):
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--host-only', action='store_true',
+                        help='Prepare Zig and Monocypher without a QEMU/OVMF runtime')
+    args = parser.parse_args(argv)
+    STORE.mkdir(exist_ok=True)
+    (ROOT / '.cache').mkdir(exist_ok=True)
+    os.environ['TEMP'] = os.environ['TMP'] = str(ROOT / '.cache')
+    actions = [zig, crypto] if args.host_only else [zig, qemu, crypto]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(actions)) as pool:
+        for _ in pool.map(lambda action: action(), actions):
             pass
+
+
+if __name__ == '__main__':
+    main()

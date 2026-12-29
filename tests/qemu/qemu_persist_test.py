@@ -19,12 +19,16 @@ from mkreadfs import create as create_readfs
 
 
 class VM:
-    def __init__(self, disk, name, extra=(), debug=None, stop_on_error=False, iommu=False, writable=True, memory=256, iommu_options=None, legacy=False, cpu=None, smp=1, net=False):
+    def __init__(self, disk, name, extra=(), debug=None, stop_on_error=False, iommu=False, writable=True, memory=256, iommu_options=None, legacy=False, cpu=None, smp=1, net=False, *, host_timing=False):
         print('Persistence VM: '+name,flush=True)
+        # None inherits the shared profile. Explicit multi-CPU rows require it
+        # to be the guest topology, including when the runner is deterministic.
+        self.required_smp = smp if smp is not None and smp > 1 else None
         shutil.copyfile(qemu_test.VARS_SRC, ROOT/'build/OVMF_VARS.fd')
         args = qemu_test.command(memory=memory,disk=disk,writable=writable,iommu=iommu,
                                  cpu=cpu or qemu_test.DEFAULT_CPU,
                                  smp=qemu_test.DEFAULT_SMP if smp is None else smp,
+                                 require_smp=self.required_smp is not None, host_timing=host_timing,
                                  modern=iommu and not legacy)
         if net:
             index = args.index('-net')
@@ -100,6 +104,10 @@ class VM:
 
     def boot(self, marker='PERSIST READY'):
         self.expect('BOOT TESTS PASSED')
+        if self.required_smp is not None:
+            expected = f'SMP: cpus={self.required_smp}'
+            if expected.encode() not in self.output.splitlines():
+                raise RuntimeError(self.name+': missing guest topology '+expected)
         if (ROOT/'build'/'abi_corpus.h').exists():
             corpus=json.loads((ROOT/'abi'/'corpus'/'index.json').read_text(encoding='utf-8'))
             self.expect('ABI CORPUS PASSED entries='+str(len(corpus['entries'])))
@@ -136,6 +144,18 @@ def unknown_completion(vm):
     print('ROOT UNKNOWN COMPLETION PRESERVED: '+vm.name,flush=True)
 
 
+CORE_RESOURCES = ('/etc/readme.txt', '/modules/disk-echo.sfmod',
+                  '/bin/diskhello.sfk', '/bin/pieprobe.sfk')
+
+
+def resource_files(data, paths=None):
+    """Read the FAT32 resource volume only. Missing required files fail the fixture."""
+    files, _ = mkfat.parse_volume(mkfat.disk_volume(data, 0))
+    if paths is None:
+        return files
+    return {path: files[path] for path in paths}
+
+
 def generation(disk):
     manifest = mkfat.read_manifest(mkfat.disk_volume(disk.read_bytes(), 1))
     assert manifest, 'missing FAT32 persist manifest'
@@ -147,6 +167,12 @@ def snapshot(data):
     assert manifest, 'missing FAT32 persist manifest'
     generation, files = manifest
     return generation, 0, files
+
+
+def candidate_min_reads(image):
+    """Count a boot sector, root, boot directory, manifest and all listed payloads."""
+    _, _, files = snapshot(image)
+    return 4 + sum((len(data) + 511) // 512 for data in files.values())
 
 
 def rewrite(data, changes):
