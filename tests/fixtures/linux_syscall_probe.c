@@ -42,6 +42,10 @@ static int probe(void){
   check(&failures,r==0&&st.st_size==size,"newfstatat");
   r=lx_raw(LX_SYS_LSEEK,fd,0,LX_SEEK_END,0,0,0);
   check(&failures,r==(long)size,"lseek end");
+  r=lx_raw(LX_SYS_MMAP,0,4096,LX_PROT_READ,LX_MAP_SHARED,fd,0);
+  check(&failures,r==-LX_ENOTSUP,"mmap shared file");
+  r=lx_raw(LX_SYS_MMAP,0,4096,LX_PROT_READ,LX_MAP_PRIVATE,fd,0);
+  check(&failures,r==-LX_ENODEV,"mmap private file");
   r=lx_raw(LX_SYS_CLOSE,fd,0,0,0,0,0);
   check(&failures,r==0,"close");
  }
@@ -60,6 +64,18 @@ static int probe(void){
  check(&failures,grown==base+4096,"brk grow");
  long refused=lx_raw(LX_SYS_BRK,base+(64l<<20),0,0,0,0,0);
  check(&failures,refused==grown,"brk bound");
+ check(&failures,lx_raw(LX_SYS_MMAP,0,4096,LX_PROT_READ,LX_MAP_SHARED|LX_MAP_ANONYMOUS,-1,0)
+       ==-LX_ENOTSUP,"mmap shared anonymous");
+ check(&failures,lx_raw(LX_SYS_MMAP,0,4096,LX_PROT_READ,LX_MAP_ANONYMOUS,-1,0)
+       ==-LX_EINVAL,"mmap missing type");
+ check(&failures,lx_raw(LX_SYS_MMAP,0,4096,LX_PROT_READ,LX_MAP_SHARED|LX_MAP_PRIVATE|LX_MAP_ANONYMOUS,-1,0)
+       ==-LX_EINVAL,"mmap unsupported type");
+ check(&failures,lx_raw(LX_SYS_MMAP,0,0,LX_PROT_READ,LX_MAP_SHARED|LX_MAP_ANONYMOUS,-1,0)
+       ==-LX_EINVAL,"mmap zero length");
+ check(&failures,lx_raw(LX_SYS_MMAP,0,4096,LX_PROT_READ,LX_MAP_FIXED|LX_MAP_PRIVATE|LX_MAP_ANONYMOUS,-1,0)
+       ==-LX_ENOSYS,"mmap fixed");
+ check(&failures,lx_raw(LX_SYS_MMAP,0,4096,LX_PROT_READ,LX_MAP_SHARED|LX_MAP_ANONYMOUS|0x40000000,-1,0)
+       ==-LX_EINVAL,"mmap unknown flag");
  long mapping=lx_raw(LX_SYS_MMAP,0,4096,LX_PROT_READ|LX_PROT_WRITE,
                      LX_MAP_PRIVATE|LX_MAP_ANONYMOUS,-1,0);
  check(&failures,mapping>0,"mmap");

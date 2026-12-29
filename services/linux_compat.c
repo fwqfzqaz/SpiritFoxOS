@@ -410,7 +410,10 @@ static int64_t lx_mmap(uint64_t address,uint64_t length,int prot,int flags,int f
  (void)address;(void)prot;
  if(!length)return-LX_EINVAL;
  if(flags&LX_MAP_FIXED)return-LX_ENOSYS;
- if(flags&~((int)LX_MAP_PRIVATE|(int)LX_MAP_ANONYMOUS))return-LX_EINVAL;
+ /* S6 只接受显式私有映射。共享请求不能降级为私有页。 */
+ int type=flags&~LX_MAP_ANONYMOUS;
+ if(type==LX_MAP_SHARED)return-LX_ENOTSUP;
+ if(type!=LX_MAP_PRIVATE)return-LX_EINVAL;
  if(!(flags&LX_MAP_ANONYMOUS))return-LX_ENODEV;
  if(fd>=0)return-LX_ENODEV;
  if(offset)return-LX_EINVAL;

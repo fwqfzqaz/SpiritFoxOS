@@ -35,6 +35,21 @@ Linux 是“内核 + 约 400 个 POSIX 系统调用 + 内核内 VFS/网络/驱�
 3. 翻译器在用户态解析 Linux 系统调用号与参数，再通过本项目原生的 SfAbi（以及 `SYS_COMPAT_RET` 的帧恢复）完成实际工作。
 4. 兼容范围是有界子集，不包含完整的信号、线程、`fork/exec`、TLS 等 POSIX 语义。
 
+当前 `mmap` 只为显式指定 `MAP_PRIVATE | MAP_ANONYMOUS` 的请求分配页面。
+翻译器在用户态按下表检查参数，拒绝时不会调用原生 `SYS_MMAP`。
+
+| 请求（按检查先后排列） | 返回值 |
+| --- | --- |
+| 长度为零 | `-EINVAL` |
+| 含 `MAP_FIXED` | `-ENOSYS` |
+| `MAP_SHARED`，可带 `MAP_ANONYMOUS` | `-ENOTSUP` |
+| 缺少映射类型、类型值为 3 或含未识别的标志位 | `-EINVAL` |
+| 私有文件映射，或匿名私有映射传入非负文件描述符 | `-ENODEV` |
+| 匿名私有映射的偏移量非零 | `-EINVAL` |
+
+在只读盘启动的 `qemu_linux_compat_test` 中，系统调用探针使用已打开的
+`etc/readme.txt` 和匿名映射分别验证拒绝路径，并检查私有匿名页可读写和解除映射。
+
 这与 Wine、WSL1 的定位类似：**兼容层是普通进程，内核并不因此获得一套 Linux ABI**。删除该模块不会影响 SpiritFoxOS 自身的启动、ABI 或任何原生应用。
 
 可以把它理解为“给 Linux 程序准备的一台用户态翻译机”，而不是“把 Linux 内核塞进了 SpiritFoxOS”。
