@@ -174,6 +174,14 @@ static void probe_terminal(int *failures,int etc_fd){
  enum { probe_enxio=6 }; /* Linux x86_64 ENXIO; no native ABI dependency. */
  int before=*failures;
  const char *path="/dev/console";
+ char input='i';
+ LxStat stdin_stat;
+ LxWinsize ws={0};
+ check(failures,lx_raw(LX_SYS_READ,0,(long)&input,1,0,0,0)==0&&input=='i'&&
+       fd_ctl(0,LX_F_GETFL,0)==LX_O_RDONLY&&lx_write(0,&input,1)==-LX_EBADF,"stdin is read-only EOF");
+ check(failures,lx_raw(LX_SYS_FSTAT,0,(long)&stdin_stat,0,0,0,0)==0&&
+       (stdin_stat.st_mode&LX_S_IFMT)==LX_S_IFCHR&&stdin_stat.st_rdev==0x0103,"stdin null device");
+ check(failures,lx_raw(LX_SYS_IOCTL,0,LX_TIOCGWINSZ,(long)&ws,0,0,0)==-LX_ENOTTY,"stdin not tty");
  long missing=probe_open_status(etc_fd,"dev/terminal-absent",LX_O_RDONLY);
  check(failures,missing<0&&probe_open_status(etc_fd,"dev/console",LX_O_RDONLY)==missing,"relative console stays under etc");
  check(failures,probe_open_status(-1,path,LX_O_RDONLY)==-LX_EACCES,"console absolute readonly");
@@ -196,7 +204,6 @@ static void probe_terminal(int *failures,int etc_fd){
  pst.st_rdev=st.st_rdev=0;
  check(failures,lx_raw(LX_SYS_NEWFSTATAT,-1,(long)path,(long)&pst,0,0,0)==0&&
        (pst.st_mode&LX_S_IFMT)==LX_S_IFCHR&&pst.st_rdev==0x0501,"console path stat");
- LxWinsize ws={0};
  char unused='x'; /* Request zero bytes even if a future regression accepts input. */
  check(failures,lx_raw(LX_SYS_READ,fd,(long)&unused,0,0,0,0)==-LX_EBADF,"console no read");
  check(failures,lx_raw(LX_SYS_FSTAT,fd,(long)&st,0,0,0,0)==0&&

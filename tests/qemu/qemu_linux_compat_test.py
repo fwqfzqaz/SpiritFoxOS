@@ -60,7 +60,9 @@ def run():
         run_guest(disk,modern)
         assert disk.read_bytes()==source,'Linux compat path changed persistent bytes'
         assert image.read_bytes()==source,'Linux compat path changed source image'
-    print('LINUX COMPAT QEMU PASS: legacy and modern, hello, 7 tools, null/zero, mmap, syscall probe, threads/TLS/futex, registration bounds, denied 0x81, nested upcall termination, native regression',flush=True)
+    print('LINUX COMPAT QEMU PASS: legacy and modern, hello, 7 tools, null/zero, console, '
+          'fd limits, read-only files, mmap ranges, syscall probe, threads/TLS/futex, '
+          'registration bounds, denied 0x81, nested upcall termination, native regression',flush=True)
 
 
 if __name__=='__main__':

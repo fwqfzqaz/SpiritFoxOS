@@ -1,4 +1,4 @@
-/* Linux 兼容翻译器（S3）。
+/* Linux 兼容翻译器。
  *
  * 本文件编译为位置无关 blob：代码/只读数据由 sf-init 追加为 RX 段，静态数据
  * 追加为紧随其后的 RW 页。入口汇编先建立帧页、翻译器栈与 Linux 初始栈，注册
@@ -64,7 +64,7 @@ int64_t lx_sys4(uint64_t number,uint64_t a,uint64_t b,uint64_t c,uint64_t d){
  return(int64_t)rax;
 }
 /* ---- 状态 ---- */
-enum { K_NONE=0,K_STDIN,K_CONSOLE,K_FILE,K_DIR,K_PIPE_R,K_PIPE_W,K_NULL,K_ZERO };
+enum { K_NONE=0,K_CONSOLE,K_FILE,K_DIR,K_PIPE_R,K_PIPE_W,K_NULL,K_ZERO };
 #define LX_ENXIO 6 /* no controlling terminal for this Linux process */
 #define LX_FD_MAX 32u
 #define LX_FD_CLOEXEC 1u
@@ -92,7 +92,8 @@ static int io_init(void){
  if(!a||a->size!=sizeof(*a)||a->abi_major!=SF_ABI||!a->manager||!a->service)return-LX_EIO;
  if(sf_file_client_init(&file_client,a->manager,a->service,3000))return-LX_EIO;
  boot_args=a;
- fds[0].kind=K_STDIN;
+ /* 进程未获输入端点，标准输入为只读空设备。 */
+ fds[0]=(LxFd){.kind=K_NULL,.access=LX_O_RDONLY};
  fds[1]=(LxFd){.kind=K_CONSOLE,.access=LX_O_WRONLY};
  fds[2]=fds[1];
  file_ready=1;
@@ -296,7 +297,6 @@ static int64_t lx_read(int fd,void *buffer,uint64_t count){
   memset(buffer,0,bytes);
   return(int64_t)bytes;
  }
- if(e->kind==K_STDIN)return 0;
  if(e->kind==K_DIR)return-LX_EISDIR;
  if(e->kind==K_PIPE_R)return pipe_read((int)e->pipe,buffer,count);
  uint8_t *out=(uint8_t*)buffer;uint64_t done=0;
@@ -408,7 +408,6 @@ static int64_t fill_stat(const LxFd *e,LxStat *out){
    out->st_ino=out->st_rdev;
    break;
   case K_CONSOLE:out->st_mode=LX_S_IFCHR|0620;out->st_rdev=0x0501;break;
-  case K_STDIN:out->st_mode=LX_S_IFCHR|0620;out->st_rdev=0x0500;break;
   case K_PIPE_R:case K_PIPE_W:out->st_mode=LX_S_IFIFO|0600;break;
   case K_FILE:case K_DIR:{
    SfFileStat st;
@@ -731,7 +730,7 @@ static int64_t lx_poll(LxPollfd *list,uint64_t count,int64_t timeout){
   short events=0;
   switch(fds[fd].kind){
    case K_NULL:case K_ZERO:events=list[i].events&(LX_POLLIN|LX_POLLOUT);break;
-   case K_STDIN:case K_FILE:case K_DIR:case K_PIPE_R:events|=LX_POLLIN;break;
+   case K_FILE:case K_DIR:case K_PIPE_R:events|=LX_POLLIN;break;
    default:break;
   }
   if(fds[fd].kind==K_CONSOLE||fds[fd].kind==K_FILE||fds[fd].kind==K_PIPE_W)events|=LX_POLLOUT;
@@ -744,7 +743,7 @@ static int64_t lx_poll(LxPollfd *list,uint64_t count,int64_t timeout){
 
 static int64_t lx_ioctl(int fd,uint64_t request,void *argument){
  if(!fd_valid(fd))return-LX_EBADF;
- if(fds[fd].kind!=K_CONSOLE&&fds[fd].kind!=K_STDIN)return-LX_ENOTTY;
+ if(fds[fd].kind!=K_CONSOLE)return-LX_ENOTTY;
  if(request==LX_TIOCGWINSZ){
   if(!argument)return-LX_EFAULT;
   LxWinsize *ws=(LxWinsize*)argument;

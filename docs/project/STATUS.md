@@ -20,7 +20,7 @@ SpiritFoxOS 已是可启动、可运行模块与签名应用的 x86_64 UEFI 微�
 | 网络 | ring 3 legacy virtio-net、DHCP、ARP/IPv4/ICMP、一次性 UDP/TCP、8 个连接对象、`/net` 投影 |
 | 图形与输入 | `sf-wm` 合成器直写 framebuffer、滚动平铺、PS/2 与 ring 3 `sf-usb`（xHCI HID）、串口/VNC 回退 |
 | 时间与电源 | UEFI `GetTime` 墙钟基线；`sf-time` 经受限端口授权直接读 CMOS（UIP/双读、BCD/12 小时/世纪/闰年/时区）；monotonic/boottime/realtime 三域；ACPI reset→0xCF9→i8042→三重故障回退重启 |
-| Linux 兼容（可选） | ring 3 翻译器已运行动态 musl hello + libc + libm，S6 已覆盖私有匿名映射、共享映射拒绝和空设备、零设备。该能力留在用户态，验收范围见 [S6 规划](../specs/linux-compat/spec.md#s6-文件系统与设备依赖-goals-g1)。 |
+| Linux 兼容（可选） | ring 3 翻译器已运行动态 musl hello + libc + libm。S6 部分完成，覆盖私有匿名读写映射、共享映射拒绝、空设备、零设备、只写控制台及描述符上限。普通文件保持只读，详见 [S6 规划](../specs/linux-compat/spec.md#s6-文件系统与设备依赖-goals-g1)。 |
 | 构建与验证 | 宿主 + QEMU 回归、ABI 快照、Linux/Windows CI；QEMU 默认对齐当代 x86_64（q35/UEFI、`-cpu max`、`-smp 2`） |
 
 ## 2. 当前上限与下一档目标

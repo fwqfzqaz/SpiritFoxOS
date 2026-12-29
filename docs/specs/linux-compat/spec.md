@@ -121,7 +121,10 @@ Core 0
 
 ### 5.4 地址空间布局
 
-在现有窗口之外新增**兼容窗口**（建议 `0x10000000–0x3F000000`），只对带兼容描述符的进程开放：
+S6 当前沿用原生堆，匿名私有映射只支持读写页，拒绝固定地址和执行权限。
+详见[当前映射边界](../../architecture/LINUX-RELATIONSHIP.md#内存映射)。
+
+后续设计是在现有窗口之外新增**兼容窗口**（建议 `0x10000000–0x3F000000`），只对带兼容描述符的进程开放。
 
 - `mmap` 只允许 `MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED` 的有限组合；地址必须页对齐、落在窗口内、不与既有区域重叠。
 - `mprotect` 只允许 R/RX/RW 三种组合，且禁止 W+X；代码页一旦变为 RX 不得再变回 W（防止运行期改写）。
@@ -200,8 +203,9 @@ Core 0
 
 ### S6 文件系统与设备（依赖 GOALS G1）
 
-- 当前进度（2026-12-29）：用户态翻译器支持 `/dev/null`、`/dev/zero`，拒绝共享映射并返回 `ENOTSUP`。详见[映射与设备边界](../../architecture/LINUX-RELATIONSHIP.md#内存映射)。
-- `qemu_linux_compat_test` 使用只读盘启动，检查 legacy 与 modern 两条路径。设备写入只丢弃数据，普通文件写入和掉电恢复仍需单独验收。尚未接入 `/dev/tty` 和 `/dev/urandom`，熵源要求见 §5.5。
+- 当前进度（2026-12-29）涵盖 `/dev/null`、`/dev/zero`、只写 `/dev/console`、32 项描述符表和私有匿名读写映射。共享映射返回 `ENOTSUP`。详见[映射与设备边界](../../architecture/LINUX-RELATIONSHIP.md#内存映射)。
+- `qemu_linux_compat_test` 使用只读盘，检查 legacy 和 modern 两条路径。探针验证控制台输出、描述符耗尽与复制、部分解映射、跨空洞释放和文件拒写。两次启动分别比对源镜像和测试盘。
+- 兼容进程没有控制终端，打开 `/dev/tty` 返回 `ENXIO`。仍待接入终端输入、可信熵源与 `/dev/urandom`（见 §5.5），并单独验收普通文件写入和掉电恢复。
 - 交付：可写文件语义（创建/截断/重命名/`fsync`）、`/dev/{null,zero,urandom,console,tty}`、`MAP_SHARED` 的明确边界（首期只支持私有映射，`MAP_SHARED` 返回 `ENOTSUP`）、文件 RPC 吞吐优化。
 - 验收（E2+E3）：文件操作工具集；掉电注入后已提交数据可读；只读拒绝语义与现状一致。
 - 回退：兼容层保持只读可用，写入按 `EROFS` 拒绝。
