@@ -79,7 +79,7 @@ static SfFileClient file_client;
 static const SfBootArgs *boot_args;
 static int file_ready,root_ready,console_ready;
 static uint64_t root_handle;
-static int console_handle;
+static int64_t console_handle;
 static LxFd fds[LX_FD_MAX];
 static LxPipe pipes[LX_PIPE_MAX];
 static uint64_t brk_base,brk_cur,brk_end,tid_address;
@@ -111,7 +111,7 @@ static int64_t get_console(void){
  if(console_ready)return console_handle;
  int64_t h=sf_file_console(&file_client);
  if(h<0)return h;
- console_handle=(int)h;console_ready=1;
+ console_handle=h;console_ready=1;
  return h;
 }
 
@@ -187,20 +187,28 @@ static int64_t fd_clone(int fd,int dst,uint8_t fd_flags){
 }
 
 /* ---- 文件类 ---- */
+/* 仅兼容根目录有这些设备。相对 dirfd 的同名路径仍由文件服务解析。 */
+static int root_device(const char *name){
+ if(!strcmp(name,"dev/null"))return K_NULL;
+ if(!strcmp(name,"dev/zero"))return K_ZERO;
+ if(!strcmp(name,"dev/console"))return K_CONSOLE;
+ return K_NONE;
+}
+
 static int64_t lx_openat_raw(int dirfd,const char *path,int64_t flags,int64_t mode){
  (void)mode;
  if(!path||!*path)return-LX_ENOENT;
- if(flags&(LX_O_CREAT|LX_O_EXCL|LX_O_TRUNC|LX_O_APPEND))return-LX_EACCES;
+ int access=(int)(flags&LX_O_ACCMODE);
+ if(access==LX_O_ACCMODE)return-LX_EINVAL;
+ int mutate=flags&(LX_O_CREAT|LX_O_EXCL|LX_O_TRUNC|LX_O_APPEND);
  const char *name=relative(path);
  int from_root=*path=='/'||dirfd==LX_AT_FDCWD;
  if(from_root){
   int tty=!strcmp(name,"dev/tty");
-  int kind=!strcmp(name,"dev/null")?K_NULL:!strcmp(name,"dev/zero")?K_ZERO:
-           !strcmp(name,"dev/console")?K_CONSOLE:K_NONE;
+  int kind=root_device(name);
   if(kind||tty){
+   if(mutate)return-LX_EACCES;
    if(flags&LX_O_DIRECTORY)return-LX_ENOTDIR;
-   int access=(int)(flags&LX_O_ACCMODE);
-   if(access==LX_O_ACCMODE)return-LX_EINVAL;
    if(flags&~(LX_O_ACCMODE|LX_O_NONBLOCK|LX_O_CLOEXEC|LX_O_NOFOLLOW))return-LX_EINVAL;
    if(tty)return-LX_ENXIO;
    if(kind==K_CONSOLE&&access!=LX_O_WRONLY)return-LX_EACCES;
@@ -222,7 +230,9 @@ static int64_t lx_openat_raw(int dirfd,const char *path,int64_t flags,int64_t mo
    if(st.type!=SF_TYPE_DIRECTORY)return-LX_ENOTDIR;
   }
  }
- uint32_t fmode=(flags&LX_O_ACCMODE)==LX_O_RDONLY?SF_OPEN_READ:SF_OPEN_WRITE;
+ /* S6 尚未开放普通文件写权限，不能将 O_RDWR 降级为只写或依赖远端拒绝。 */
+ if(mutate||access!=LX_O_RDONLY)return-LX_EROFS;
+ uint32_t fmode=SF_OPEN_READ;
  if(flags&LX_O_DIRECTORY)fmode|=SF_OPEN_DIRECTORY;
  int fd=fd_alloc();
  if(fd<0)return fd;
@@ -231,7 +241,7 @@ static int64_t lx_openat_raw(int dirfd,const char *path,int64_t flags,int64_t mo
  int64_t h=sf_file_openat(&file_client,(uint64_t)base,name,fmode);
  if(h<0)return fail(h);
  fds[fd].kind=(flags&LX_O_DIRECTORY)?K_DIR:K_FILE;
- fds[fd].access=(uint8_t)(flags&LX_O_ACCMODE);
+ fds[fd].access=LX_O_RDONLY;
  fds[fd].handle=(uint64_t)h;
  return fd;
 }
@@ -270,10 +280,14 @@ static int64_t pipe_write(int slot,const void *buffer,uint64_t count){
  return done?(int64_t)done:-LX_EAGAIN;
 }
 
+/* 标量与向量调用都必须在处理空请求前检查方向。 */
+static int fd_allows(int fd,int writing){
+ return fd_valid(fd)&&fds[fd].access!=(writing?LX_O_RDONLY:LX_O_WRONLY);
+}
+
 static int64_t lx_read(int fd,void *buffer,uint64_t count){
- if(!fd_valid(fd))return-LX_EBADF;
+ if(!fd_allows(fd,0))return-LX_EBADF;
  LxFd *e=&fds[fd];
- if(e->kind==K_CONSOLE||(local_device(e)&&e->access==LX_O_WRONLY))return-LX_EBADF;
  if(!count||e->kind==K_NULL)return 0;
  if(!buffer)return-LX_EFAULT;
  if(e->kind==K_ZERO){
@@ -283,7 +297,6 @@ static int64_t lx_read(int fd,void *buffer,uint64_t count){
   return(int64_t)bytes;
  }
  if(e->kind==K_STDIN)return 0;
- if(e->kind==K_PIPE_W)return-LX_EBADF;
  if(e->kind==K_DIR)return-LX_EISDIR;
  if(e->kind==K_PIPE_R)return pipe_read((int)e->pipe,buffer,count);
  uint8_t *out=(uint8_t*)buffer;uint64_t done=0;
@@ -299,9 +312,8 @@ static int64_t lx_read(int fd,void *buffer,uint64_t count){
 }
 
 static int64_t lx_write(int fd,const void *buffer,uint64_t count){
- if(!fd_valid(fd))return-LX_EBADF;
+ if(!fd_allows(fd,1))return-LX_EBADF;
  LxFd *e=&fds[fd];
- if(local_device(e)&&e->access==LX_O_RDONLY)return-LX_EBADF;
  if(!count)return 0;
  if(!buffer)return-LX_EFAULT;
  if(local_device(e)){
@@ -309,14 +321,10 @@ static int64_t lx_write(int fd,const void *buffer,uint64_t count){
   const uint64_t max_write=INT32_MAX&~(SF_PAGE-1);
   return(int64_t)(count>max_write?max_write:count);
  }
- if(e->kind==K_STDIN||e->kind==K_PIPE_R)return-LX_EBADF;
  if(e->kind==K_PIPE_W)return pipe_write((int)e->pipe,buffer,count);
- uint64_t handle=e->handle;
- if(e->kind==K_CONSOLE){
-  int64_t h=get_console();
-  if(h<0)return fail(h);
-  handle=(uint64_t)h;
- }
+ if(e->kind!=K_CONSOLE)return-LX_EBADF;
+ int64_t handle=get_console();
+ if(handle<0)return fail(handle);
  const uint8_t *in=(const uint8_t*)buffer;uint64_t done=0;
  while(done<count){
   uint64_t left=count-done;
@@ -329,13 +337,8 @@ static int64_t lx_write(int fd,const void *buffer,uint64_t count){
  return(int64_t)done;
 }
 
-/* Check the fd and its direction before even an empty vector can succeed. */
 static int lx_iov_check(int fd,const LxIovec *iov,uint64_t count,int writing){
- if(!fd_valid(fd))return-LX_EBADF;
- const LxFd *e=&fds[fd];
- if(writing&&(e->kind==K_STDIN||e->kind==K_PIPE_R))return-LX_EBADF;
- if(!writing&&(e->kind==K_CONSOLE||e->kind==K_PIPE_W))return-LX_EBADF;
- if(local_device(e)&&e->access==(writing?LX_O_RDONLY:LX_O_WRONLY))return-LX_EBADF;
+ if(!fd_allows(fd,writing))return-LX_EBADF;
  if(count>LX_IOV_MAX)return-LX_EINVAL;
  if(count&&!iov)return-LX_EFAULT;
  return 0;
@@ -393,7 +396,7 @@ static int64_t lx_lseek(int fd,int64_t offset,int whence){
  return position;
 }
 
-static void fill_stat(const LxFd *e,LxStat *out){
+static int64_t fill_stat(const LxFd *e,LxStat *out){
  memset(out,0,sizeof(*out));
  out->st_dev=1;
  out->st_nlink=1;
@@ -409,35 +412,33 @@ static void fill_stat(const LxFd *e,LxStat *out){
   case K_PIPE_R:case K_PIPE_W:out->st_mode=LX_S_IFIFO|0600;break;
   case K_FILE:case K_DIR:{
    SfFileStat st;
-   if(sf_file_stat(&file_client,e->handle,&st)==0){
-    out->st_size=st.size;
-    out->st_blocks=(st.size+511)/512;
-    out->st_ino=e->handle;
-    out->st_mode=st.type==SF_TYPE_DIRECTORY?LX_S_IFDIR|0755:LX_S_IFREG|0644;
-   }else{
-    out->st_mode=LX_S_IFREG|0644;
-   }
+   int64_t r=sf_file_stat(&file_client,e->handle,&st);
+   if(r<0)return fail(r);
+   out->st_size=st.size;
+   out->st_blocks=(st.size+511)/512;
+   out->st_ino=e->handle;
+   out->st_mode=st.type==SF_TYPE_DIRECTORY?LX_S_IFDIR|0755:LX_S_IFREG|0644;
    break;
   }
-  default:break;
+  default:return-LX_EBADF;
  }
+ return 0;
 }
 
 static int64_t lx_fstat(int fd,void *buffer){
  if(!fd_valid(fd))return-LX_EBADF;
  if(!buffer)return-LX_EFAULT;
- fill_stat(&fds[fd],(LxStat*)buffer);
- return 0;
+ return fill_stat(&fds[fd],(LxStat*)buffer);
 }
 
-static int64_t lx_newfstatat(int64_t dirfd,const char *path,void *buffer,int64_t flags){
+static int64_t lx_newfstatat(int dirfd,const char *path,void *buffer,int64_t flags){
  if(!buffer||!path)return-LX_EFAULT;
- if((flags&LX_AT_EMPTY_PATH)&&!*path)return lx_fstat((int)dirfd,buffer);
- /* Metadata alone must not open the output capability. */
- if((*path=='/'||dirfd==LX_AT_FDCWD)&&!strcmp(relative(path),"dev/console")){
-  if(flags&~(LX_AT_EMPTY_PATH|LX_AT_SYMLINK_NOFOLLOW))return-LX_EINVAL;
-  fill_stat(&(LxFd){.kind=K_CONSOLE},(LxStat*)buffer);
-  return 0;
+ if(flags&~(LX_AT_EMPTY_PATH|LX_AT_SYMLINK_NOFOLLOW))return-LX_EINVAL;
+ if((flags&LX_AT_EMPTY_PATH)&&!*path)return lx_fstat(dirfd,buffer);
+ /* 设备元数据无需分配描述符或取得控制台输出能力。 */
+ if(*path=='/'||dirfd==LX_AT_FDCWD){
+  int kind=root_device(relative(path));
+  if(kind)return fill_stat(&(LxFd){.kind=kind},(LxStat*)buffer);
  }
  int fd=(int)lx_openat(dirfd,path,LX_O_RDONLY,0);
  if(fd<0){
@@ -480,7 +481,32 @@ static int64_t lx_getdents64(int fd,void *buffer,uint64_t count){
 }
 
 /* ---- 内存类 ---- */
-/* The native heap allocator has no protection parameter; promise only its RW mode. */
+/* 64 MiB 原生堆也供 brk、管道等使用。逐页标记 Linux mmap 返回的范围，
+ * 不让 munmap 穿过空洞时一并释放翻译器内部页。位图占 2048 字节。
+ * 映射与登记一起串行化，避免解映射后复用同一地址时清掉新记录。 */
+static uint8_t mapped[(SF_HEAP_BYTES/SF_PAGE+7)/8];
+static uint8_t map_busy;
+
+static void map_lock(void){
+ while(__atomic_test_and_set(&map_busy,__ATOMIC_ACQUIRE))lx_sys(SYS_YIELD,0,0,0);
+}
+static void map_unlock(void){__atomic_clear(&map_busy,__ATOMIC_RELEASE);}
+
+static int heap_range(uint64_t address,uint64_t length){
+ return length<=SF_HEAP_BYTES&&address>=SF_HEAP&&address-SF_HEAP<=SF_HEAP_BYTES-length;
+}
+
+static int page_mapped(uint64_t page){return mapped[page/8]&(1u<<(page%8));}
+
+static void mark_pages(uint64_t first,uint64_t end,int live){
+ for(uint64_t page=first;page<end;page++){
+  unsigned bit=1u<<(page%8);
+  if(live)mapped[page/8]|=bit;
+  else mapped[page/8]&=~bit;
+ }
+}
+
+/* 原生堆没有逐页改权接口，只能确认已有的 RW 权限。 */
 static int lx_heap_prot(int prot){
  if(prot&~(LX_PROT_READ|LX_PROT_WRITE|LX_PROT_EXEC))return-LX_EINVAL;
  if(prot&LX_PROT_EXEC)return-LX_ENOSYS;
@@ -502,14 +528,50 @@ static int64_t lx_mmap(uint64_t address,uint64_t length,int prot,int flags,int f
  int err=lx_heap_prot(prot);
  if(err)return err;
  uint64_t want=(length+SF_PAGE-1)&~(SF_PAGE-1);
+ map_lock();
  int64_t r=lx_sys(SYS_MMAP,0,want,0);
+ if(r>=0){
+  uint64_t start=(uint64_t)r;
+  if((start&(SF_PAGE-1))||!heap_range(start,want))r=SF_INVALID;
+  else{
+   uint64_t first=(start-SF_HEAP)/SF_PAGE;
+   mark_pages(first,first+want/SF_PAGE,1);
+  }
+ }
+ map_unlock();
+ if(r==SF_NO_SPACE)return-LX_ENOMEM;
  return r<0?fail(r):r;
 }
 
 static int64_t lx_mprotect(uint64_t address,uint64_t length,int prot){
- if(!length)return-LX_EINVAL;
- if(address&(SF_PAGE-1))return-LX_EINVAL;
- return lx_heap_prot(prot);
+ if(!length||(address&(SF_PAGE-1)))return-LX_EINVAL;
+ int err=lx_heap_prot(prot);
+ if(err)return err;
+ if(!heap_range(address,length))return-LX_ENOMEM;
+ uint64_t first=(address-SF_HEAP)/SF_PAGE,end=first+(length+SF_PAGE-1)/SF_PAGE;
+ map_lock();
+ for(uint64_t page=first;page<end;page++){
+  if(!page_mapped(page)){err=-LX_ENOMEM;break;}
+ }
+ map_unlock();
+ return err;
+}
+
+static int64_t lx_munmap(uint64_t address,uint64_t length){
+ if(!length||(address&(SF_PAGE-1))||!heap_range(address,length))return-LX_EINVAL;
+ uint64_t page=(address-SF_HEAP)/SF_PAGE,end=page+(length+SF_PAGE-1)/SF_PAGE;
+ int64_t r=0;
+ map_lock();
+ while(page<end){
+  if(!page_mapped(page)){page++;continue;}
+  uint64_t first=page;
+  while(page<end&&page_mapped(page))page++;
+  r=lx_sys(SYS_MUNMAP,SF_HEAP+first*SF_PAGE,(page-first)*SF_PAGE,0);
+  if(r<0)break;
+  mark_pages(first,page,0);
+ }
+ map_unlock();
+ return r<0?fail(r):0;
 }
 
 static int64_t lx_brk(uint64_t address){
@@ -657,6 +719,7 @@ static int64_t lx_prlimit64(int64_t pid,int resource,const LxRlimit *new_limit,L
 /* ---- 同步/描述符类 ---- */
 static int64_t lx_poll(LxPollfd *list,uint64_t count,int64_t timeout){
  (void)timeout;
+ if(count>LX_FD_MAX)return-LX_EINVAL;
  if(!count){lx_sys(SYS_YIELD,0,0,0);return 0;}
  if(!list)return-LX_EFAULT;
  int64_t ready=0;
@@ -681,7 +744,7 @@ static int64_t lx_poll(LxPollfd *list,uint64_t count,int64_t timeout){
 
 static int64_t lx_ioctl(int fd,uint64_t request,void *argument){
  if(!fd_valid(fd))return-LX_EBADF;
- if(local_device(&fds[fd]))return-LX_ENOTTY;
+ if(fds[fd].kind!=K_CONSOLE&&fds[fd].kind!=K_STDIN)return-LX_ENOTTY;
  if(request==LX_TIOCGWINSZ){
   if(!argument)return-LX_EFAULT;
   LxWinsize *ws=(LxWinsize*)argument;
@@ -804,11 +867,7 @@ int64_t sf_linux_dispatch(LxFrame *frame){
   case LX_SYS_LSEEK:result=lx_lseek((int)a,b,(int)c);break;
   case LX_SYS_MMAP:result=lx_mmap((uint64_t)a,(uint64_t)b,(int)c,(int)d,(int)e,g);break;
   case LX_SYS_MPROTECT:result=lx_mprotect((uint64_t)a,(uint64_t)b,(int)c);break;
-  case LX_SYS_MUNMAP:{
-   int64_t r=lx_sys(SYS_MUNMAP,(uint64_t)a,(uint64_t)b,0);
-   result=r<0?fail(r):0;
-   break;
-  }
+  case LX_SYS_MUNMAP:result=lx_munmap((uint64_t)a,(uint64_t)b);break;
   case LX_SYS_BRK:result=lx_brk((uint64_t)a);break;
   case LX_SYS_IOCTL:result=lx_ioctl((int)a,(uint64_t)b,(void*)(uintptr_t)c);break;
   case LX_SYS_SCHED_YIELD:{

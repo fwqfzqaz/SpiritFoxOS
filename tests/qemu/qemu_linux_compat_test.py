@@ -33,6 +33,7 @@ def run_guest(disk, modern):
         vm.expect('LINUX CONSOLE WRITE OK')
         vm.expect('LINUX TERMINAL ACCESS PASSED')
         vm.expect('LINUX NULL ZERO PASSED')
+        vm.expect('LINUX MAPPING RANGE PASSED')
         vm.expect('LINUX FD LIMITS PASSED')
         vm.expect('LINUX SYSCALL PROBE PASSED')
         vm.expect('LINUX THREAD TLS OK')

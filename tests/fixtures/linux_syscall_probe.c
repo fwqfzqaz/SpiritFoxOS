@@ -82,6 +82,9 @@ static void probe_fd_limits(int *failures){
  }
  FD_NEED(fd_dup(base)==-LX_EMFILE&&fd_ctl(base,LX_F_DUPFD,0)==-LX_EMFILE&&
          lx_raw(LX_SYS_OPEN,(long)"/dev/null",LX_O_RDONLY,0,0,0,0)==-LX_EMFILE,"fd full table");
+ LxStat st;
+ FD_NEED(lx_raw(LX_SYS_NEWFSTATAT,LX_AT_FDCWD,(long)"dev/zero",(long)&st,0,0,0)==0&&
+         st.st_rdev==0x0105,"device stat without spare descriptor");
  FD_NEED(fd_drop(cap-1)==0,"fd free last slot");
  p[0]=p[1]=-1;
  FD_NEED(lx_raw(LX_SYS_PIPE2,(long)p,LX_O_CLOEXEC,0,0,0,0)==-LX_EMFILE&&p[0]==-1&&p[1]==-1&&
@@ -161,7 +164,7 @@ static void probe_devices(int *failures){
 }
 
 /* Probe a negative open without using any unexpected descriptor. */
-static long terminal_open_status(int dirfd,const char *name,int flags){
+static long probe_open_status(int dirfd,const char *name,int flags){
  long r=lx_raw(LX_SYS_OPENAT,dirfd,(long)name,flags,0,0,0);
  if(r>=3)lx_raw(LX_SYS_CLOSE,r,0,0,0,0,0);
  return r<0?r:0;
@@ -171,16 +174,16 @@ static void probe_terminal(int *failures,int etc_fd){
  enum { probe_enxio=6 }; /* Linux x86_64 ENXIO; no native ABI dependency. */
  int before=*failures;
  const char *path="/dev/console";
- long missing=terminal_open_status(etc_fd,"dev/terminal-absent",LX_O_RDONLY);
- check(failures,missing<0&&terminal_open_status(etc_fd,"dev/console",LX_O_RDONLY)==missing,"relative console stays under etc");
- check(failures,terminal_open_status(-1,path,LX_O_RDONLY)==-LX_EACCES,"console absolute readonly");
- check(failures,terminal_open_status(LX_AT_FDCWD,"dev/console",LX_O_RDWR)==-LX_EACCES,"console rdwr");
- check(failures,terminal_open_status(LX_AT_FDCWD,path,LX_O_WRONLY|LX_O_DIRECTORY)==-LX_ENOTDIR,"console directory");
- check(failures,terminal_open_status(LX_AT_FDCWD,path,LX_O_ACCMODE)==-LX_EINVAL,"console bad mode");
- check(failures,terminal_open_status(LX_AT_FDCWD,path,LX_O_WRONLY|0x40000000)==-LX_EINVAL,"console bad flags");
- check(failures,terminal_open_status(LX_AT_FDCWD,"/dev/tty",LX_O_RDWR)==-probe_enxio,"no controlling tty");
- check(failures,terminal_open_status(-1,"dev/console",LX_O_WRONLY)==-LX_EBADF,"console bad dirfd");
- check(failures,terminal_open_status(1,"dev/console",LX_O_WRONLY)==-LX_ENOTDIR,"console nondir fd");
+ long missing=probe_open_status(etc_fd,"dev/terminal-absent",LX_O_RDONLY);
+ check(failures,missing<0&&probe_open_status(etc_fd,"dev/console",LX_O_RDONLY)==missing,"relative console stays under etc");
+ check(failures,probe_open_status(-1,path,LX_O_RDONLY)==-LX_EACCES,"console absolute readonly");
+ check(failures,probe_open_status(LX_AT_FDCWD,"dev/console",LX_O_RDWR)==-LX_EACCES,"console rdwr");
+ check(failures,probe_open_status(LX_AT_FDCWD,path,LX_O_WRONLY|LX_O_DIRECTORY)==-LX_ENOTDIR,"console directory");
+ check(failures,probe_open_status(LX_AT_FDCWD,path,LX_O_ACCMODE)==-LX_EINVAL,"console bad mode");
+ check(failures,probe_open_status(LX_AT_FDCWD,path,LX_O_WRONLY|0x40000000)==-LX_EINVAL,"console bad flags");
+ check(failures,probe_open_status(LX_AT_FDCWD,"/dev/tty",LX_O_RDWR)==-probe_enxio,"no controlling tty");
+ check(failures,probe_open_status(-1,"dev/console",LX_O_WRONLY)==-LX_EBADF,"console bad dirfd");
+ check(failures,probe_open_status(1,"dev/console",LX_O_WRONLY)==-LX_ENOTDIR,"console nondir fd");
  check(failures,lx_raw(LX_SYS_FCNTL,1,LX_F_GETFL,0,0,0,0)==LX_O_WRONLY&&
        lx_raw(LX_SYS_FCNTL,2,LX_F_GETFL,0,0,0,0)==LX_O_WRONLY,"stdio output mode");
 
@@ -219,11 +222,45 @@ static void probe_terminal(int *failures,int etc_fd){
  if(before==*failures)lx_puts("LINUX TERMINAL ACCESS PASSED\n");
 }
 
+static void probe_mapped_range(int *failures){
+ const int rw=LX_PROT_READ|LX_PROT_WRITE;
+ int before=*failures;
+ long addr=lx_raw(LX_SYS_MMAP,0,8193,rw,LX_MAP_PRIVATE|LX_MAP_ANONYMOUS,-1,0);
+ check(failures,addr>0,"map three pages");
+ if(addr<=0)return;
+ check(failures,lx_raw(LX_SYS_MPROTECT,addr,12288,rw,0,0,0)==0,"rounded range");
+ check(failures,lx_raw(LX_SYS_MPROTECT,addr+1,1,rw,0,0,0)==-LX_EINVAL,"mprotect alignment");
+ check(failures,lx_raw(LX_SYS_MPROTECT,addr,-1,rw,0,0,0)==-LX_ENOMEM,"mprotect overflow");
+ check(failures,lx_raw(LX_SYS_MPROTECT,0,4096,rw,0,0,0)==-LX_ENOMEM,"mprotect low address");
+ check(failures,lx_raw(LX_SYS_MUNMAP,addr+4096,1,0,0,0,0)==0,"partial munmap");
+ check(failures,lx_raw(LX_SYS_MPROTECT,addr,8193,rw,0,0,0)==-LX_ENOMEM,"hole in range");
+ check(failures,lx_raw(LX_SYS_MPROTECT,addr,1,rw,0,0,0)==0&&
+       lx_raw(LX_SYS_MPROTECT,addr+8192,4096,rw,0,0,0)==0,"both neighbors still mapped");
+ /* The native heap can reuse the middle page for a private pipe buffer. */
+ int pair[2]={-1,-1};
+ long opened=lx_raw(LX_SYS_PIPE2,(long)pair,0,0,0,0,0);
+ check(failures,opened==0&&lx_write(pair[1],"M",1)==1,"pipe in mapping hole");
+ check(failures,lx_raw(LX_SYS_MUNMAP,addr,12288,0,0,0,0)==0,"unmap across hole");
+ check(failures,lx_raw(LX_SYS_MPROTECT,addr,1,rw,0,0,0)==-LX_ENOMEM,"mprotect after munmap");
+ check(failures,lx_raw(LX_SYS_MUNMAP,addr,12288,0,0,0,0)==0,"unmap empty range");
+ if(!opened){
+  char byte=0;
+  check(failures,lx_raw(LX_SYS_READ,pair[0],(long)&byte,1,0,0,0)==1&&byte=='M',"internal pipe retained");
+  check(failures,fd_drop(pair[0])==0&&fd_drop(pair[1])==0,"mapping pipe cleanup");
+ }
+ if(*failures==before)lx_puts("LINUX MAPPING RANGE PASSED\n");
+}
+
 static int probe(void){
  int failures=0;
  char buffer[512];
 
  /* 文件类：openat/read/write/fstat/lseek/newfstatat/close/getdents64 */
+ const char *ordinary="etc/readme.txt";
+ const int mutations[]={LX_O_WRONLY,LX_O_RDWR,LX_O_CREAT,LX_O_TRUNC,LX_O_APPEND};
+ for(unsigned i=0;i<sizeof(mutations)/sizeof(*mutations);i++)
+  check(&failures,probe_open_status(LX_AT_FDCWD,ordinary,mutations[i])==-LX_EROFS,"ordinary read-only policy");
+ check(&failures,probe_open_status(LX_AT_FDCWD,ordinary,LX_O_ACCMODE)==-LX_EINVAL,"ordinary bad mode");
  long fd=lx_raw(LX_SYS_OPENAT,LX_AT_FDCWD,(long)"etc/readme.txt",LX_O_RDONLY,0,0,0);
  check(&failures,fd>=3,"openat");
  if(fd>=3){
@@ -232,6 +269,11 @@ static int probe(void){
   /* 磁盘内容由其它用例追加，探针只校验大小在 fstat/newfstatat/lseek 间一致。 */
   uint64_t size=st.st_size;
   check(&failures,r==0&&size>0&&(st.st_mode&LX_S_IFMT)==LX_S_IFREG,"fstat");
+  check(&failures,lx_write(fd,buffer,0)==-LX_EBADF&&
+        lx_raw(LX_SYS_WRITEV,fd,0,0,0,0,0)==-LX_EBADF,"file write direction");
+  check(&failures,lx_raw(LX_SYS_IOCTL,fd,LX_TIOCGWINSZ,(long)buffer,0,0,0)==-LX_ENOTTY,"file not tty");
+  check(&failures,lx_raw(LX_SYS_NEWFSTATAT,fd,(long)"",(long)&st,LX_AT_EMPTY_PATH|0x40000000,0,0)
+        ==-LX_EINVAL,"stat invalid flags");
   r=lx_raw(LX_SYS_LSEEK,fd,0,LX_SEEK_SET,0,0,0);
   check(&failures,r==0,"lseek set");
   r=lx_raw(LX_SYS_READ,fd,(long)buffer,8,0,0,0);
@@ -299,6 +341,8 @@ static int probe(void){
   check(&failures,r==0,"munmap");
  }
 
+ probe_mapped_range(&failures);
+
  /* 时间/进程/身份 */
  LxTimespec time;
  long r=lx_raw(LX_SYS_CLOCK_GETTIME,0,(long)&time,0,0,0,0);
@@ -331,6 +375,7 @@ static int probe(void){
  r=lx_raw(LX_SYS_IOCTL,1,0xdead,(long)&window,0,0,0);
  check(&failures,r==-LX_ENOTTY,"ioctl notty");
  LxPollfd poll_fd={1,LX_POLLOUT,0};
+ check(&failures,lx_raw(LX_SYS_POLL,0,33,0,0,0,0)==-LX_EINVAL,"poll count above limit");
  r=lx_raw(LX_SYS_POLL,(long)&poll_fd,1,0,0,0,0);
  check(&failures,r==1&&(poll_fd.revents&LX_POLLOUT),"poll");
  poll_fd.revents=0;
@@ -343,6 +388,10 @@ static int probe(void){
  check(&failures,r==0&&pair[0]>=3&&pair[1]>=3,"pipe2");
  if(r==0){
   char byte='P';
+  check(&failures,lx_raw(LX_SYS_READ,pair[1],0,0,0,0,0)==-LX_EBADF&&
+        lx_write(pair[0],0,0)==-LX_EBADF,"empty pipe direction");
+  check(&failures,lx_raw(LX_SYS_IOCTL,pair[0],LX_TIOCGWINSZ,(long)&window,0,0,0)
+        ==-LX_ENOTTY,"pipe not tty");
   check(&failures,lx_raw(LX_SYS_WRITE,pair[1],(long)&byte,1,0,0,0)==1,"pipe write");
   byte=0;
   check(&failures,lx_raw(LX_SYS_READ,pair[0],(long)&byte,1,0,0,0)==1&&byte=='P',"pipe read");
