@@ -1,29 +1,24 @@
-# 当前状态与上限差距
+# 项目当前状态
 
-更新日期：2026-12-25
+更新日期：2026-12-30 · 文档版本 3.0 · 当前阶段 **K0（内核地基冻结与基线）**
 
-## 0. 一句话状态
+## 0. 三份文档怎么配合
 
-SpiritFoxOS 已是可启动、可运行模块与签名应用的 x86_64 UEFI 微内核原型；下一阶段的目标不是增加演示切片，而是**抬高容量、存储、硬件、性能与可靠性上限**。
+| 文档 | 回答 | 更新时机 |
+| --- | --- | --- |
+| 本文 | **现在在哪**：有什么、参数多少、地基缺什么 | 每次合入改变能力或参数后 |
+| [交接文档](ROADMAP.md) | **下一步做什么**：有序任务队列、前置、完成定义 | 每次开工、插入或完成任务后 |
+| [最终形态](GOALS.md) | **最终到哪**：实用级的量化验收矩阵 | 只有目标变更时 |
 
-当前阶段：GOALS 的 **G0 / 路线图 U0** 度量已收口，正在推进 **U2 存储与数据上限**；F2 ext2 数据卷阶段已完成（见第 4 节）。系统定位与分层见 [系统分层与运行模型](../architecture/OVERVIEW.md)。
+规则：参数以生成块为准；能力变更先改本文，再改队列状态，最后同步 README 摘要。
 
-## 1. 现在能做什么
+## 1. 一句话结论
 
-| 层 | 已具备 |
-| --- | --- |
-| Core 0 | UEFI 启动、ring 3 隔离、抢占、SMP（最多 8 核，QEMU 2 核验证）、线程、能力 IPC、32 句柄/任务、64 端点、4096 B 消息、设备/VT-d 授权、W^X/NX、SMEP/SMAP |
-| 引导与管理 | `BOOTX64.EFI` 校验并装载内嵌内核与启动包；`sf-init` 负责引导、模块生命周期、依赖代次、账户会话与外壳 |
-| 文件与存储 | `sf-fs` 独立模块；可插拔文件系统驱动（FAT32 与 ext2）；legacy 双 64 MiB FAT32 卷，GPT 布局下 `/disk` 为 FAT32、`/persist` 为 ext2 数据卷；ext2 支持权限/时间戳/硬链接/稀疏文件/fsync 与两阶段提交的原子 rename；`mkdisk.py` 可生成 FAT32/ext2 混合 GPT 磁盘；`runw` 显式授予可写目录；virtio-blk、AHCI、NVMe（512–4096 B 逻辑扇区） |
-| 持久化 | `sf-persist` 固定文件存储（GPT ext2 数据卷或 legacy FAT32 卷 + `SFSTOR01` 清单）、A/B 更新、健康确认、失败回退、版本下限、密钥撤销 |
-| 应用 | 签名 `.sfk`、native 静态/relative-v1、argv/显式环境、单一认证运行时库 `sf-libsf.sfmod`、19 项 POSIX 子集、文件 RPC SDK（含 `sf_file_create`）；工作负载骨架 `sf-edit.sfk`、`sf-files.sfk`；终端入口暂用串口 shell |
-| 网络 | ring 3 legacy virtio-net、DHCP、ARP/IPv4/ICMP、一次性 UDP/TCP、8 个连接对象、`/net` 投影 |
-| 图形与输入 | `sf-wm` 合成器直写 framebuffer、滚动平铺、PS/2 与 ring 3 `sf-usb`（xHCI HID）、串口/VNC 回退 |
-| 时间与电源 | UEFI `GetTime` 墙钟基线；`sf-time` 经受限端口授权直接读 CMOS（UIP/双读、BCD/12 小时/世纪/闰年/时区）；monotonic/boottime/realtime 三域；ACPI reset→0xCF9→i8042→三重故障回退重启 |
-| Linux 兼容（可选） | ring 3 翻译器；动态 musl hello + libc + libm 可运行；不进入内核 ABI，不属于 v1.0 验收矩阵 |
-| 构建与验证 | 宿主 + QEMU 回归、ABI 快照、Linux/Windows CI；QEMU 默认对齐当代 x86_64（q35/UEFI、`-cpu max`、`-smp 2`） |
+SpiritFoxOS 已经是一个**能启动、能隔离、能运行 ring 3 模块与签名应用的微内核原型**；但它还不是实用级系统，原因不是功能少，而是**内核地基有硬性赤字**：多核算力上不去、内存与共享内存有天花板、内核给模块的接口不成体系。
 
-## 2. 当前上限与下一档目标
+因此从 2026-12 起进入 **K 阶段：停止所有上层功能开发，集中完善内核**。判定标准只有一条：**新内核能力必须让参数变好**，而不是让演示变多。
+
+## 2. 参数快照
 
 <!-- BEGIN GENERATED:limits -->
 <!-- 由 `python3 tools/docs_facts.py --write` 生成；来源：tests/host/limits_probe.c、tools/build.py、tools/package/sfpack.py、abi/x86_64-current.json。请勿手改。 -->
@@ -47,74 +42,79 @@ SpiritFoxOS 已是可启动、可运行模块与签名应用的 x86_64 UEFI 微�
 | 包导出项上限 `native_exports` | 64 |
 <!-- END GENERATED:limits -->
 
+这些是**代码常量**，不是运行时用量。K1–K3 的任务就是把其中带 `MAX` 的墙拆掉或抬高一档。
 
-| 上限 | 当前 | 下一档目标 |
+补充常数（不在生成块内，来自 `include/sf.h`）：
+
+| 参数 | 当前值 | 含义 |
 | --- | --- | --- |
-| CPU | 最多 8 核，QEMU 2 核 | ≥ 4 核真机稳定，x2APIC 与中断亲和 |
-| 任务/线程 | 256 任务槽 / 1024 线程槽；进程预算按启动页框数（`frames/128`，夹在 8..256） | ≥ 256 进程 / ≥ 1024 线程，按预算配置 |
-| 物理内存 | 启动期从 EFI 内存图发现可用页框（256 MiB 机型约 193 MiB，4 GiB 来宾 4022 MiB）；低 1 GiB 身份映射，1–8 GiB 经内核共享窗口映射 | 扩大覆盖范围并实现按需分配与回收 |
-| 能力/IPC | 32 句柄/任务、64 端点、4096 B 正文 | 按任务预算配置；大消息走共享内存 |
-| 存储容量 | 单卷 64 MiB；持久化卷 5 × 16 KiB 固定文件 | ≥ 100 GiB 卷、≥ 100k 文件、原子多文件提交 |
-| 存储可靠性 | 随机掉电采样、fsck、只读降级 | 1000 次掉电注入、E4 证据 |
-| 网络 | 8 连接、240 B 载荷、legacy virtio-net | ≥ 64 连接、IPv6/DNS、≥ 500 Mbps、现代网卡 |
-| 图形 | 单一合成器直写 framebuffer | 客户端 surface 协议、多窗口、文本输入 |
-| 应用生态 | 8 MiB 映像、单一运行时库 | ABI 1.0、SDK、包仓库、第三方分发 |
-| 性能 | `tools/limits.py` 可重复基线（宿主 IPC/存储 + QEMU 启动） | 启动 ≤ 10 s / 图形 ≤ 20 s；回退 > 10% 阻断 |
-| 可靠性 | QEMU 故障注入 | 72h soak、真机升级回滚、内核转储 |
+| `SF_RAM_MAP_LIMIT` | 8 GiB | 内核可管理的物理内存上限 |
+| `SF_KERNEL_WINDOW` | 1 GiB | 低端身份映射窗口，内核直接寻址范围 |
+| `SF_BASE` | `0x40000000` | 用户映像默认基址 |
+| 用户地址空间 | 1–2 GiB 区间 | 映像、栈、堆、共享内存都挤在这里 |
+| `SF_HEAP_BYTES` | 64 MiB | 每进程匿名堆上限 |
+| `SF_THREAD_STACK_BYTES` | 64 KiB | 每线程栈 |
+| 内核映像 | text 约 207 KiB | 见[足迹](#5-实测基线) |
+| 内核源码 | 2558 行 | `kernel/*.c` + `kernel/*.h` 合计 |
 
-### 2.1 本机实测基线（2026-11-29）
+## 3. 已实现能力
 
-`python3 tools/limits.py`（或 `fox limits`）一次生成声明上限、宿主基准与 QEMU 启动耗时，
-原始结果写入 `build/limits-baseline.json`，串口输出写入 `build/qemu-baseline.log`。
-数字随宿主与 QEMU 配置变化，仅用于同机回归对比，不作跨机承诺。
-
-| 指标 | 实测 | 证据等级 |
+| 层 | 已具备 | 证据等级 |
 | --- | --- | --- |
-| IPC 往返延迟（4096 B 正文） | 392.0 ns/round | E1（宿主 CPU） |
-| guest 内 IPC 往返（含系统调用、调度与跨 vCPU 唤醒） | 373.3 µs/round | E2（256 MiB / q35 / 2 核 TCG） |
-| guest UDP 回显（128 次、单请求、248 B） | 1.59 Mbit/s 接收有效载荷，平均往返 1.25 ms | E2（128 MiB / q35 / 2 核 TCG、slirp） |
-| 图形工作区切换（32 次整屏重绘） | 4.84 次/s，点击至重绘 p50 39.44 ms、p95 46.46 ms | E2（1280 × 800、256 MiB / q35 / 2 核 TCG） |
-| FAT32 驱动基准 | 迁移后尚未重新建立；旧的 SFRWFS1/SFRWFS2 基准已随格式删除 | 待测 |
-| 宿主 UDP 帧构造（200 B 载荷） | 1.52 M frames/s（291 MiB/s 载荷） | E1 |
-| 宿主 UDP 帧解析 | 1.54 M frames/s（294 MiB/s 载荷） | E1 |
-| 宿主 UDP 校验和 | 1045.0 MiB/s | E1 |
-| guest UDP 发送（virtio-net + slirp，2000 × 200 B） | 5671 datagram/s、1.1 MiB/s、丢失 0 | E2（256 MiB / q35 / 2 核 TCG） |
-| guest UDP 接收（hostfwd，2000 × 200 B） | 2000/2000、315 KiB/s、丢失 0 | E2（256 MiB / q35 / 2 核 TCG） |
-| guest 软件合成帧率（sf-wm 整屏重绘） | 165.5 fps（200 tick 窗口） | E2（256 MiB / q35 / 2 核 TCG） |
-| QEMU 加电到系统就绪（产品构建） | 5.49 s | E2（256 MiB / q35 / 2 核 TCG） |
-| QEMU 启动到 shell 提示符 | 5.49 s | E2 |
-| QEMU 启动到 `SELFTEST OK`（shell 命令） | 5.55 s | E2 |
-| 容量上限快照（256 MiB QEMU） | 页框 49442（193 MiB）、进程预算 256、线程 1024、端点 64 | E2 |
-| 容量压测（4 KiB 阻塞映像） | 250 个进程后返回 `SF_NO_SPACE`，回收至基线 547 页 | E2 |
+| Core 0 | UEFI 启动、ring 3 隔离、抢占、SMP、线程、能力 IPC、设备与 VT-d 授权、W^X/NX、SMEP/SMAP | E1–E2 |
+| 引导与管理 | `BOOTX64.EFI` 校验并装载内核与启动包；`sf-init` 负责模块生命周期、依赖代次、账户会话与 shell | E2 |
+| 文件与存储 | `sf-fs` 独立模块；FAT32 与 ext2；virtio-blk、AHCI、NVMe（512–4096 B 逻辑扇区） | E1–E2 |
+| 持久化 | GPT ext2 数据卷或 legacy FAT32 卷 + `SFSTOR01` 清单、A/B 更新、健康确认、失败回退、密钥撤销 | E1–E2 |
+| 应用 | 签名 `.sfk`、native 静态 / relative-v1、单一认证运行时库（19 项 POSIX 子集）、文件 RPC SDK | E2 |
+| 网络 | ring 3 virtio-net、DHCP、ARP/IPv4/ICMP、一次性 UDP/TCP、8 个连接对象、`/net` 投影 | E1–E2 |
+| 图形与输入 | `sf-wm` 合成器直写 framebuffer、滚动平铺、PS/2 与 ring 3 `sf-usb`（xHCI HID）、串口/VNC 回退 | E1–E2 |
+| 时间与电源 | 三时钟域、受限端口读 CMOS、ACPI reset 回退链 | E1–E2 |
+| Linux 兼容（可选） | ring 3 翻译器；动态 musl hello 可运行；不属于 v1.0 | E1 |
 
-产品构建（`fox build`）不编译启动自检，`fox test` 以测试构建打开
-`SF_BOOT_SELFTEST=1` 运行同一批自检，因此启动数字不含测试开销，测试覆盖不丢失。
-启动数字对当前 `build/` 镜像生效：先 `fox build` 再 `fox limits` 得到产品口径。
-4 KiB 小块顺序写从 18.7 MiB/s 提升到 71.9 MiB/s，代价是崩溃最多丢失最近
-128 块未提交写入（元数据操作与 `fsync` 仍立即提交）。
+## 4. 内核地基审计
 
-`python3 tools/limits.py --network` 同时记录 UDP 回显，宿主仅在回环地址响应，
-guest 校验所有应答并按 10 ms tick 计时。结果包含一次一包往返的开销，TCP 流式吞吐仍待测量。
-`python3 tools/limits.py --graphics` 记录工作区切换速度，以及从 QMP 点击到收到校验和的
-时间。工作区号和 framebuffer 校验和都须对应这次重绘。显示器扫描刷新率需要独立实测。
-guest 内延迟在 shell 执行 `bench` 测得（`tools/limits.py` 自动执行），与 E1 数字不可直接比较。
-宿主 IPC 和内存卷基准使用高分辨率单调时钟，报告只接受有限数值。
-启动阶段和 IPC、容量采样阶段各有超时，失败时保留 `build/qemu-baseline.log` 供排查。
+这一节是重构的依据。判定"地基不足"不是印象，而是逐项对照参数与实现得出的结论。
 
-网络与图形基准分别由 `tests/qemu/qemu_net_bench.py`、`tests/qemu/qemu_gfx_bench.py`
-独立启动 QEMU 测量，笔记中的数字为 2026-11-29 本机结果；网络包含单向 UDP 发送与接收，
-图形为无显示 std VGA 下的软件合成口径，均不含物理网卡、GPU 或垂直同步。
+| 子系统 | 已实现 | 硬参数 | 结构性缺口 | 后果 |
+| --- | --- | --- | --- | --- |
+| 多核与调度 | MADT 枚举、AP 启动、LAPIC IPI、每 CPU 上下文、抢占、0–3 优先级与老化 | 核上限 8（已验证 1/2 核）；PIT 100 Hz 仅 BSP | 全局 ticket lock 串行化内核入口；单全局 runqueue；AP 无本地定时器；IPI 只能广播；无 x2APIC、无亲和；调度每次线性扫描任务表 | 第二核以后几乎不增加吞吐；延迟随核数恶化 |
+| 内存与地址空间 | EFI 内存图、页框 owner 记账、每进程页表、W^X/NX、SMEP/SMAP、MMIO/FB 映射 | 物理上限 8 GiB；用户窗口 1–2 GiB；页配额 4096 页 | 无按需分页与页错误处理；映像/栈即时铺页；无 CoW、无文件映射、无回收/交换；配额只能按进程写死 | 单进程可用内存被锁在 16 MiB；任何大工作负载直接 `SF_NO_SPACE` |
+| IPC | 64 端点、每端点 8 条队列、句柄 epoch、派生/撤销、能力随消息转移、发送取消 | 正文 4096 B；每任务 32 句柄 | 只有同步 send/recv；无批量与分散聚集；大消息必须拷贝；无等待集/多路等待；无事件或门铃对象 | 服务只能一对一阻塞调用，组合服务成本高 |
+| 共享内存 | create/map/grant/close；创建者记账；固定窗口映射 | 8 个对象 × 8 MiB；每对象授权 8 个 PID；被授权者只读 | 不是内核对象、不是句柄；无引用计数；无多写者；无按需映射；容量与基址写死；无与 IPC 的零拷贝协议 | surface 与大数据通道都受限，无法作为通用机制 |
+| 对象与句柄 | `Cap{endpoint, epoch, rights, generation, parent}`，撤销保留派生树锚点 | rights 仅 3 位 | 句柄只覆盖端点；内存、设备、IRQ、定时器没有统一对象表；无类型化生命周期；无等待集 | 模块接口只能"一个操作一个系统调用"，无法组合与复用 |
+| 设备、中断、DMA | PCI 枚举、IOAPIC INTx、共享向量、VT-d 单 DRHD、受限 `SYS_PORT_IO`、`SYS_AUX_IO` | 共享向量 `0x50`；DMA arena 64 KiB | 无 MSI/MSI-X；无每设备独立向量；无热插拔事件；IOMMU 未覆盖全部设备；DMA 缓冲不对象化 | 设备一多就互相干扰；驱动只能靠额外权限硬扛 |
+| 时间与故障 | bootlog 环形日志、panic 固定落点、三时钟域、UEFI/CMOS/RTC 回退 | PIT 100 Hz | 无 per-CPU 定时器与高精度超时对象；无持久化内核转储；无 watchdog；服务监督在 `sf-init` 而非可复用机制 | 内核问题只能靠串口现场看；无法做长稳定位 |
 
-原生服务容量测试在 legacy/modern QEMU 中读取启动期进程预算，再记录额外同时存活的探针数。
-创建进程达到容量边界时返回 `SF_NO_SPACE`。探针退出后核对 Root 能力计数和原生运行时重启。
-每种配置的实测预算与余量写入 `build/native-capacity-results.json`。
+### 4.1 多核：能启动，不能扩展
 
-### 2.2 足迹基线（R3）
+- 所有系统调用进入内核后抢同一把全局锁，**同一时刻只有一个核在跑内核代码**。
+- 调度器只有一份全局任务表，选下一个线程要扫描任务表；核数增加不会让选择变快。
+- 定时器只在 BSP 上以 PIT 100 Hz 产生；AP 的 LAPIC 定时器被屏蔽，靠 BSP 广播 IPI 触发抢占。
+- IPI 只有广播路径，没有"只踢某个核"的单播；TLB 失效也走广播。
+- 结论：现在的 8 核上限只是**结构上允许**，不是**性能上成立**。
 
-内核与模块足迹由 `python3 tools/limits.py --footprint-only` 直接从 `build/kernel.elf` 和
-`build/sf-*.sfmod` 测量，`python3 tools/limits_compare.py --footprint-only` 执行门禁：
-内核各段、模块代码段与常驻页相对 `tests/footprint-baseline.json` 增长超过 5% 即失败，
-`sf-init` 映像不得超过清单声明的 2 MiB。新增或消失的模块必须显式更新基线。
+### 4.2 内存：地址空间是固定拼图
+
+- 用户地址空间被安排在 `0x40000000`–`0x80000000`，映像是固定基址，堆 64 MiB，共享内存 64 MiB，各自独立窗口。
+- 进程页配额硬上限 4096 页（16 MiB）；`task_new` 按段逐页分配并拷贝，没有页错误驱动的按需加载。
+- 没有 CoW、没有文件映射、没有页回收；进程退出才整批归还。
+- 结论：这不是通用虚拟内存，是**为一组固定应用设计的拼图**。真实工作负载必须先改这里。
+
+### 4.3 共享内存：存在，但不是对象
+
+- `SYS_SHM_*` 提供创建、映射、授权、关闭；对象固定 8 个槽位，单对象上限 8 MiB，映射到固定地址。
+- 被授权者只读；只有创建者能关闭；销毁时所有映射一起消失。
+- 没有引用计数、没有句柄代数、没有读写权限组合，也没有和 IPC 组合的零拷贝大消息路径。
+- 结论：它能支撑一个 surface，但**不能作为系统的通用共享机制**。这是必须补齐的硬结构。
+
+### 4.4 模块接口：系统调用平面，不是接口体系
+
+- 模块通过一串扁平系统调用拿能力：端点、设备、端口、MMIO、输入、framebuffer，各自一套参数与错误码。
+- 没有统一的"对象类型 + 句柄 + 权限"模型，模块无法用同一套模式等待、撤销、查询。
+- 大量管理操作只在 PID 1 上下文有意义，接口里带着策略痕迹。
+- 结论：每加一个模块都要重新学一遍特例。K4 要把它收敛成**可版本化、可组合的模块 ABI**。
+
+## 5. 实测基线
 
 <!-- BEGIN GENERATED:footprint -->
 <!-- 由 `python3 tools/docs_facts.py --write` 生成；来源：tests/footprint-baseline.json。请勿手改；更新基线需显式提交 `python3 tools/footprint.py --write-baseline` 的产物。 -->
@@ -144,65 +144,47 @@ guest 内延迟在 shell 执行 `bench` 测得（`tools/limits.py` 自动执行�
 | `sf-wm.sfmod` | 45964 B | 14 |
 <!-- END GENERATED:footprint -->
 
-## 3. 距离下一档上限的主要缺口
+| 指标 | 实测值 | 条件 / 证据 |
+| --- | --- | --- |
+| 宿主 IPC 往返 | 1.34 µs/round（约 74.9 万 round/s） | 200k 次，4168 B 消息，`tests/limits-baseline.json`（E1） |
+| guest 内 IPC 往返 | 373.3 µs/round | 256 MiB / q35 / 2 核 TCG，含系统调用、调度与跨 vCPU 唤醒（E2） |
+| 加电到系统就绪 | 5.49 s | 同上（E2，2026-11-28 记录） |
+| 256 MiB guest 页池 | 约 193 MiB | `qemu_capacity_test`（E1） |
+| 4 GiB guest 可管理内存 | 约 4022 MiB | `four_gib_guest_boot`，2 核，CR3 > 4 GiB（E1） |
+| 容量压力 | 250 个进程后 `SF_NO_SPACE` | `capacity-stress`（E2） |
+| 内核映射合计 | 约 29.5 MiB | 见上方生成块 |
 
-按 [路线图](../project/ROADMAP.md) 的 U0–U2，当前最优先的缺口是：
+读数说明：guest 的 373.3 µs 是 TCG 模拟值，不能当作真实硬件性能；它的价值是**同一环境下的回归基线**。K1 的目标是用同一基准证明"加核有收益"。
 
-1. **上限度量**：`tools/limits.py` 已统一测量声明上限、宿主 IPC/存储/网络帧路径、guest 内 IPC 往返、UDP 吞吐与回显、图形帧率、工作区重绘与 QEMU 启动耗时。待补 TCP 流式吞吐、显示器刷新率和参考真机基线（E3）。
-2. **容量预算化**：任务/线程/端点槽已预算化并纳入启动期页框发现（`SYS_CAPACITY_INFO` 可查），进程预算随页框数伸缩；剩余缺口是超出 8 GiB 的内核共享映射、单进程 16 MiB 页配额与 x2APIC/CPU 亲和评估。
-3. **可写数据主存储**：F2 ext2 数据卷已完成。VFS v2 提供 4096 B 路径/255 B 名称类型、64 位偏移与目录游标、64 个驱动、8 个挂载点、`state_size` 状态池、能力位、`statfs/getattr/setattr/fsync` 与带标志的 rename；F1 的 GPT 解析、`SfFsDev{base,sectors}` 分区视图、4 KiB 运行写与写合并缓冲已落地。F2 新增 ext2 多块组驱动（多块 GDT、权限/uid/gid/时间戳、硬链接、稀疏与大文件、fsync）、根目录意图文件驱动的两阶段原子 rename、多块组稀疏镜像构建器和 100 GiB/100k 文件宿主验收；`/persist` 在 GPT 上使用 Linux 数据分区的 ext2 卷，固定文件持久化语义不变，legacy 双 FAT32 保留回退。`SfFileStat` 末尾追加 atime/mtime/ctime，命名空间 stat 经卷 inode 读取。剩余缺口是命名空间 4096 路径与动态节点表/协议分块、1 MiB 级共享缓冲与 DMA 环形队列、每卷缓存与并发锁、符号链接、超大稀疏文件的部分截断优化、真实块设备断电时序与 100 GiB 级真机验证。
-4. **安装与恢复**：尚无真机安装器、分区/引导项管理与救援模式。
-5. **真机矩阵**：真机启动、NVMe/AHCI、xHCI、IOMMU 与电源管理仍以 QEMU 证据为主（E2），未达到 E3/E4。
+## 6. 上层能力：存在，但已冻结
 
-## 4. 最近交付
+| 层 | 现状 | 为什么冻结 | 解冻条件 |
+| --- | --- | --- | --- |
+| 文件系统 | FAT32 + ext2，可挂载、可写、支持 fsync 与原子 rename | 存储路径依赖当前内存/IPC 结构，先改内核再扩文件系统 | K2、K3 完成 |
+| 持久化与更新 | A/B、健康确认、回退、密钥撤销 | 依赖文件与存储接口，接口会随 K3/K4 调整 | K4 完成 |
+| 网络 | virtio-net、DHCP、IPv4/ICMP、一次性 TCP/UDP、8 连接 | 8 连接与轮询模型是临时上限，需 MSI-X 与等待集 | K1、K4、K5 完成 |
+| 图形 | `sf-wm`、surface、PS/2 与 USB HID | surface 依赖只读共享内存，会被 K3 重做 | K3 完成 |
+| 应用生态 | 签名包、POSIX 子集、示例与工作负载应用 | ABI 将随 K4 版本化，先冻结避免返工 | K4 完成 |
+| 安装器 / 发布链 | 有 A/B 与发布包工具，未产品化 | 需要稳定内核接口与磁盘布局 | K6 完成 |
 
-- **2026-12-25**：多文件系统框架 F2 完成（ext2 数据卷）。`services/ext2.c` 的 rename 改为持久化意图的两阶段提交：意图文件（控制字符名称，路径解析拒绝、readdir 隐藏）记录源/目标父目录、名字、inode 与最终链接计数，flush 后才改目录项；可写挂载时重放并清理。新增宿主 `test_ext2_atomic`（3 种 rename、逐写前缀共 359 个前缀；第一道 flush 之后的前缀必须恢复为新名字）与 `test_ext2_large`（100 GiB 稀疏卷、100k 空文件、多块组 GDT、99 GiB 偏移写入与读回，35 项检查），`mkext2.py` 支持多块组、稀疏输出、`--inodes` 与 `--empty-files`，驱动解除 128 块组限制。`/persist` 迁移：`persist_volume.c` 在 GPT 上选择 Linux 数据分区，`sf-persist` 自动探测为 ext2；legacy 固定双卷继续回退；`mkdisk.py` 支持 `ext2:` 布局并稀疏写出。新增宿主 `test_persist_ext2`（21 项，固定文件存储代次/提交/截断/重挂载）与 QEMU `qemu_persist_ext2_test`（GPT FAT32/ext2、真实写入、重启读回、`/disk` 未改动、分区 e2fsck）；`test_gpt` 增至 83 项。同时修复可写挂载/格式化未授予块写入区间、`sf-fs` 命名空间对 `UINT32_MAX` broker 节点（`/persist/notes`）读写回调丢失、显式 `mount /disk` 后未重新发布 `/persist`、以及文件系统探测把设备错误伪装成格式错误的问题。命名空间时间戳：`SfFileStat` 由 32 增至 56 字节（末尾 atime/mtime/ctime），`SfNsDirBackend.times` 从卷 inode 读取；`test_namespace_ext2` 50 项，ABI 目录 907→916 项并已更新参考。`test_ext2` 453、`test_namespace_ext2` 50、`test_ext2_atomic` 6064 项、`test_ext2_large` 35、`test_persist_ext2` 21、`test_gpt` 83 通过；qemu_persist_ext2_test 通过，legacy persist 的启动自检与写入探针通过。剩余：完整元数据日志/fsck（F4）、命名空间 4096 路径/动态节点、1 MiB 块缓冲/每卷缓存并发、符号链接、超大稀疏文件部分截断、真实块设备断电与真机验证。
-- **2026-12-24**：多文件系统框架 F2 掉电注入里程碑（ext2）。新增宿主 `test_ext2_power`：设备写回调记录每条扇区写，跑创建/写入/硬链接/rename/截断/删除负载（3429 次写），回放 60 个写日志前缀模拟掉电；每个前缀经 `e2fsck -fy` 修复、`e2fsck -fn` 复查干净后只读挂载并遍历目录树（57 个前缀确为脏状态）。结果验证崩溃顺序把损坏限制在 fsck 可回收范围内，无不可修复或悬空目录引用。`test_ext2` 453、`test_ext2_robust` 120 例、`test_vfs` 137、`test_namespace_ext2` 47、`test_namespace_fat32` 36、`test_storage` 83 保持通过。剩余：日志/两阶段提交的原子 rename、真实块设备断电时序。
-- **2026-12-24**：多文件系统框架 F2 坏镜像加固里程碑（ext2）。新增宿主 `test_ext2_robust`：固定种子对合法镜像做 120 组确定性字节变异（超级块/块组描述符/inode/目录/数据区），每组执行挂载、statfs、目录枚举、属性、读取与写入，2 秒看门狗防挂死并要求错误码落在文档集合内；测试在 ASan/UBSan 下通过。驱动拒绝“目录尺寸大于整卷”的 inode，避免坏尺寸拖成海量块扫描。`test_ext2` 453、`test_vfs` 137、`test_namespace_ext2` 47、`test_namespace_fat32` 36、`test_storage` 83 保持通过。剩余：写路径掉电注入、更大 fuzz 语料。
-- **2026-12-24**：多文件系统框架 F2 稀疏与大文件里程碑（ext2）。声明 `SF_FS_CAP_SPARSE`：空洞读取补零，5 GiB 偏移写入落三级间接块；超过 2 GiB 时按需置 `s_feature_ro_compat` 的 `LARGE_FILE`（`mkext2.py` 也置位）。删除与整文件清空改走指针树遍历，稀疏文件 `truncate(…,0)`/`unlink` 不再按大小逐块扫描。`test_ext2` 增至 453 项（含稀疏 inode 的 `e2fsck -fn`），`test_vfs` 137、`test_namespace_ext2` 47、`test_namespace_fat32` 36、`test_storage` 83 保持通过。剩余：超大稀疏文件的部分截断仍是 O(size/块)、100 GiB/100k 验收。
-- **2026-12-24**：多文件系统框架 F2 硬链接里程碑（ext2）。`SfFsOps` 新增 `link` 与 `sf_fs_link`，ext2 支持同目录/跨目录硬链接并对 `i_links_count` 计数：`unlink` 与 rename 覆盖在计数大于 1 时只减计数、保留数据，最后一个名字消失才回收；目录、已存在目标与只读挂载分别拒绝，`caps` 增加 `SF_FS_CAP_HARDLINK`。`test_ext2` 增至 420 项并继续通过写后 `e2fsck -fn`，`test_vfs` 137、`test_namespace_ext2` 47、`test_namespace_fat32` 36 保持通过。剩余：符号链接、原子 rename、时间戳的命名空间暴露。
-- **2026-12-24**：多文件系统框架 F2 时间戳里程碑（ext2）。`SfFsDev` 新增可选墙钟 `now` 与 `sf_fs_dev_now()`，`sf-fs` 用 `SYS_CLOCK_GET` 接入时钟服务；`SfFsAttr` 以 `atime/mtime/ctime` 取代 `reserved`。ext2 解析并回写 inode 时间：创建置三者、写入与截断更新 mtime/ctime、`setattr` 更新 ctime、读取按 relatime 刷新 atime；FAT32 保持 0。`test_ext2` 增至 388 项，`debugfs stat` 与写后 `e2fsck -fn` 均确认时间落盘，`test_vfs` 137、`test_namespace_ext2` 47 保持通过。剩余：命名空间/ABI 暴露时间戳、时区处理。
-- **2026-12-24**：多文件系统框架 F2 一致性里程碑 1（ext2）。rename 支持 `SF_FS_RENAME_NOREPLACE`（目标存在返回 `SF_BUSY`），`EXCHANGE` 仍拒绝；`unlink`/`rmdir`/覆盖目标改为先摘目录项再释放 inode 与块，截断收缩先发布新尺寸再回收数据块与空间接块，崩溃时最多留下 fsck 可回收的孤立对象而不是悬空引用。`fsync` 保持路径解析后 flush 设备。`test_ext2` 增至 377 项（NOREPLACE/EXCHANGE、fsync、删除与截断顺序）并通过写后 `e2fsck -fn`；`test_namespace_ext2` 47、`test_namespace_fat32` 36、`test_namespace_mutations` 331、`test_vfs` 137、`test_storage` 83 保持通过。剩余：真正原子 rename（需日志/两阶段提交）、时间戳、`/persist` 迁移与 100 GiB/100k 验收。
-- **2026-12-24**：多文件系统框架 F2 元数据传播里程碑。`SfNsDirBackend` 增加 `assign` 钩子，`sf_ns_assign` 对卷节点先落盘再更新命名空间节点表；`namespace_runtime` 的 `volume_assign` 把 chmod/chown 转成 `sf_fs_setattr`（只读挂载返回 `SF_READ_ONLY`），FAT32 无 `SF_FS_CAP_POSIX_MODE` 时仍只改 sidecar。ext2 `setattr` 改为全字段覆盖，chmod 0000 与 chown 到 0 都能生效。`test_namespace_ext2` 增至 47 项（chmod/chown 落盘与只读拒绝）、`test_ext2` 370 项；`test_namespace_mutations` 331、`test_namespace_fat32` 36、`test_vfs` 137、`test_storage` 83 保持通过。剩余：原子 rename 与事务提交、时间戳、`/persist` 迁移与 100 GiB/100k 验收。
-- **2026-12-23**：多文件系统框架 F2 命名空间里程碑（ext2）。新增宿主 `test_namespace_ext2`（43 项）：ext2 卷经 `namespace_runtime` 完成目录/文件创建、写入读回、rename、非空目录删除拒绝、移入自身子树拒绝、跨目录移动、只读挂载拒绝与重挂载可见性，写入后镜像通过 `e2fsck -fn`。`volume_create` 在驱动声明 `SF_FS_CAP_POSIX_MODE` 时把创建 mode/uid 写入 inode（失败回滚创建），FAT32 行为不变；`test_namespace_fat32` 36、`test_ext2` 368、`test_vfs` 137、`test_storage` 83 保持通过，`tests/manifest.json` 已登记。剩余：chmod/chown 向卷传播、原子 rename 与事务提交、时间戳、`/persist` 迁移与 100 GiB/100k 验收。
-- **2026-12-23**：多文件系统框架 F2 可写里程碑（ext2）。`services/ext2.c` 增加 `create/unlink/rmdir/rename`（非原子）、`write/truncate` 与 `setattr(mode,uid,gid)`：块位图/inode 位图直接分配，空闲计数同步块组描述符与超级块，目录项复用槽位并支持追加目录块，截断清零块尾并回收空间接块，删除回收数据块与指针树；新块先清零。`caps` 去掉 `SF_FS_CAP_READ_ONLY`，只读挂载或无写回调时全部写入口仍返回 `SF_READ_ONLY`。`test_ext2` 从 228 项增至 368 项（写入/覆盖/空洞/跨块、截断、目录与 rename、POSIX 属性、只读拒绝、重启持久化），写后镜像经 `e2fsck -fn` 校验；并用 `mke2fs 1.47` 生成的 16 MiB ext2 人工验证创建/写入/目录移动/删除后 fsck 零差异。`test_vfs` 137、`test_gpt` 67、`test_namespace_fat32` 36、`test_storage` 83、`test_block_write` 43 保持通过。剩余：原子 rename 与事务提交、时间戳、`test_namespace_ext2`、`/persist` 迁移与 100 GiB/100k 验收。
-- **2026-12-23**：多文件系统框架 F2 只读里程碑（ext2）。新增 `include/ext2.h`/`services/ext2.c`：ext2 rev0/rev1 只读驱动，支持 1/2/4 KiB 块、128/256 字节 inode、单/多块组、直接与一/二/三级间接块、64 位偏移与大小；`probe/mount/statfs/getattr/stat/readdir/read/fsync` 可用，写/截断/创建/删除/rename/setattr 返回 `SF_READ_ONLY`，`caps=POSIX_MODE|READ_ONLY`、`state_size=52`。解析层拒绝 journal、RECOVER、extents、64bit、meta_bg 与未 clean 卷（`SF_BAD_FORMAT`）。新增 `tools/package/mkext2.py`（4 KiB 块、256 字节 inode、`--file`/`--dir` 可重复），驱动注册进内置表并参与 `sf_fs_mount(name=0)` 自动探测；`tools/build.py` 与 `tests/manifest.json` 同步。新增宿主 `test_ext2`（228 项：挂载/statfs/目录/权限、300 KiB 一级间接与 5 MiB 二级间接读取、跨块与 EOF、坏 magic/特性拒绝、写入口只读拒绝），生成镜像经 `e2fsck -fn` 零差异，并用 `mke2fs 1.47` 生成的 16 MiB ext2 人工验证挂载与读取一致；`test_vfs` 137、`test_gpt` 67、`test_namespace_fat32` 36、`test_storage` 83、`test_block_write` 43 保持通过。剩余：可写 ext2（分配器、原子 rename、fsync）、时间戳、`/persist` 迁移、100 GiB/100k 文件验收与 `test_namespace_ext2`。
-- **2026-12-23**：多文件系统框架 F1 写路径。新增 `OP_BLOCK_WRITE_RUN=58` 与 `OP_FS_BLOCK_WRITE_RUN=128`，单条消息提交 8 个连续扇区（4 KiB）；`include/virtio.h` 增加 `sf_block_write_run`（容量与写区间双重检查）与 `SfWriteCombine`，`services/block_rpc.h` 纳入运行写回复校验。virtio-blk 新增 `write_run`，`sf-init` 块代理新增 `run_write` 并对不支持运行写的 AHCI/NVMe 退回逐扇区半块写；`sf_storage_sector_write` 由两次半块 IPC 降为一次运行写。`sf-fs` 写路径改用 4 KiB 写合并缓冲，读/flush/挂载/卸载前先刷新。新增宿主 `test_block_write`（43 项），`test_block_reply` 扩展运行写契约与回退（persist 1992、storage 4144 项）；`test_gpt`/`test_vfs`/`test_namespace_fat32`/`test_storage` 保持通过。剩余：1 MiB 级共享缓冲/DMA 环形队列、AHCI/NVMe 原生运行写、每卷缓存与并发锁、`/persist` 切到 GPT 分区（随 F2）。
-- **2026-12-19**：多文件系统框架 F1（分区与块设备视图）。新增 `include/gpt.h`/`services/gpt.c`：只读解析 PMBR 与 GPT，校验头部与条目数组 CRC，区分无 GPT（`SF_NOT_FOUND`）、损坏/重叠/越界（`SF_BAD_FORMAT`）与条目超限（`SF_NO_SPACE`），只读设备的分区带 `SF_PART_FLAG_READ_ONLY`。FAT32 的 BPB 解析与扇区 I/O 统一经 `sf_fs_dev_*`，`SfFsDev.base` 承担分区偏移，`sf_fs_dev_partition` 提供卷内视图并在跨区访问时返回 `SF_INVALID`；`sf-fs` 挂载时优先按 GPT 第一个 FAT32 分区建立 `/disk`，legacy 镜像回退固定双卷。新增 `tools/package/mkdisk.py`（PMBR + 主/备 GPT + 多 FAT32 分区）与宿主 `test_gpt`（67 项，含工具生成镜像的解析与挂载）；`test_vfs`/`test_fat32`/`test_namespace_fat32` 保持通过。剩余：1 MiB 级共享缓冲、每卷缓存与并发锁、`/persist` 切到 GPT 分区（随 F2）。
-- **2026-12-19**：多文件系统框架 F0（VFS v2）。`include/fs_driver.h` 升级为带 `caps`/`state_size` 的驱动类：4096 B 路径、255 B 名称、64 位偏移与目录游标、64 个已注册驱动、8 个挂载点；`SfFsOps` 增加 `unmount/statfs/getattr/setattr/fsync` 与带 `NOREPLACE/EXCHANGE` 标志的 `rename`；驱动状态改为由 `SfFsPool` 按 `state_size` 分配（卸载归还），FAT32 `state_size=36`。新增 `include/fs_mount.h`/`services/fs_mount.c` 挂载表骨架（最长前缀、跨挂载 `SF_EXDEV`），`SF_NS_NODE_MAX`/`SF_NS_VOL_NODE_MAX` 128→256、`SF_NS_PATH_MAX` 96→256。修复 FAT 目录项跨簇句柄错误（255 B 长名需要 20 个 LFN 项）；新增宿主 `test_vfs`（137 项），`test_fat32` 132 项。宿主回归仅剩既有环境缺口与两处与本次无关的既有失败。
-- **2026-12-16**：文件系统迁移完成。删除 `readfs`、`sfrw`、`sfrw2`、`txn` 及全部 SFRFS1/SFRFS2/SFRWFS1/SFRWFS2/SFTXN 代码、测试与规范；新增 `include/fs_driver.h` 通用驱动接口、`services/fs_driver.c` 注册表、`services/fat32.c` FAT32 驱动与 `services/fat_store.c` 固定文件存储。整盘改为 `/disk`、`/persist` 两个 64 MiB FAT32 卷；`fs_main`、`namespace_runtime`、`persistence` 只依赖通用卷接口。构建产物改由 `tools/package/mkfat.py` 生成。
-- **2026-12-16**：迁移验证。宿主 `test_fat32` 覆盖格式化、LFN、跨簇读写、截断、重命名、删除与持久化清单；`test_namespace_fat32` 覆盖经命名空间的创建、跨目录移动与重挂载；`tests/integration/test_namespace_ownership.py` 断言驱动与存储状态仍只在对应服务内。Zig/QEMU 未在本机运行，相关场景需 CI 复核。
-- **2026-12-13**：R8 收尾。Linux CI 的四个 QEMU 组改为 `--deterministic` 运行，nightly 保留一次非确定性完整套件作时序对照；证据聚合后执行 `tools/flake.py --history 30 --fail-on-overdue`，超期隔离项直接失败，`make flake-history` 为同一入口。
-- **2026-12-13**：R1 增量 A（应用侧有界控制台读入）。`/dev/console` 允许 `OPEN_READ`；Fs 通过新增 `OP_NS_CB_CONSOLE_READ=248` 向 Root 拉取至多请求字节，无输入返回 `SF_WOULD_BLOCK`，Root 独占 pid 1 的 `SYS_CONSOLE_READ` 不变；`test_namespace_mutations`、`test_namespace_frontend` 覆盖有无后端两种语义，ABI 追加仅 1 项、失败语义登记 193 项。
-- **2026-12-13**：路线图 R1 工作负载骨架落地（U1.5）。新增 `sf-edit.sfk` 与 `sf-files.sfk` 两个 `.sfk` 应用；新增显式 `namespace.write` 清单能力、`runw <可写目录> <应用> [参数]` 委派与文件 RPC `OP_CREATE`（16）→ 命名空间 `OP_NS_CREATEAT`（230），创建权限只来自带 `OPEN_WRITE` 的父目录句柄，普通应用对 `O_CREAT`/`O_TRUNC` 仍返回 `EACCES`。`tests/qemu/qemu_workload_test.py` 进入 qemu `system` 组并纳入聚合报告：登录 → 串口终端入口 → 编辑并保存/追加到 `/disk` → 文件管理器列表 → 运行 `hello.sfk` → TCP 拉取 `ACK:...` → 退出，并断言卷内容变化（E2）。终端模拟器暂以串口 shell 作为入口，应用侧控制台读入与 surface 协议仍是缺口。
-- **2026-12-13**：路线图 R8 失败语义目录与 QEMU 确定性收尾。`tools/failure_semantics.py` 从 `include/sf.h`、`include/namespace_protocol.h`、`tools/package/sfpack.py` 与 `tests/manifest.json` 枚举全部 192 个 `SYS_*`/`OP_*`，`tests/failure-semantics.json` 按 23 个服务组登记接口 → 上限 → 错误码 → 回收路径 → 测试，并核对包清单导入/导出上限；新增接口缺项、重复、未知符号、未定义错误码/常量/测试或包上限漂移即失败，生成表写入 [实现边界与 ABI](../architecture/IMPLEMENTATION.md)。QEMU 新增 `--deterministic`（单 vCPU、`-icount`、固定 RTC 基准与种子）；`tests/flake-quarantine.json` 与 `tools/flake.py` 记录负责人/到期日并生成 `build/flake-report.json`；聚合运行把每日 flake 率与隔离项追加到 `build/flake-history.jsonl`，`--history 30` 输出窗口摘要，Linux CI 上传该账本，连续 30 天的 flake 率与隔离项可查（E1）。
-- **2026-12-13**：路线图 R3 足迹预算落地。新增 `tools/footprint.py`，直接解析 `build/kernel.elf` 的 PT_LOAD 段与 `build/sf-*.sfmod` 的段描述符，并解码 `sf-init` 清单读取 `resource_limits.memory` 声明；`tools/limits.py --footprint-only` 输出内核 text/rodata/data/BSS、模块代码段与常驻页，`tools/limits_compare.py --footprint-only` 以 `tests/footprint-baseline.json` 执行门禁：内核各段与模块指标增长超过 5%、`sf-init` 映像超过 2 MiB 声明、模块集合变化均失败。`make footprint` 与 Linux CI 的 Footprint gate 使用同一入口（须在产品构建 `make build` 后运行），足迹事实块已进入 ROADMAP/STATUS 第 2 节生成区。当前产品基线：内核 text 208110 B / BSS 30714568 B，`sf-init` 映像 340965 B / 声明 2097152 B，12 个模块（E1）。
-- **2026-11-29**：U1 容量预算化：`SF_MAX_TASKS=256`、`SF_MAX_THREADS=1024`、`SF_ENDPOINT_SLOTS=64`，新增 `SYS_CAPACITY_INFO=46` 与 `SfCapacityInfo`；内核页池由固定 4096 页改为启动期按 EFI 内存图发现（可回收 BootServicesCode/Data 与 Conventional，裁剪到 `[1 MiB,1 GiB)` 并避开内核镜像），进程预算按 `frames/128` 夹在 8..256；新增 `capacity` 查询与 `capacity-stress` 压测命令（用 futex 阻塞映像铺满进程槽，避免自旋导致的 O(N²)）。QEMU 256 MiB 实测 49442 帧 ≈193 MiB、250 进程后 `SF_NO_SPACE`、回收无泄漏（E2）。
-- **2026-11-29**：U0 网络与图形基线补齐：新增 `OP_NET_BENCH=70`（无应答 UDP 批量发送）、`OP_NET_RXBENCH=71`（hostfwd 接收计数）与 `OP_WM_BENCH=115`（2 s 有界整屏重绘），shell 增加 `netbench`、`netrxbench` 与 `gfxbench`；新增宿主 `bench_net`、`qemu_net_bench.py`（宿主 UDP sink 统计到达）与 `qemu_gfx_bench.py`，`make limits` 自动汇总。实测 guest UDP 发送 5671 datagram/s（1.1 MiB/s，0 丢失）、接收 315 KiB/s（0 丢失）、软件合成 165.5 fps（E2）。
-- **2026-11-28**：SFRWFS1 目录操作端到端（Phase 2）：`/disk` 支持 `mkdir/rmdir/mv` 与目录内建文件，namespace 钩子先落盘再改树；追加 `OP_NS_RENAME=229`，ABI 683 项；新增宿主 `test_namespace_rw`（40 项断言）并扩展 `qemu_sfrwfs_test.py` 跨四次启动验证。
-- **2026-11-28**：新增 shell `bench` 与 guest 内 IPC 往返基准，`make limits` 在 `SELFTEST OK` 后自动执行并记录（QEMU/TCG 373.3 µs/round，E2）。
-- **2026-11-28**：启动路径收敛：启动自检改为测试构建专属（`SF_BOOT_SELFTEST`，`make test` 打开），splash 等待 2 s→0.1 s；产品构建加电到系统就绪 17.49 s→5.49 s。
-- **2026-11-28**：SFRWFS1 增加 128 块有界写回窗口，4 KiB 顺序写 18.7→71.9 MiB/s，写后 `fsync` 0.2 ms；崩溃最多丢失最近 128 块未提交写入。
-- **2026-11-28**：新增 `tools/limits.py` 与 `make limits`，统一输出声明上限、宿主 IPC/SFRWFS1 基准与 QEMU 启动耗时。
-- **2026-11-28**：SFRWFS1 接入 `sf-fs`（Phase 1）；`/disk` 可格式化、读写已有文件；新增 `OP_FS_BLOCK_WRITE/FLUSH/FORMAT`（117/118/119），ABI 682 项；宿主 `test_fs_rw` 与 QEMU `qemu_sfrwfs_test.py` 通过。
-- **2026-11-28**：SFRWFS1 v1.1 加固，修复 fsck 目录块越界、提交目标集溢出与 size 外指针清理；新增 `sf_rw_link/chmod/chown`；宿主 15809 项检查通过。
-- **2026-11-27**：Linux 兼容 S5 完成，动态 musl hello + libc + libm 在 QEMU 运行；SfLoadPlan 段预算调整为 16；宿主 LINUX ELF 检查 5667 项通过。
-- **2026-11-28**：测试基础设施重构，统一 QEMU 固件探测与命令构造，默认使用 `-cpu max`、`-smp 2`；新增 [与 Linux 的关系与差异](../architecture/LINUX-RELATIONSHIP.md)。
-- 更早的逐轮交付、故障注入与 ABI 变更记录统一归档在 [实施进度](PROGRESS.md)。
+冻结不等于删除：现有能力保留可用、只修缺陷，不接新需求。解冻顺序见[交接文档](ROADMAP.md)。
 
-## 5. 验证边界
+## 7. 证据等级与边界
 
-- QEMU 绿色不等于真机结论；真机单次启动不等于长期可靠。
-- legacy FAT32 卷只验证到 64 MiB；ext2 的 100 GiB/100k 文件证据是宿主块设备测试，真机与真实掉电时序仍未验证。
-- 持久化卷是固定文件的尽力而为顺序提交，ext2 `/persist` 的 rename 意图只覆盖单次 rename；崩溃后仍需 fsck 修复其它元数据，不能替代带日志的通用文件系统。
-- 磁盘镜像摘要不提供存储认证；包仍需独立通过 Ed25519 信任策略。
-- native 运行时只支持单一认证库与有界导入；没有多库动态链接、TLS、惰性绑定或完整 POSIX。
-- 设备隔离仅覆盖已测试的 Q35 范围；IOMMU、IRQ 与断电结论以实际证据等级为准。
-- Linux 兼容是可选用户态轨道，不改变内核 ABI，也不进入 v1.0 验收矩阵。
+| 等级 | 含义 |
+| --- | --- |
+| E0 | 设计或代码存在，未运行 |
+| E1 | 宿主单元/集成测试通过 |
+| E2 | QEMU 端到端用例通过 |
+| E3 | 真机验证，且故障注入通过 |
+| E4 | 连续运行 30 天并完成日常使用 |
 
-## 6. 相关文档
+当前最高等级集中在 E1–E2。真机覆盖有限，**任何"实用级"结论都必须有 E3/E4 证据**，见[最终形态](GOALS.md)。
 
-- [系统分层与运行模型](../architecture/OVERVIEW.md)
-- [目标纲要](GOALS.md) · [路线图](ROADMAP.md) · [实施进度](PROGRESS.md)
-- [实现边界与 ABI](../architecture/IMPLEMENTATION.md)
-- [测试记录](../quality/TESTING.md) · [安全审查](../quality/SECURITY.md)
+## 8. 变更记录
+
+- **2026-12-30**：文档重构为"状态 / 交接 / 最终形态"三份；新增内核地基审计；阶段切换到 K0，上层功能冻结。
+- **2026-12-25**：GOALS 度量收口，推进 U2 存储与数据上限；F2 ext2 数据卷完成。
+- **2026-11-28**：启动路径收敛，加电到就绪 17.49 s → 5.49 s；新增 guest 内 IPC 基准。
+
+更早的逐条记录见 [PROGRESS.md](PROGRESS.md)。
