@@ -4,7 +4,7 @@
 
 ## 任务、线程与 SMP 调度
 
-内核同时支持多 CPU（MADT/LAPIC，`SF_MAX_CPUS=8`）与同进程多线程（`SF_MAX_THREADS=1024` 线程槽，`SF_MAX_TASKS=256` 任务槽；进程预算按启动页框数 `frames/128` 推导并夹在 8..256，经 `SYS_CAPACITY_INFO` 只读可见）。调度仍为 100 Hz 抢占、0–3 基础优先级与每四 tick 等待老化，但就绪集合、选中任务和 CPU 归属都带核索引：每个 CPU 在全局内核锁下独立扫描任务表并切换上下文。
+内核同时支持多 CPU（MADT/LAPIC，`SF_MAX_CPUS=8`）与同进程多线程（`SF_MAX_THREADS=1024` 线程槽，`SF_MAX_TASKS=256` 任务槽；进程预算按启动页框数 `frames/128` 推导并夹在 8..256，经 `SYS_CAPACITY_INFO` 只读可见）。调度仍为 100 Hz 抢占、0–3 基础优先级与每四 tick 等待老化，但就绪集合按核拆成独立运行队列（每个队列是 1024 位位图加计数）：创建与唤醒时按任务亲和掩码在在线核中选队列最短者入队，调度时只把本核队列压缩成候选数组交给策略函数，不再扫描整张任务表；本核队列为空时从其他核迁移一个亲和允许本核的就绪任务。选中即出队，被换出、阻塞或退出时出队，因此同一任务不会同时出现在两个队列中。
 
 ### 线程模型
 
@@ -18,7 +18,18 @@
 
 调度器从当前任务之后环形扫描 READY 集合，选择有效优先级最高的任务；有效优先级相同按环形顺序轮转。每等待 4 个 tick 提升一个有效级别，上限为 3，基础级别不变。刚运行的任务先清除等待时间；成功选择后开始新的等待区间。新任务在全部映射/授权完成、实际发布 READY 时记录时间，创建耗时不兑换为等待信用。IPC 直接交付、接收期限到期及端点撤销唤醒都把等待起点设为当前 tick，阻塞时间不兑换为 READY 老化。
 
-任务只有在 `state==T_READY`、`cpu==-1`（未被其他核占用）且主线程 CPU 预算未耗尽时才可被选中；选中后把该任务标记为当前核运行（`cpu=ci`）。一个任务同一时刻只能在一个 CPU 上运行，这是线程安全与内核栈独享的前提。
+任务只有在 `state==T_READY`、`cpu==-1`（未被其他核占用）、位于某个 CPU 运行队列且主线程 CPU 预算未耗尽时才可被选中；选中后先把任务从队列摘下，再把该任务标记为当前核运行（`cpu=ci`）。一个任务同一时刻只能在一个 CPU 上运行，这是线程安全与内核栈独享的前提。
+
+### 亲和掩码与迁移
+
+每个任务持有 32 位 CPU 亲和掩码，默认 `SF_CPU_AFFINITY_ALL`，同进程新线程继承主线程掩码。入队时只在 `affinity & 在线核掩码` 内选择队列最短的 CPU；若掩码内没有在线核，任务保持 READY 但不入队。调度时先取本核队列；本核为空则从队列最长的其他在线核迁移一个亲和允许本核的就绪任务，没有符合条件的任务才进入空闲等待。
+
+`SYS_TASK_AFFINITY=58` 仅允许 PID 1 调用，参数 `(pid, mask, operation)`：
+
+- `SF_LIMIT_QUERY=0`：`mask` 必须为 0，返回该进程当前掩码。
+- `SF_LIMIT_SET=1`：`mask` 必须非零、只含 `SF_MAX_CPUS` 范围内的位且至少包含一个在线核；设置会同步到该进程全部活动线程，已排队的线程立即按新掩码重新入队，正在运行的线程在下次调度时迁移。
+
+掩码越界、查询携带非零 `mask`、或设置到无在线核的掩码返回 `SF_INVALID`，未知/已退出进程返回 `SF_NOT_FOUND`，非 PID 1 调用返回 `SF_DENIED`。设置失败不改变任何任务的掩码或队列。
 
 ### CPU 时间预算
 
@@ -57,7 +68,7 @@ threads-test         # 创建/回收线程并检查配额与预算
 
 ### 验证与限制
 
-`test_scheduler`、`test_sched_ipc` 覆盖原有选择/老化/唤醒路径；`test_threads` 用实际 `task_new`/`SYS_THREAD_CREATE` 路径覆盖线程创建、共享地址空间、配额拒绝与预算过滤。`qemu_priority_test.py` 在真实 VM 验证优先级；`qemu_smp_test.py` 分别以 `-smp 1` 与 `-smp 2` 启动产品镜像，检查 `SMP: cpus=2`、线程/预算命令输出与关机路径。
+`test_scheduler`、`test_sched_ipc` 覆盖原有选择/老化/唤醒路径；`test_scheduler` 额外覆盖每 CPU 队列入队/出队、默认亲和、按负载选核、空闲核迁移、亲和阻止迁移与 `SYS_TASK_AFFINITY` 的参数门禁/重新排队；`test_threads` 用实际 `task_new`/`SYS_THREAD_CREATE` 路径覆盖线程创建、共享地址空间、配额拒绝与预算过滤。`qemu_priority_test.py` 在真实 VM 验证优先级；`qemu_smp_test.py` 分别以 `-smp 1` 与 `-smp 2` 启动产品镜像，检查 `SMP: cpus=2`、线程/预算命令输出与关机路径。
 
 2026-12-03 扩展评估使用 QEMU 11.0.92、q35、TCG 和 max CPU。4 核与 8 核均全部上线，
 两轮线程探针和预算操作通过，磁盘字节一致。8 核存储与 virtio-net 共存 VM 通过 INTx、
@@ -72,11 +83,11 @@ python tests/qemu/qemu_net_test.py --disk --cpus 8
 并在串口报告有效记录数。宿主 11 项断言覆盖 RSDT、XSDT、重复和禁用记录、表长度与校验和。
 启动路径使用 MADT type 0，通过 xAPIC MMIO 访问 LAPIC 和发送 IPI。
 2 核与 8 核启动回归通过，IOAPIC 的 PCI INTx 以向量 `0x50` 投递到 BSP。
-调度器从全局可运行线程中选任务。x2APIC 后端仍需 MSR 访问与高位中断目标验证。
+调度器按核从本核运行队列选任务，空闲核可迁移其他核的就绪任务。x2APIC 后端仍需 MSR 访问与高位中断目标验证。
 [Intel SDM](https://cdrdv2-public.intel.com/874240/325462-090-sdm-vol-1-2abcd-3abcd-4.pdf#page=3589)
 [ACPI MADT 记录定义](https://github.com/torvalds/linux/blob/master/include/acpi/actbl2.h)
 
-尚未实现：线程 join/等待返回值、x2APIC、CPU 热插拔与亲和性绑定；每 CPU 预算窗口只在 BSP 推进，严格硬实时与优先级继承不在当前范围。原有固定期限 RPC 的等待会受新调度影响，协议没有自动延长期限。
+尚未实现：线程 join/等待返回值、x2APIC、CPU 热插拔；每 CPU 预算窗口只在 BSP 推进，严格硬实时与优先级继承不在当前范围。原有固定期限 RPC 的等待会受新调度影响，协议没有自动延长期限。
 
 ## CPU 上下文边界
 

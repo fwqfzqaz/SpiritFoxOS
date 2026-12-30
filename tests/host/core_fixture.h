@@ -12,6 +12,7 @@ static uint8_t mock_pages[MOCK_PAGES][4096] __attribute__((aligned(4096))),segme
 static Task saved[SF_MAX_THREADS];static unsigned allocated,allocation_calls,space_calls,fail_after=2048,freed,checks;
 static uint32_t freed_pid;
 static int core_allow_schedule;static Task*core_last_arch;static uint64_t core_map_tick_step;
+unsigned sf_host_online_cpus=1;
 static uint64_t core_copy_in_blocked;
 static int core_copy_out_denied;static unsigned core_copy_out_calls;
 static int core_map_deny;static unsigned core_unmap_calls;static uint64_t core_unmap_bytes;static unsigned core_page_free_calls;
@@ -84,6 +85,6 @@ uint32_t page_pool_total(void){return SF_PAGE_LIMIT_MAX;}
 uint32_t page_pool_free(void){return SF_PAGE_LIMIT_MAX;}
 uint32_t page_pool_used(void){return 0;}
 uint32_t capacity_task_budget(void){return SF_MAX_TASKS;}
-static void reset(uint32_t next){memset(tasks,0,sizeof(tasks));tasks[0].pid=1;tasks[0].state=T_READY;tasks[0].main=1;tasks[0].main_slot=0;tasks[0].tid=1;tasks[0].thread_limit=SF_THREAD_LIMIT_MAX;tasks[0].thread_count=1;tasks[0].thread_slots=1;tasks[0].next_tid=1;tasks[0].cpu=-1;tasks[0].cap_limit=SF_CAP_LIMIT_MAX;tasks[0].page_limit=SF_PAGE_LIMIT_MAX;current=0;next_pid=next;allocated=allocation_calls=space_calls=freed=0;freed_pid=0;fail_after=2048;core_map_tick_step=0;core_allow_schedule=0;core_last_arch=0;core_copy_in_blocked=0;core_copy_out_denied=0;core_copy_out_calls=0;core_map_deny=0;core_unmap_calls=0;core_unmap_bytes=0;core_page_free_calls=0;}
+static void reset(uint32_t next){memset(tasks,0,sizeof(tasks));sched_reset();tasks[0].pid=1;tasks[0].state=T_READY;tasks[0].main=1;tasks[0].main_slot=0;tasks[0].tid=1;tasks[0].thread_limit=SF_THREAD_LIMIT_MAX;tasks[0].thread_count=1;tasks[0].thread_slots=1;tasks[0].next_tid=1;tasks[0].cpu=-1;tasks[0].affinity=SF_CPU_AFFINITY_ALL;tasks[0].cap_limit=SF_CAP_LIMIT_MAX;tasks[0].page_limit=SF_PAGE_LIMIT_MAX;current=0;next_pid=next;allocated=allocation_calls=space_calls=freed=0;freed_pid=0;fail_after=2048;core_map_tick_step=0;core_allow_schedule=0;core_last_arch=0;core_copy_in_blocked=0;core_copy_out_denied=0;core_copy_out_calls=0;core_map_deny=0;core_unmap_calls=0;core_unmap_bytes=0;core_page_free_calls=0;sf_host_online_cpus=1;}
 static SfLoadPlan plan(void){SfLoadPlan p={0};p.size=sizeof(p);p.count=1;p.image_base=SF_BASE;p.segments[0]=(SfLoadSegment){0,4096,(uint64_t)(uintptr_t)segment,5,0};return p;}
 #endif

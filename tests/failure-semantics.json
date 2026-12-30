@@ -113,19 +113,22 @@
         "SYS_TASK_PRIORITY",
         "SYS_TASK_CAP_LIMIT",
         "SYS_TASK_PAGE_LIMIT",
-        "SYS_TASK_CPU_BUDGET"
+        "SYS_TASK_CPU_BUDGET",
+        "SYS_TASK_AFFINITY"
       ],
-      "limit": "SF_CAP_LIMIT_MAX=32；SF_PAGE_LIMIT_MAX=4096；优先级 SF_PRIORITY_MIN..SF_PRIORITY_MAX；CPU 窗口 SF_CPU_WINDOW_TICKS=100",
+      "limit": "SF_CAP_LIMIT_MAX=32；SF_PAGE_LIMIT_MAX=4096；优先级 SF_PRIORITY_MIN..SF_PRIORITY_MAX；CPU 窗口 SF_CPU_WINDOW_TICKS=100；亲和掩码位数为 SF_MAX_CPUS 且必须含在线核",
       "errors": [
         "SF_INVALID",
         "SF_DENIED",
-        "SF_NO_SPACE"
+        "SF_NO_SPACE",
+        "SF_NOT_FOUND"
       ],
       "reclaim": "调低上限不回收已持有资源；超限请求拒绝且不改变配置；查询不改变状态",
       "tests": [
         "test_cap_limit",
         "test_memory_quota",
         "test_page_limit",
+        "test_scheduler",
         "qemu_page_quota_test"
       ]
     },

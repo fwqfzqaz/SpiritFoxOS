@@ -218,7 +218,10 @@ int main(void){
  CHECK(!sf_fs_mount(&volume,0,&persist_part,0,&pool,0));
  char marker_text[16];memset(marker_text,0,sizeof(marker_text));
  CHECK(sf_fs_read(&volume,"/boot/current",0,marker_text,sizeof(marker_text))>0);
- CHECK(marker_text[0]=='#');
+ /* 与打包源文件逐字对齐：README 的内容随文档重构变化，不再假定以 '#' 开头。 */
+ FILE*marker_src=fopen("README.md","rb");CHECK(marker_src);
+ int marker_first=fgetc(marker_src);fclose(marker_src);
+ CHECK(marker_text[0]==marker_first);
  CHECK(!sf_fs_unmount(&volume));
  printf("gpt: %u checks passed\n",checks);
  return 0;

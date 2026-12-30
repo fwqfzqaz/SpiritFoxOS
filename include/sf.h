@@ -123,6 +123,9 @@ enum { SYS_EXIT, SYS_YIELD, SYS_LOG, SYS_TICKS, SYS_EP_CREATE,
 #define SYS_CLOCK_ANCHOR 55
 #define SYS_PLATFORM_GRANT 56
 #define SYS_REBOOT 57
+/* PID1 管理任务亲和掩码：位 i 表示允许在 CPU i 上运行；op 为 SF_LIMIT_QUERY/SET，
+ * 返回该进程当前的掩码。掩码必须非零且至少包含一个在线 CPU。 */
+#define SYS_TASK_AFFINITY 58
 #define SF_CLOCK_MONOTONIC 0u
 #define SF_CLOCK_BOOTTIME 1u
 #define SF_CLOCK_REALTIME 2u

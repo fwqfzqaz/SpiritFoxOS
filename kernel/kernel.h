@@ -16,6 +16,9 @@ typedef struct {
  uint32_t device_modern,device_kind,device_slot,irq_waiting,platform_rtc;
  uint32_t priority,cap_limit,page_limit,page_count;uint64_t ready_since;
  uint32_t tid,main,main_slot,thread_slot;int32_t cpu;
+ /* 运行队列状态：affinity 是允许运行的 CPU 位图；rq_cpu 为当前所在
+  * 每 CPU 运行队列，-1 表示未排队（正在运行、阻塞或已退出）。 */
+ uint32_t affinity;int32_t rq_cpu;
  uint32_t thread_limit,thread_count,thread_slots,next_tid,cpu_budget;uint64_t cpu_used;
  /* TLS、兼容线程栈、退出时清零的 futex 与 futex 等待地址。 */
  uint64_t fs_base,compat_stack,clear_tid,wait_futex;
@@ -47,10 +50,13 @@ static inline unsigned cpu_index(void){return 0;}
 #define smp_tlb_flush_all() ((void)0)
 #define smp_init(b) ((void)(b))
 #define apic_eoi() ((void)0)
-static inline unsigned smp_online(void){return 1;}
+/* 宿主用例可调整模拟在线核数，覆盖唤醒选核与跨核迁移。 */
+extern unsigned sf_host_online_cpus;
+static inline unsigned smp_online(void){return sf_host_online_cpus;}
+static inline unsigned smp_online_mask(void){unsigned n=sf_host_online_cpus;if(n>SF_MAX_CPUS)n=SF_MAX_CPUS;return n?((1u<<n)-1u):1u;}
 #else
 unsigned cpu_index(void);void smp_preempt_all(void);void smp_tlb_flush_all(void);
-void smp_init(SfBootInfo*);void apic_eoi(void);unsigned smp_online(void);
+void smp_init(SfBootInfo*);void apic_eoi(void);unsigned smp_online(void);unsigned smp_online_mask(void);
 #endif
 /* 主线程承载进程级状态：能力、页/能力/线程/CPU 配额、设备绑定。 */
 static inline Task *task_main(Task*t){return &tasks[t->main_slot];}
@@ -99,6 +105,10 @@ int task_new(const SfLoadPlan*,int);int task_new_limited(const SfLoadPlan*,int,u
 /* Linux 兼容入口的注册与保存帧校验；注册只允许在主线程进行一次。 */
 int sf_compat_register(Task*,uint64_t,uint64_t,uint64_t,uint64_t);int sf_compat_frame_valid(const Frame*);
 int task_schedulable(const Task*);void task_wake(Task*);void task_kill(uint32_t,int);void cpu_account(void);void cpu_window_reset(void);
+/* 每 CPU 运行队列：未运行的 READY 任务由 task_wake/创建路径入队，调度选中
+ * 或阻塞/退出时出队；affinity 位图限定可运行的 CPU 集合。 */
+#define SF_CPU_AFFINITY_ALL ((1u<<SF_MAX_CPUS)-1u)
+void sched_enqueue(Task*);void sched_dequeue(Task*);void sched_reset(void);
 long ipc_syscall(uint64_t,uint64_t,uint64_t,uint64_t);void ipc_cleanup(Task*);
 void ipc_stats_snapshot(SfIpcStats*);
 int ipc_grant(Task*,Task*,uint32_t,uint32_t);void ipc_deadlines(void);

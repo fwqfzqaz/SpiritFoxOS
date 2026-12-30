@@ -66,6 +66,9 @@ static void low_write(uint64_t at,const void*data,size_t n){
 /* 当前 CPU 索引：GS_BASE 指向 Cpu 记录；早期未设置时按 BSP 处理。 */
 unsigned cpu_index(void){uint32_t lo,hi;__asm__ volatile("rdmsr":"=a"(lo),"=d"(hi):"c"(0xc0000101));uint64_t g=((uint64_t)hi<<32)|lo;return g?(unsigned)((Cpu*)g)->index:0;}
 unsigned smp_online(void){unsigned n=0;for(unsigned i=0;i<SF_MAX_CPUS;i++)if(__atomic_load_n(&cpus[i].online,__ATOMIC_ACQUIRE))n++;return n;}
+/* 在线 CPU 位图：调度入队/迁移只允许落在真正上线的核上，避免某个 AP
+ * 启动失败后仍把任务排进死队列。 */
+unsigned smp_online_mask(void){unsigned m=0;for(unsigned i=0;i<SF_MAX_CPUS;i++)if(__atomic_load_n(&cpus[i].online,__ATOMIC_ACQUIRE))m|=1u<<i;return m?m:1u;}
 /* 只启用固定交付、物理目标的 IPI；ICR 忙时自旋等待。 */
 static void lapic_send(uint32_t id,uint32_t low){if(!(lapic_read(LAPIC_SVR)&0x100))return;while(lapic_read(LAPIC_ICR_LOW)&(1u<<12))__asm__ volatile("pause");lapic_write(LAPIC_ICR_HIGH,id<<24);lapic_write(LAPIC_ICR_LOW,low);}
 static void lapic_broadcast(uint32_t vector){uint32_t low=vector|(3u<<18);while(lapic_read(LAPIC_ICR_LOW)&(1u<<12))__asm__ volatile("pause");lapic_write(LAPIC_ICR_LOW,low);}

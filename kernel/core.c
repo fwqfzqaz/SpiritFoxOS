@@ -5,8 +5,15 @@
  * 内核不解析路径/ELF/CBOR/包格式，只提供内存、IPC、设备与 ACPI/VT-d 机制。 */
 Task tasks[SF_MAX_THREADS];int cpu_currents[SF_MAX_CPUS];KernelLock kernel_lock;uint64_t ticks;
 static uint64_t cpu_window_end;
-/* 每 CPU 就绪表：1024 槽不能放在 16 KiB 内核栈上；调度时持内核锁，按 CPU 分开。 */
+/* 每 CPU 运行队列：位图记录本核待运行的线程槽，count 用于唤醒选核与迁移。
+ * 1024 槽不能放在 16 KiB 内核栈上；调度时持内核锁，按 CPU 分开维护。 */
+#define RQ_WORDS (SF_MAX_THREADS/64)
+typedef struct {uint64_t bits[RQ_WORDS];uint32_t count;} RunQueue;
+static RunQueue runqueues[SF_MAX_CPUS];
+/* 候选表：把本核队列的位图压缩成稠密数组交给策略函数；sched_slots 记录
+ * 候选下标回任务槽，策略本身仍只看到 0..count-1 的数组。 */
 static SfSchedEntry sched_entries[SF_MAX_CPUS][SF_MAX_THREADS];
+static uint16_t sched_slots[SF_MAX_CPUS][SF_MAX_THREADS];
 static uint32_t next_pid=1;static uint64_t bundle_phys,bundle_bytes,boot_cr3;
 /* Framebuffer：固件提供的显示内存，经 PID1 授权后可被单一客户端映射。 */
 static uint64_t fb_physical,fb_bytes,fb_width,fb_height,fb_pitch;
@@ -70,6 +77,7 @@ static int task_new_validated(const SfLoadPlan*p,Task*parent,int bootstrap,uint3
  for(unsigned i=0;i<32;i++)t->caps[i].endpoint=0;t->pid=(uint32_t)pid;t->state=T_EMPTY;t->device_io=0;t->device_bdf=0;t->device_fault=0;t->device_modern=0;t->device_kind=0;t->device_slot=UINT32_MAX;t->irq_waiting=0;t->platform_rtc=0;
  t->priority=SF_PRIORITY_DEFAULT;t->cap_limit=SF_CAP_LIMIT_MAX;t->page_limit=pages;t->page_count=0;t->ready_since=ticks;
  t->tid=1;t->main=1;t->main_slot=(uint32_t)slot;t->thread_slot=0;t->cpu=-1;
+ t->affinity=SF_CPU_AFFINITY_ALL;t->rq_cpu=-1;
  t->thread_limit=SF_THREAD_LIMIT_MAX;t->thread_count=1;t->thread_slots=1;t->next_tid=1;t->cpu_budget=0;t->cpu_used=0;
  t->compat_handler=0;t->compat_frame=0;t->compat_nested=0;t->compat_flags=0;
  t->fs_base=0;t->compat_stack=0;t->clear_tid=0;t->wait_futex=0;
@@ -90,7 +98,9 @@ static int task_new_validated(const SfLoadPlan*p,Task*parent,int bootstrap,uint3
  if(bootstrap||p->grant_bundle){for(uint64_t off=0;off<bundle_bytes;off+=4096)if(space_map(t,SF_BUNDLE+off,bundle_phys+off,1))goto fail;args->bundle=SF_BUNDLE;args->bundle_bytes=bundle_bytes;}
  if(parent){int h;if(p->grant_manager){h=ipc_grant(parent,t,p->grant_manager,RIGHT_SEND);if(h<0)goto fail;args->manager=h;}if(p->grant_service){if(p->service_rights&~7)goto fail;h=ipc_grant(parent,t,p->grant_service,p->service_rights);if(h<0)goto fail;args->service=h;}}
  if(p->grant_device){int r=device_grant(t,p->grant_device,p->device_rights,args);if(r){result=r;goto fail;}}
- t->frame=(Frame*)(t->kstack+sizeof(t->kstack)-sizeof(Frame));memset(t->frame,0,sizeof(Frame));t->frame->rip=image_base+p->entry;t->frame->cs=0x1b;t->frame->ss=0x23;t->frame->rflags=0x202;t->frame->rsp=SF_STACK-8;t->frame->rdi=SF_ARGS;t->frame->rsi=args->size;t->ready_since=ticks;t->state=T_READY;t->exit_status=0;
+ t->frame=(Frame*)(t->kstack+sizeof(t->kstack)-sizeof(Frame));memset(t->frame,0,sizeof(Frame));t->frame->rip=image_base+p->entry;t->frame->cs=0x1b;t->frame->ss=0x23;t->frame->rflags=0x202;t->frame->rsp=SF_STACK-8;t->frame->rdi=SF_ARGS;t->frame->rsi=args->size;t->ready_since=ticks;t->state=T_READY;t->exit_status=0;sched_enqueue(t);
+ /* 新任务可能落到空闲核的队列上，立即发 IPI 让该核进入调度；引导阶段 AP 尚未启动。 */
+ if(!bootstrap)smp_preempt_all();
  if(bootstrap){serial("[CAP] bootstrap CR3=");hex(t->cr3);serial("\n");}
  return t->pid;
 fail: device_release(t);ipc_cleanup(t);pages_free(t->pid);device_forget(t);t->state=T_DEAD;t->exit_status=result;return result;
@@ -111,7 +121,7 @@ static void spawn_grant_clear(void){
  * 最后遗忘设备绑定；exit_status 供父任务通过 SYS_TASK_STATUS 观测。 */
 void task_dead(Task*t,int status){/* 先撤销共享内存引用，再归还页池，避免他进程 PTE 指向已回收页。 */
  if(spawn_grant.target==t->pid)spawn_grant_clear();
- shm_release_pid(t->pid);device_release(t);ipc_cleanup(t);t->state=T_DEAD;t->exit_status=status;t->cpu=-1;
+ shm_release_pid(t->pid);device_release(t);ipc_cleanup(t);sched_dequeue(t);t->state=T_DEAD;t->exit_status=status;t->cpu=-1;
 #ifndef SF_HOST_TEST
  int ci=(int)cpu_index();if(cpu_currents[ci]>=0&&tasks[cpu_currents[ci]].pid==t->pid)__asm__ volatile("mov %0,%%cr3"::"r"(boot_cr3):"memory");
 #endif
@@ -124,7 +134,7 @@ static void thread_exit(Task*t,int status){
  if(t->clear_tid&&user_range(t,t->clear_tid,4,1)){uint32_t zero=0;if(!copy_out(t,t->clear_tid,&zero,4))futex_wake(t->pid,t->clear_tid,1);}
  space_unmap_range(t,thread_stack(t),SF_THREAD_STACK_BYTES);
  if(t->compat_frame)space_unmap_range(t,t->compat_frame,SF_PAGE);
- t->state=T_DEAD;t->exit_status=status;t->cpu=-1;
+ t->state=T_DEAD;t->exit_status=status;t->cpu=-1;sched_dequeue(t);
  if(m->thread_count)m->thread_count--;
  m->thread_slots&=~(1u<<t->thread_slot);
 }
@@ -140,7 +150,7 @@ static void kill_process(uint32_t pid,int status){
  static Task*kill_list[SF_MAX_THREADS];unsigned nk=0;
  for(unsigned i=0;i<SF_MAX_THREADS;i++){
   Task*x=&tasks[i];if(x->pid!=pid||x->state==T_EMPTY||x->state==T_DEAD)continue;
-  x->state=T_DEAD;x->exit_status=status;
+  x->state=T_DEAD;x->exit_status=status;sched_dequeue(x);
   if(x->cpu==ci){x->cpu=-1;continue;}
   kill_list[nk++]=x;
  }
@@ -162,9 +172,72 @@ int task_schedulable(const Task*t){
  return m->cpu_budget==0||m->cpu_used<m->cpu_budget;
 }
 void task_kill(uint32_t pid,int status){kill_process(pid,status);}
-void task_wake(Task*t){t->state=T_READY;t->wait_futex=0;t->wait_deadline=0;t->ready_since=ticks;smp_preempt_all();}
+void task_wake(Task*t){t->state=T_READY;t->wait_futex=0;t->wait_deadline=0;t->ready_since=ticks;sched_enqueue(t);smp_preempt_all();}
 void cpu_account(void){int c=cpu_currents[cpu_index()];if(c<0)return;Task*m=task_main(&tasks[c]);if(m->cpu_budget&&m->cpu_used<UINT64_MAX)m->cpu_used++;}
 void cpu_window_reset(void){if(ticks<cpu_window_end)return;for(unsigned i=0;i<SF_MAX_THREADS;i++)if(tasks[i].main)tasks[i].cpu_used=0;cpu_window_end=ticks+SF_CPU_WINDOW_TICKS;}
+/* 在线 CPU 掩码：调度入队/迁移只考虑真正上线的核。 */
+static unsigned online_mask(void){return smp_online_mask();}
+static void rq_push(Task*t,unsigned cpu){
+ if(t->rq_cpu>=0)return;
+ unsigned slot=(unsigned)(t-tasks);
+ runqueues[cpu].bits[slot/64]|=1ull<<(slot%64);runqueues[cpu].count++;t->rq_cpu=(int32_t)cpu;
+}
+static void rq_pull(Task*t){
+ int cpu=t->rq_cpu;t->rq_cpu=-1;
+ if(cpu<0||cpu>=SF_MAX_CPUS)return;
+ unsigned slot=(unsigned)(t-tasks);uint64_t mask=1ull<<(slot%64);
+ if(runqueues[cpu].bits[slot/64]&mask){runqueues[cpu].bits[slot/64]&=~mask;if(runqueues[cpu].count)runqueues[cpu].count--;}
+}
+void sched_dequeue(Task*t){rq_pull(t);}
+/* 唤醒/创建时选核：亲和掩码内在线队列最短的 CPU；无可用核则暂不排队。 */
+static unsigned rq_target_cpu(const Task*t){
+ unsigned mask=t->affinity&online_mask();if(!mask)return SF_MAX_CPUS;
+ unsigned best=SF_MAX_CPUS;uint32_t load=UINT32_MAX;
+ for(unsigned i=0;i<SF_MAX_CPUS;i++)if(mask&(1u<<i)){uint32_t n=runqueues[i].count;if(n<load){load=n;best=i;}}
+ return best;
+}
+void sched_enqueue(Task*t){
+ if(t->state!=T_READY||t->cpu>=0||t->rq_cpu>=0)return;
+ unsigned cpu=rq_target_cpu(t);if(cpu<SF_MAX_CPUS)rq_push(t,cpu);
+}
+/* 启动期清空：所有任务槽未排队、所有 CPU 队列为空。 */
+void sched_reset(void){
+ for(unsigned i=0;i<SF_MAX_CPUS;i++)memset(&runqueues[i],0,sizeof(runqueues[i]));
+ for(unsigned i=0;i<SF_MAX_THREADS;i++)tasks[i].rq_cpu=-1;
+}
+/* 把本核队列压缩成候选数组；prev 在候选中的位置是策略的环形起点。
+ * 状态已不是 READY/已在别核运行/亲和不含本核的槽位顺手出队自愈。 */
+static unsigned rq_collect(unsigned cpu,int*prev_pos,int prev){
+ SfSchedEntry*e=sched_entries[cpu];uint16_t*s=sched_slots[cpu];unsigned n=0;*prev_pos=-1;
+ for(unsigned w=0;w<RQ_WORDS;w++){
+  uint64_t bits=runqueues[cpu].bits[w];
+  while(bits){
+   unsigned b=__builtin_ctzll(bits);bits&=bits-1;unsigned slot=w*64+b;Task*t=&tasks[slot];
+   if(t->state!=T_READY||t->cpu>=0||!(t->affinity&(1u<<cpu))){
+    rq_pull(t);if(t->state==T_READY&&t->cpu<0)sched_enqueue(t);continue;
+   }
+   if(n>=SF_MAX_THREADS)break;
+   e[n]=(SfSchedEntry){t->ready_since,t->priority,(uint32_t)task_schedulable(t)};
+   s[n]=(uint16_t)slot;if((int)slot==prev)*prev_pos=(int)n;n++;
+  }
+ }
+ return n;
+}
+/* 本核空闲时从最长的其他在线队列迁移一个亲和允许本核的就绪任务。 */
+static int rq_steal(unsigned cpu){
+ unsigned online=online_mask(),best=SF_MAX_CPUS;uint32_t load=0;
+ for(unsigned i=0;i<SF_MAX_CPUS;i++)if(i!=cpu&&(online&(1u<<i))&&runqueues[i].count>load){load=runqueues[i].count;best=i;}
+ if(best==SF_MAX_CPUS)return 0;
+ for(unsigned w=0;w<RQ_WORDS;w++){
+  uint64_t bits=runqueues[best].bits[w];
+  while(bits){
+   unsigned b=__builtin_ctzll(bits);bits&=bits-1;Task*t=&tasks[w*64+b];
+   if(t->state!=T_READY||t->cpu>=0||!(t->affinity&(1u<<cpu))||!task_schedulable(t))continue;
+   rq_pull(t);rq_push(t,cpu);return 1;
+  }
+ }
+ return 0;
+}
 #ifndef SF_HOST_TEST
 /* 每 CPU 空闲栈：空闲等待不能继续使用刚被换出任务的内核栈，否则该任务
  * 被其他 CPU 调度后两个 CPU 会复用同一 16KB 栈并互相覆盖中断帧。 */
@@ -173,28 +246,37 @@ void idle_loop(void){
  for(;;){__asm__ volatile("sti; hlt; cli":::"memory");kernel_lock_acquire();Frame*f=schedule();kernel_lock_release();arch_enter(f);}
 }
 #endif
-/* 调度入口：构建就绪表并调用 sf_sched_pick（Rust 实现）挑选下一任务，
- * 校验返回栈指针规范后经 arch_task 切换上下文。运行中的任务不累计等待
- * 老化时间（计时起点在唤醒时重置）；无就绪任务时切到空闲栈后释放全局锁。 */
+/* 调度入口：从本 CPU 运行队列取候选（必要时从其他核迁移），调用
+ * sf_sched_pick（Rust 实现）挑选下一任务，校验返回栈指针规范后经 arch_task
+ * 切换上下文。被换出的就绪任务重新入队并重置等待起点；本核无候选时切到
+ * 空闲栈后释放全局锁。 */
 Frame *schedule(void){
  int ci=(int)cpu_index(),prev=cpu_currents[ci];
- if(prev>=0){Task*cur=&tasks[prev];if(cur->state==T_READY)cur->ready_since=ticks;cur->cpu=-1;}
- for(;;){SfSchedEntry*entries=sched_entries[ci];
-  for(unsigned j=0;j<SF_MAX_THREADS;j++)entries[j]=(SfSchedEntry){tasks[j].ready_since,tasks[j].priority,(uint32_t)task_schedulable(&tasks[j])};
-  int i=sf_sched_pick(entries,SF_MAX_THREADS,prev,ticks);if(i>=0){
-   Task*t=&tasks[i];uint64_t rsp=t->frame->rsp;
+ if(prev>=0){
+  Task*cur=&tasks[prev];
+  if(cur->state==T_READY){cur->ready_since=ticks;cur->cpu=-1;sched_enqueue(cur);}
+  else cur->cpu=-1;
+ }
+ for(;;){int prev_pos=-1;unsigned n=rq_collect((unsigned)ci,&prev_pos,prev);
+  if(!n&&rq_steal((unsigned)ci)){prev_pos=-1;n=rq_collect((unsigned)ci,&prev_pos,-1);}
+  if(n){int k=sf_sched_pick(sched_entries[ci],n,prev_pos,ticks);if(k>=0){
+   unsigned i=sched_slots[ci][k];Task*t=&tasks[i];uint64_t rsp=t->frame->rsp;
    /* An arbitrary ring-3 RSP can make IRET fault in ring 0. Validate before
     * returning, independently of the emulator's IRET canonicality checks. */
    if(rsp>=0x0000800000000000ull&&rsp<0xffff800000000000ull){
+    rq_pull(t);
     if(t->pid==1)panic("initial task return frame");
     if(t->main)kill_process(t->pid,-113);else thread_exit(t,-113);
     cpu_currents[ci]=-1;prev=-1;continue;
    }
-   cpu_currents[ci]=i;t->cpu=ci;t->ready_since=ticks;arch_task(t);return t->frame;}
+   rq_pull(t);cpu_currents[ci]=i;t->cpu=ci;t->ready_since=ticks;arch_task(t);return t->frame;}}
   cpu_currents[ci]=-1;
 #ifndef SF_HOST_TEST
-  enter_idle((uint64_t)idle_stacks[ci]+sizeof(idle_stacks[ci]),prev>=0?&tasks[prev].cpu:0,space_ap_cr3());
+  /* prev 的 cpu 归属已在换出时清空并入队；这里不能再传指针，否则可能把
+   * 已被其他核重新调度并置位的 cpu 覆盖成 -1。 */
+  enter_idle((uint64_t)idle_stacks[ci]+sizeof(idle_stacks[ci]),0,space_ap_cr3());
 #else
+  /* 宿主用例没有空闲栈：显式让出后重新取候选（用例不会走到空就绪集）。 */
   kernel_lock_release();__asm__ volatile("sti; hlt; cli");kernel_lock_acquire();prev=-1;
 #endif
  }
@@ -315,6 +397,19 @@ static long syscall(Frame*f){Task*t=&tasks[current];uint64_t a=f->rdi,b=f->rsi,c
   if(c==SF_LIMIT_SET){/* 0 表示不限，等价于抬高上限，不因已用大于 0 而拒绝。 */if(b&&x->cpu_used>b)return SF_BUSY;x->cpu_budget=(uint32_t)b;}
   return x->cpu_budget;
  }
+ case SYS_TASK_AFFINITY:{
+  if(t->pid!=1)return SF_DENIED;
+  if(!a||a>INT32_MAX||(c!=SF_LIMIT_QUERY&&c!=SF_LIMIT_SET)||b>SF_CPU_AFFINITY_ALL||(c==SF_LIMIT_QUERY&&b))return SF_INVALID;
+  /* 掩码必须能落到至少一个在线核上，否则任务将永远无法被调度。 */
+  if(c==SF_LIMIT_SET&&!(b&online_mask()))return SF_INVALID;
+  Task*x=pid_main(a,1);if(!x)return SF_NOT_FOUND;
+  if(c==SF_LIMIT_SET)for(unsigned i=0;i<SF_MAX_THREADS;i++){
+   Task*y=&tasks[i];if(y->pid!=a||y->state==T_EMPTY||y->state==T_DEAD)continue;
+   y->affinity=(uint32_t)b;if(y->rq_cpu>=0){rq_pull(y);sched_enqueue(y);}
+  }
+  if(c==SF_LIMIT_SET)smp_preempt_all();
+  return (long)x->affinity;
+ }
  case SYS_THREAD_CREATE:{
   if(b||c)return SF_INVALID;uint32_t size;if(copy_in(t,&size,a,sizeof(size)))return SF_DENIED;
   if(size!=24&&size!=sizeof(SfThreadRequest))return SF_INVALID;
@@ -335,6 +430,7 @@ static long syscall(Frame*f){Task*t=&tasks[current];uint64_t a=f->rdi,b=f->rsi,c
   n->pid=m->pid;n->cr3=m->cr3;n->state=T_EMPTY;n->wait_endpoint=0;n->recv_buffer=0;n->wait_deadline=0;n->frame=0;n->exit_status=0;n->device_io=0;n->device_bdf=0;n->device_fault=0;n->device_modern=0;n->device_kind=0;n->device_slot=UINT32_MAX;n->irq_waiting=0;
   n->priority=m->priority;n->cap_limit=0;n->page_limit=0;n->page_count=0;
   n->tid=++m->next_tid;n->main=0;n->main_slot=m->main_slot;n->thread_slot=ts;n->cpu=-1;
+  n->affinity=m->affinity;n->rq_cpu=-1;
   n->thread_limit=n->thread_count=n->thread_slots=n->next_tid=n->cpu_budget=0;n->cpu_used=0;n->ready_since=ticks;
   n->compat_handler=0;n->compat_frame=0;n->compat_nested=0;n->compat_flags=0;
   n->compat_stack=0;n->clear_tid=r.clear_tid;n->wait_futex=0;
@@ -419,7 +515,7 @@ static long syscall(Frame*f){Task*t=&tasks[current];uint64_t a=f->rdi,b=f->rsi,c
  case SYS_DMA_STATUS:{if(t->pid!=1)return SF_DENIED;if(b!=sizeof(SfDmaStatus))return SF_INVALID;SfDmaStatus status;device_status(&status);return copy_out(t,a,&status,sizeof(status));}
  case SYS_IRQ_ACQUIRE:return device_irq_acquire(t);
  case SYS_IRQ_RELEASE:return device_irq_release(t);
- case SYS_IRQ_WAIT:{int r=device_irq_wait(t,(uint32_t)a);if(r==SF_WOULD_BLOCK){t->state=T_BLOCKED;return 0;}return r;}
+ case SYS_IRQ_WAIT:{int r=device_irq_wait(t,(uint32_t)a);if(r==SF_WOULD_BLOCK){sched_dequeue(t);t->state=T_BLOCKED;return 0;}return r;}
  /* PID1 把显示内存的使用权授予单个合成器进程。 */
  case SYS_FB_GRANT:{
   if(t->pid!=1||b!=0||c!=0)return SF_DENIED;
@@ -464,7 +560,7 @@ static long syscall(Frame*f){Task*t=&tasks[current];uint64_t a=f->rdi,b=f->rsi,c
   if(value!=(int32_t)c)return SF_WOULD_BLOCK;
   uint64_t deadline=f->r10;
   if(deadline&&ticks*10000000ull>=deadline)return SF_TIMEOUT;
-  t->state=T_BLOCKED;t->wait_futex=a;t->wait_deadline=deadline;t->wait_endpoint=0;t->recv_buffer=0;
+  sched_dequeue(t);t->state=T_BLOCKED;t->wait_futex=a;t->wait_deadline=deadline;t->wait_endpoint=0;t->recv_buffer=0;
   return SF_OK;
  }
  /* 兼容描述符由启动 stub 经普通 int 0x80 注册；返回只能由 dispatch 在
@@ -574,6 +670,7 @@ static void build_init_plan(SfBootInfo*b,SfLoadPlan*p){
 void kernel_main(SfBootInfo*b){
  __asm__ volatile("mov %%cr3,%0":"=r"(boot_cr3));
  for(unsigned i=0;i<SF_MAX_CPUS;i++)cpu_currents[i]=-1;
+ sched_reset();
  /* 真机通常没有串口：先把固件 framebuffer 接成文本控制台，后续所有
   * serial()/panic 输出会同时显示在屏幕上。 */
  if((uint64_t)b<0x40000000ull&&b->magic==0x5f1f0f05)console_fb_init(b->framebuffer_base,b->framebuffer_size,b->width,b->height,b->pitch,b->bpp);

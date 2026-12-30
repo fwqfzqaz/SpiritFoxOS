@@ -194,6 +194,7 @@ long ipc_syscall(uint64_t call,uint64_t a,uint64_t b,uint64_t c){
    copied(&receive_bytes,sizeof(*m));e->head=(e->head+1)%8;e->count--;return sender;
   }
   if(c&&ticks*10000000ull>=c)return SF_TIMEOUT;
+  /* 阻塞方必为当前运行线程（未在运行队列中），无需额外出队。 */
   t->state=T_BLOCKED;t->wait_endpoint=x->endpoint;t->recv_buffer=b;t->wait_deadline=c;return 0;
  }
  return SF_INVALID;

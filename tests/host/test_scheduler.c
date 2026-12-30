@@ -4,11 +4,12 @@
 static Frame frames[SF_MAX_THREADS];
 static void ready(unsigned count){
  reset(100);ticks=0;core_allow_schedule=1;core_last_arch=0;
- for(unsigned i=0;i<count;i++){tasks[i].pid=i+1;tasks[i].state=T_READY;tasks[i].main=1;tasks[i].main_slot=i;tasks[i].tid=1;tasks[i].cpu=-1;tasks[i].thread_limit=SF_THREAD_LIMIT_MAX;tasks[i].thread_count=1;tasks[i].thread_slots=1;tasks[i].next_tid=1;tasks[i].priority=SF_PRIORITY_DEFAULT;
-  memset(&frames[i],0,sizeof(frames[i]));frames[i].rsp=SF_STACK-8;tasks[i].frame=&frames[i];}
+ for(unsigned i=0;i<count;i++){tasks[i].pid=i+1;tasks[i].state=T_READY;tasks[i].main=1;tasks[i].main_slot=i;tasks[i].tid=1;tasks[i].cpu=-1;tasks[i].affinity=SF_CPU_AFFINITY_ALL;tasks[i].thread_limit=SF_THREAD_LIMIT_MAX;tasks[i].thread_count=1;tasks[i].thread_slots=1;tasks[i].next_tid=1;tasks[i].priority=SF_PRIORITY_DEFAULT;
+  memset(&frames[i],0,sizeof(frames[i]));frames[i].rsp=SF_STACK-8;tasks[i].frame=&frames[i];sched_enqueue(&tasks[i]);}
  current=(int)count-1;
 }
 static long control(uint64_t pid,uint64_t level,uint64_t op){Frame f={0};f.rax=SYS_TASK_PRIORITY;f.rdi=pid;f.rsi=level;f.rdx=op;return syscall(&f);}
+static long affinity(uint64_t pid,uint64_t mask,uint64_t op){Frame f={0};f.rax=SYS_TASK_AFFINITY;f.rdi=pid;f.rsi=mask;f.rdx=op;return syscall(&f);}
 int main(void){
  SfSchedEntry entries[SF_MAX_THREADS+1]={0},copy[SF_MAX_THREADS+1];
  CHECK(sf_sched_pick(0,1,-1,0)==-1&&sf_sched_pick(entries,0,-1,0)==-1);
@@ -47,6 +48,37 @@ int main(void){
  reset(7);ticks=123;tasks[1].state=T_DEAD;tasks[1].priority=3;tasks[1].ready_since=UINT64_MAX;SfLoadPlan p=plan();
  CHECK(task_new(&p,0)==7&&tasks[1].priority==SF_PRIORITY_DEFAULT&&tasks[1].ready_since==123);
  reset(9);ticks=77;core_map_tick_step=1;CHECK(task_new(&p,0)==9&&ticks>77&&tasks[1].ready_since==ticks);
+ /* K1.1：每 CPU 运行队列的入队/出队与亲和门禁。 */
+ ready(4);
+ CHECK(runqueues[0].count==4&&tasks[0].rq_cpu==0&&tasks[3].rq_cpu==0);
+ sched_dequeue(&tasks[1]);CHECK(runqueues[0].count==3&&tasks[1].rq_cpu==-1);
+ sched_dequeue(&tasks[1]);CHECK(runqueues[0].count==3);
+ tasks[1].affinity=0;sched_enqueue(&tasks[1]);CHECK(tasks[1].rq_cpu==-1&&runqueues[0].count==3);
+ tasks[1].affinity=SF_CPU_AFFINITY_ALL;sched_enqueue(&tasks[1]);CHECK(runqueues[0].count==4);
+ /* 选中的任务离开队列，被换出的就绪任务回到队列。 */
+ ticks=0;CHECK(schedule()==&frames[0]&&tasks[0].rq_cpu==-1&&runqueues[0].count==3);
+ /* 双核模拟：按队列长度选核、空闲核迁移、亲和不允许则不迁移。 */
+ ready(3);sf_host_online_cpus=2;
+ CHECK(rq_target_cpu(&tasks[0])==1&&rq_steal(1)==1&&runqueues[0].count==2&&runqueues[1].count==1);
+ for(unsigned i=0;i<3;i++)tasks[i].affinity=2;
+ CHECK(rq_steal(0)==0&&runqueues[1].count==1);
+ /* 新任务按最短队列落到不同核，默认亲和覆盖全部 CPU。 */
+ reset(7);sf_host_online_cpus=2;ticks=0;
+ CHECK(task_new(&p,0)==7&&task_new(&p,0)==8&&tasks[1].affinity==SF_CPU_AFFINITY_ALL&&
+       tasks[1].rq_cpu==0&&tasks[2].rq_cpu==1);
+ /* 亲和系统调用：查询/设置/重排队/门禁。 */
+ ready(3);current=0;
+ CHECK(affinity(2,0,SF_LIMIT_QUERY)==(long)SF_CPU_AFFINITY_ALL);
+ CHECK(affinity(2,1,SF_LIMIT_SET)==1&&tasks[1].affinity==1&&tasks[2].affinity==SF_CPU_AFFINITY_ALL);
+ CHECK(affinity(2,1,SF_LIMIT_QUERY)==SF_INVALID&&affinity(2,0,SF_LIMIT_SET)==SF_INVALID);
+ CHECK(affinity(2,SF_CPU_AFFINITY_ALL+1,SF_LIMIT_SET)==SF_INVALID&&affinity(2,2,SF_LIMIT_SET)==SF_INVALID);
+ CHECK(affinity(2,0,3)==SF_INVALID&&affinity(99,0,SF_LIMIT_QUERY)==SF_NOT_FOUND);
+ current=1;CHECK(affinity(2,0,SF_LIMIT_QUERY)==SF_DENIED);
+ ready(3);current=0;sf_host_online_cpus=2;
+ CHECK(affinity(2,2,SF_LIMIT_SET)==2&&tasks[1].rq_cpu==1&&runqueues[0].count==2&&runqueues[1].count==1);
+ /* 终止正在排队的进程会同步清掉队列位。 */
+ ready(3);kill_process(2,0);
+ CHECK(tasks[1].state==T_DEAD&&tasks[1].rq_cpu==-1&&runqueues[0].count==2);
  /* Selection bound, with all 2..12 tasks continuously ready. This advances
   * one timer tick per actual dispatch, independently of syscall traffic. */
  uint32_t seed=0x591ac7u;unsigned longest=0;
@@ -61,5 +93,5 @@ int main(void){
   }
   for(unsigned i=0;i<count;i++)CHECK(runs[i]>0);
  }
- printf("SCHEDULER PASS: %u checks; actual selection/configuration, 1000 ready-set traces, maximum observed dispatch gap %u ticks, aliases/authority/reuse and bad return frame\n",checks,longest);return 0;
+ printf("SCHEDULER PASS: %u checks; actual selection/configuration, per-CPU runqueues %u words, affinity/migration, 1000 ready-set traces, maximum observed dispatch gap %u ticks, aliases/authority/reuse and bad return frame\n",checks,(unsigned)RQ_WORDS,longest);return 0;
 }
