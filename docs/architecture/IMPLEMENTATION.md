@@ -101,6 +101,28 @@ OP_STAT(23)提供32字节句柄元数据，报告当前类型、描述模式、�
 
 新增有界图形纵向切片：`kernel_main` 保存并校验固件 framebuffer（4 KiB 对齐、≤32 MiB、pitch*height 不越界），非法则视为无图形。ABI 追加 `SF_FB=0x70000000`、`SfFbInfo`（32 字节）、`SYS_FB_GRANT(32)` 与 `SYS_FB_MAP(33)`；仅 PID 1 可授权单一目标 PID，被授权进程再经 `space_map_fb` 逐页映射为 RW+NX+缓存禁用（不置 MMIO 标记，不占私有数据页）。新增 ring-3 `sf-wm.sfmod`（`org.spiritfox.wm`，无额外能力）与纯 C 布局核心 `services/tiling.c`：4 工作区 × 16 列 × 8 窗口、列内纵向堆叠、列宽/窗口高度千分比、水平滚动、consume/expel 与焦点夹紧，全部固定数组无堆。合成器绘制 32px 上栏/列/窗口/焦点环并输出 `WM: fb=... checksum=...` 状态行；`sf-init` 新增 root 命令 `gui`，经现有模块生命周期启动合成器、`SYS_FB_GRANT` 授权、把串口字节以 `OP_WM_INPUT` 作为 SFK 文本输入转发，`Ctrl-]` 发送 `OP_WM_STOP` 并回收，期间继续驱动既有服务监督。指针报文、加速和屏幕坐标在 `sf-init.sfmod` 处理，`sf-wm` 继续消费 `OP_WM_POINTER` 快照。USB 主机控制器和 HID 运行在 `sf-usb.sfmod`，模块通过私有能力 IPC 发送输入。PID 1 可选择通用 PCI BAR0 授权，内核按实际 BAR 大小映射至多 64 KiB，拒绝与固件保留内存和核心 MMIO 重叠，继续独立授权 DMA。新增宿主测试 `test_tiling` 与 QEMU `qemu_gui_test.py`（`-display none -vga std`，通过 QMP 注入 PS/2 位移与左键，断言上栏/搜索/工作区操作、旧快捷键失效与至少两个不同的 framebuffer 校验和，退出后 shell 可用）。既有串口/VNC 路径与 ABI 编号不变，详见 GRAPHICS.md。
 
+## 模块接口纪律
+
+规范见[内核—模块接口契约](MODULE_INTERFACE.md)。本节的结论只有一句：**内核向模块提供的唯一调用通道是 `include/sf.h` + `include/libsf.h`，模块源码中出现通道之外的调用即视为缺陷。**
+
+当前事实：
+
+- 内核公开 59 个 `SYS_*`（编号 0–58），全部在 `kernel/core.c` 的 `syscall()` 与 `kernel/ipc.c` 的 `ipc_syscall()` 中实现；模块侧统一经 `int $0x80` 进入，`libsf.h` 的 `sf_sys` 是唯一原语。
+- `services/` 中直接写 `sf_sys(SYS_*)` 的调用点有 323 处，具名包装只覆盖其中一部分。这属于接口易用性缺口（契约 G2），不改变"经由唯一入口"的判定。
+- `libsf.h` 只有三参数原语，而 `SYS_FUTEX` 的 `WAIT` 需要 `r10` 传截止时间（契约 G1）。这是当前唯一的"接口不完整导致裸调用"实例。
+
+已知裸调用与例外（逐项判定，不得扩散）：
+
+| 位置 | 形式 | 判定 | 处置 |
+| --- | --- | --- | --- |
+| `services/program.c` 容量压测 | 内联汇编 `int $0x80` 调 `SYS_FUTEX` | 违规，根因是 G1 | K3.5 补 `r10` 封装后改为封装调用 |
+| `services/program.c` `ROLE==13` | 非法 `rsp` 后 `int $0x80` | 自检负例，例外 | 仅保留在自检角色 |
+| `services/start.S` | 入口跳板的退出调用 | 进程入口汇编，例外 | 仅用于 `_sf_start` 返回后的退出 |
+| `services/init_shell.c` | 字节数组生成含 `int $0x80` 的子进程映像 | 压测生成代码，例外 | K3.1 后用真实模块替代 |
+| `services/linux_compat.c` | `int $0x81` 兼容上行 | 可选轨道独立入口，例外 | 不属于模块 ABI，不扩用 |
+
+复查命令：`grep -rn 'int \$0x80\|int \$0x81' services apps include`。K3 完成时，除上表例外外应无输出。
+
 ## 失败语义目录（R8）
 
 架构不变量要求每个接口有上限、错误码与回收路径。下表由

@@ -26,6 +26,7 @@
 
 - [系统分层与运行模型](architecture/OVERVIEW.md)：极简内核、模块职责、SFK 运行路径与当前硬上限。
 - [实现边界与 ABI](architecture/IMPLEMENTATION.md)：当前实现、限制与未完成项。
+- [内核—模块接口契约](architecture/MODULE_INTERFACE.md)：唯一调用通道、系统调用清单、裸调用禁令、接口缺口与扩展流程。
 - [与 Linux 的关系与差异](architecture/LINUX-RELATIONSHIP.md)：架构、ABI、文件系统与兼容层的对比，说明本项目不是 Linux 分支。
 - [任务、线程、调度与资源配额](architecture/SCHEDULING.md)：任务/线程选择、SMP、CPU 时间预算、x87/MMX/SSE 上下文隔离、私有池页面配额。
 - [IPC 容量、撤回与计量](architecture/IPC.md)：每任务句柄上限、排队发送撤回、复制字节统计。

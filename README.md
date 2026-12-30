@@ -57,6 +57,8 @@ flowchart TB
   I --> APP["签名应用<br/>.sfk + sf-libsf"]
 ```
 
+**接口纪律**：内核只通过 `include/sf.h` + `include/libsf.h` 一份接口向模块提供机制；模块只能使用这份接口，不得裸调用系统调用指令，也不得引用内核内部结构。规范、系统调用清单与当前缺口见[内核—模块接口契约](docs/architecture/MODULE_INTERFACE.md)。
+
 <!-- BEGIN GENERATED:limits -->
 <!-- 由 `python3 tools/docs_facts.py --write` 生成；来源：tests/host/limits_probe.c、tools/build.py、tools/package/sfpack.py、abi/x86_64-current.json。请勿手改。 -->
 | 事实 | 当前值 |
