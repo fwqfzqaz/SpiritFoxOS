@@ -23,6 +23,9 @@
 #define LAPIC_TIMER_DIVIDE 0x3e0
 #define LAPIC_SPURIOUS 255
 #define TRAMPOLINE 0x8000
+_Static_assert(TRAMPOLINE+SF_FRAME_BYTES<=SF_LOW_MEMORY,"AP trampoline must stay below the allocator floor");
+/* 每个 AP 只写自己的 ready；BSP 最后一次发布准入位图，bit 0 恒置位。 */
+static unsigned ap_ready[SF_MAX_CPUS],boot_admitted;
 Cpu cpus[SF_MAX_CPUS];
 static uint8_t ap_stacks[SF_MAX_CPUS][16384] __attribute__((aligned(16)));
 void ap_entry_c(void) __attribute__((noreturn));
@@ -65,12 +68,19 @@ static void low_write(uint64_t at,const void*data,size_t n){
 }
 /* 当前 CPU 索引：GS_BASE 指向 Cpu 记录；早期未设置时按 BSP 处理。 */
 unsigned cpu_index(void){uint32_t lo,hi;__asm__ volatile("rdmsr":"=a"(lo),"=d"(hi):"c"(0xc0000101));uint64_t g=((uint64_t)hi<<32)|lo;return g?(unsigned)((Cpu*)g)->index:0;}
-unsigned smp_online(void){unsigned n=0;for(unsigned i=0;i<SF_MAX_CPUS;i++)if(__atomic_load_n(&cpus[i].online,__ATOMIC_ACQUIRE))n++;return n;}
-/* 在线 CPU 位图：调度入队/迁移只允许落在真正上线的核上，避免某个 AP
- * 启动失败后仍把任务排进死队列。 */
-unsigned smp_online_mask(void){unsigned m=0;for(unsigned i=0;i<SF_MAX_CPUS;i++)if(__atomic_load_n(&cpus[i].online,__ATOMIC_ACQUIRE))m|=1u<<i;return m?m:1u;}
-/* 只启用固定交付、物理目标的 IPI；ICR 忙时自旋等待。 */
-static void lapic_send(uint32_t id,uint32_t low){if(!(lapic_read(LAPIC_SVR)&0x100))return;while(lapic_read(LAPIC_ICR_LOW)&(1u<<12))__asm__ volatile("pause");lapic_write(LAPIC_ICR_HIGH,id<<24);lapic_write(LAPIC_ICR_LOW,low);}
+/* 引导期间只暴露 BSP；之后调度、TLB 和唤醒都用同一份最终集合。 */
+unsigned smp_online_mask(void){unsigned m=__atomic_load_n(&boot_admitted,__ATOMIC_ACQUIRE);return m?m:1u;}
+unsigned smp_online(void){unsigned n=0;for(unsigned m=smp_online_mask();m;m>>=1)n+=m&1u;return n;}
+/* 只限制启动 ICR 的交付等待，超时按该 AP 未获确认处理。运行期广播保持原策略。 */
+static int boot_icr_idle(void){
+ for(unsigned i=0;i<1000000u;i++){if(!(lapic_read(LAPIC_ICR_LOW)&(1u<<12)))return 1;__asm__ volatile("pause");}
+ return 0;
+}
+static int lapic_boot_send(uint32_t id,uint32_t low){
+ if(!(lapic_read(LAPIC_SVR)&0x100)||!boot_icr_idle())return 0;
+ lapic_write(LAPIC_ICR_HIGH,id<<24);lapic_write(LAPIC_ICR_LOW,low);
+ return boot_icr_idle();
+}
 static void lapic_broadcast(uint32_t vector){uint32_t low=vector|(3u<<18);while(lapic_read(LAPIC_ICR_LOW)&(1u<<12))__asm__ volatile("pause");lapic_write(LAPIC_ICR_LOW,low);}
 /* 初始化本核 LAPIC：软件使能、清 TPR/ESR、屏蔽定时器与非 PIC 通道；
  * BSP 的 LINT0 保持 ExtINT 以接收 8259，AP 屏蔽全部本地输入。 */
@@ -131,7 +141,7 @@ static int firmware_read(void*c,uint64_t address,void*dst,size_t bytes){
  for(uint64_t i=0;i<b->memory_map_entry_count;i++){BootMemory*m=&map[i];if((m->type!=9&&m->type!=10)||m->pages>UINT64_MAX/4096)continue;uint64_t n=m->pages*4096;if(address>=m->physical&&address-m->physical<n&&bytes<=n-(address-m->physical)){memcpy(dst,(void*)(uintptr_t)address,bytes);return 0;}}
  return 1;
 }
-static void start_ap(unsigned index,const Gdtr*gd){
+static int start_ap(unsigned index,const Gdtr*gd){
  cpus[index].boot_stack=(uint64_t)(ap_stacks[index]+sizeof(ap_stacks[index]));
  uint8_t image[sizeof(trampoline)];memcpy(image,trampoline,sizeof(image));
  *(uint32_t*)(image+0x10)=(uint32_t)space_ap_cr3();*(uint64_t*)(image+0x14)=(uint64_t)ap_entry_c;
@@ -139,13 +149,18 @@ static void start_ap(unsigned index,const Gdtr*gd){
  low_write(TRAMPOLINE,image,sizeof(image));
  /* INIT assert（交付模式 5+电平置位）；随后用 0x0500 撤销 INIT，
   * 不能再写 0x4400——那是交付模式 4 的 NMI，会在 AP 启动后立刻打崩它。 */
- lapic_send(cpus[index].apic_id,0x4500);delay_us(50000);
- lapic_send(cpus[index].apic_id,0x0500);delay_us(20000);
- lapic_send(cpus[index].apic_id,0x608);delay_us(20000);
- lapic_send(cpus[index].apic_id,0x608);delay_us(20000);
- /* 有界等待 AP 上线：成功路径通常在数十毫秒内完成。 */
+ if(!lapic_boot_send(cpus[index].apic_id,0x4500))return 0;
+ delay_us(50000);
+ if(!lapic_boot_send(cpus[index].apic_id,0x0500))return 0;
+ delay_us(20000);
+ for(unsigned n=0;n<2;n++){
+  if(!lapic_boot_send(cpus[index].apic_id,0x608))return 0;
+  delay_us(20000);
+ }
+ /* AP 已切到自己的栈且不再读取低页，才可重用 trampoline。 */
  uint64_t end=tsc()+1000000000ull;
- while(tsc()<end){if(__atomic_load_n(&cpus[index].online,__ATOMIC_ACQUIRE))return;__asm__ volatile("pause");}
+ while(tsc()<end){if(__atomic_load_n(&ap_ready[index],__ATOMIC_ACQUIRE))return 1;__asm__ volatile("pause");}
+ return 0;
 }
 /* SMP 启动：BSP 先建立自己的 Cpu 记录与 LAPIC，然后按 MADT 串行拉起 AP。
  * 每个 AP 各用独立启动栈；SIPI 前补丁 trampoline 的栈顶槽。 */
@@ -160,14 +175,18 @@ void smp_init(SfBootInfo*b){
   for(unsigned i=0;i<info.count&&count<SF_MAX_CPUS;i++)if(info.apic_ids[i]!=cpus[0].apic_id){cpus[count].index=count;cpus[count].apic_id=info.apic_ids[i];cpus[count].online=0;cpus[count].bsp=0;count++;}
  }
  Gdtr gd;__asm__ volatile("sgdt %0":"=m"(gd));
+ unsigned admitted=1u;
  for(unsigned i=1;i<count;i++){
-  start_ap(i,&gd);
-  int online=__atomic_load_n(&cpus[i].online,__ATOMIC_ACQUIRE);
-  if(!online||!cpus[i].timer_ok)period=0;
-  serial("SMP: AP ");decimal(i);serial(online?" online\n":" timeout\n");
+  int ready=start_ap(i,&gd);
+  serial("SMP: AP ");decimal(i);serial(ready?" online\n":" timeout\n");
+  if(!ready){period=0;break;} /* 迟到 AP 仍可能在读取 0x8000，永久保留本轮内容。 */
+  admitted|=1u<<i;
+  if(!cpus[i].timer_ok)period=0;
  }
+ for(unsigned i=1;i<count;i++)__atomic_store_n(&cpus[i].online,!!(admitted&(1u<<i)),__ATOMIC_RELEASE);
  lapic_period=period;
  if(period)lapic_timer_start();else arch_pit_start();
+ __atomic_store_n(&boot_admitted,admitted,__ATOMIC_RELEASE);
  serial(period?"SMP: timer=lapic period=":"SMP: timer=pit period=");decimal(period);serial("\n");
  serial("SMP: cpus=");decimal(smp_online());serial("\n");
 }
@@ -180,8 +199,14 @@ void ap_entry_c(void){
  if(index==SF_MAX_CPUS){__asm__ volatile("cli");for(;;)__asm__ volatile("hlt");}
  arch_cpu_init(index);lapic_init(index);
  cpus[index].timer_ok=lapic_counter_runs();
- __atomic_store_n(&cpus[index].online,1,__ATOMIC_RELEASE);
- /* BSP 持锁至时钟源与 PID 1 就绪，AP 不会提前启动周期中断或调度。 */
+ __atomic_store_n(&ap_ready[index],1,__ATOMIC_RELEASE);
+ unsigned admitted;
+ while(!(admitted=__atomic_load_n(&boot_admitted,__ATOMIC_ACQUIRE)))__asm__ volatile("pause");
+ if(!(admitted&(1u<<index))){
+  __asm__ volatile("cli" ::: "memory");
+  for(;;)__asm__ volatile("hlt");
+ }
+ /* 准入的 AP 等待 BSP 建立 PID 1，所有核使用 BSP 选定的同一时钟源。 */
  kernel_lock_acquire();lapic_timer_start();
  Frame*f=schedule();kernel_lock_release();arch_enter(f);
 }
