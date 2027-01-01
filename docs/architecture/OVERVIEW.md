@@ -85,7 +85,7 @@
 <!-- END GENERATED:limits -->
 
 
-当前阶段是 **K0：冻结上层，集中完善内核**。上限不只是"抬高数字"，而是要拆掉结构性的墙，执行顺序见[交接文档](../project/ROADMAP.md)。主要上限如下（细节以代码与 [IMPLEMENTATION](IMPLEMENTATION.md) 为准）：
+当前处于 **K1 调度与多核可扩展**，上层功能继续冻结。上限不只是"抬高数字"，而是要拆掉结构性的墙，执行顺序见[交接文档](../project/ROADMAP.md)。主要上限如下（细节以代码与 [IMPLEMENTATION](IMPLEMENTATION.md) 为准）：
 
 | 维度 | 当前上限 | 所在层 | 补齐阶段与方向 |
 | --- | --- | --- | --- |
