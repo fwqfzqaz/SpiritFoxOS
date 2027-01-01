@@ -33,7 +33,10 @@ typedef struct {
 _Static_assert(offsetof(Task,fxstate)%16==0&&sizeof(Task)%16==0,"FXSAVE task alignment");
 _Static_assert(SF_CAP_LIMIT_MAX==sizeof(((Task*)0)->caps)/sizeof(Cap),"capability limit/table size");
 /* 每 CPU 运行态；cpu_index() 经 GS_BASE 定位本核。 */
-typedef struct {uint32_t index,apic_id,online,bsp;uint64_t boot_stack;} Cpu;
+typedef struct {uint32_t index,apic_id,online,bsp;uint64_t boot_stack;uint32_t timer_ok;} Cpu;
+/* xAPIC 的固定向量。唤醒 IPI 不代表时间流逝。 */
+enum { VEC_PREEMPT_IPI=0x70, VEC_TLB_IPI=0x71, VEC_LAPIC_TIMER=0x72 };
+extern uint32_t lapic_period; /* 0 仅在启动探测失败时使用 PIT */
 typedef struct {uint32_t ticket,serving;} KernelLock;
 /* UEFI 传递的内存描述符（与 boot/efi_stub 的 SfBootInfo.memory_map 对齐）。 */
 typedef struct {uint64_t physical,virtual_address,pages,attribute;uint32_t type,reserved;} BootMemory;
@@ -45,8 +48,9 @@ extern uint8_t kernel_end[];
 extern Task tasks[SF_MAX_THREADS];extern int cpu_currents[SF_MAX_CPUS];extern uint64_t ticks;
 extern KernelLock kernel_lock;extern Cpu cpus[SF_MAX_CPUS];
 #ifdef SF_HOST_TEST
-static inline unsigned cpu_index(void){return 0;}
-#define smp_preempt_all() ((void)0)
+static unsigned sf_host_cpu_index,sf_host_preempt_calls;
+static inline unsigned cpu_index(void){return sf_host_cpu_index;}
+#define smp_preempt_all() ((void)sf_host_preempt_calls++)
 #define smp_tlb_flush_all() ((void)0)
 #define smp_init(b) ((void)(b))
 #define apic_eoi() ((void)0)
@@ -79,7 +83,7 @@ void console_irq(void);long console_read(void);
 void console_fb_init(uint64_t,uint64_t,uint32_t,uint32_t,uint32_t,uint32_t);
 void pointer_aux_irq(void);
 long pointer_aux_io(uint64_t,uint64_t);long pointer_event_read(int);
-void arch_init(void);void arch_cpu_init(unsigned);void arch_load_idt(void);void arch_task(Task*);void arch_set_fs(uint64_t);void arch_save(Task*);void arch_enter(Frame*) __attribute__((noreturn));
+void arch_init(void);void arch_pit_start(void);void arch_cpu_init(unsigned);void arch_load_idt(void);void arch_task(Task*);void arch_set_fs(uint64_t);void arch_save(Task*);void arch_enter(Frame*) __attribute__((noreturn));
 /* 空闲等待：enter_idle 切换到每 CPU 独立栈并释放全局锁，idle_loop 在
  * sti;hlt 后重新抢占全局锁调度；两者都不返回。 */
 void idle_loop(void) __attribute__((noreturn));

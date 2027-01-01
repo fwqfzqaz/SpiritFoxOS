@@ -10,7 +10,40 @@ static void ready(unsigned count){
 }
 static long control(uint64_t pid,uint64_t level,uint64_t op){Frame f={0};f.rax=SYS_TASK_PRIORITY;f.rdi=pid;f.rsi=level;f.rdx=op;return syscall(&f);}
 static long affinity(uint64_t pid,uint64_t mask,uint64_t op){Frame f={0};f.rax=SYS_TASK_AFFINITY;f.rdi=pid;f.rsi=mask;f.rdx=op;return syscall(&f);}
+static int clock_cases(void){
+ ready(3);sf_host_online_cpus=2;
+ cpu_currents[0]=0;cpu_currents[1]=1;cpu_currents[2]=2;
+ tasks[0].cpu_budget=tasks[1].cpu_budget=tasks[2].cpu_budget=10;
+ ticks=7;cpu_window_end=9;lapic_period=625000;
+ sf_host_preempt_calls=core_deadline_calls=0;
+ /* A reschedule notification never counts as a timeslice. */
+ Frame idle={.vector=VEC_PREEMPT_IPI};
+ sf_host_cpu_index=1;
+ CHECK(interrupt_dispatch(&idle)==&idle&&!tasks[1].cpu_used);
+ CHECK(!timer_tick(VEC_PREEMPT_IPI)&&!timer_tick(VEC_TLB_IPI));
+ CHECK(timer_tick(VEC_LAPIC_TIMER)&&tasks[1].cpu_used==1&&lapic_ticks[1]==1);
+ CHECK(ticks==7&&cpu_window_end==9&&!core_deadline_calls&&!tasks[0].cpu_used);
+ sf_host_cpu_index=0;
+ CHECK(!timer_tick(VEC_PIT_TIMER)&&ticks==7);
+ CHECK(timer_tick(VEC_LAPIC_TIMER)&&ticks==8&&core_deadline_calls==1);
+ CHECK(tasks[0].cpu_used==1&&tasks[1].cpu_used==1&&!sf_host_preempt_calls);
+ CHECK(timer_tick(VEC_LAPIC_TIMER)&&ticks==9&&cpu_window_end==9+SF_CPU_WINDOW_TICKS);
+ CHECK(tasks[0].cpu_used==1&&!tasks[1].cpu_used&&lapic_ticks[0]==2);
+ CHECK(core_deadline_calls==2&&!sf_host_preempt_calls);
+ /* Only the BSP handles the fallback. Offline slots and stale IRQs do not count. */
+ lapic_period=0;
+ CHECK(!timer_tick(VEC_LAPIC_TIMER)&&ticks==9&&lapic_ticks[0]==2);
+ CHECK(timer_tick(VEC_PIT_TIMER)&&ticks==10&&sf_host_preempt_calls==1);
+ CHECK(tasks[0].cpu_used==2&&tasks[1].cpu_used==1&&!tasks[2].cpu_used);
+ sf_host_cpu_index=1;
+ CHECK(!timer_tick(VEC_PIT_TIMER)&&!timer_tick(VEC_LAPIC_TIMER));
+ CHECK(interrupt_dispatch(&idle)==&idle&&tasks[1].cpu_used==1&&ticks==10);
+ CHECK(core_deadline_calls==3&&sf_host_preempt_calls==1);
+ sf_host_cpu_index=0;cpu_currents[1]=cpu_currents[2]=-1;cpu_window_end=0;
+ return 0;
+}
 int main(void){
+ if(clock_cases())return 1;
  SfSchedEntry entries[SF_MAX_THREADS+1]={0},copy[SF_MAX_THREADS+1];
  CHECK(sf_sched_pick(0,1,-1,0)==-1&&sf_sched_pick(entries,0,-1,0)==-1);
  entries[SF_MAX_THREADS-1].ready=1;

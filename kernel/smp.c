@@ -1,8 +1,8 @@
 #include "kernel.h"
 #include "iommu.h"
 /* SMP 启动与 LAPIC/IPI：MADT 收集启用 LAPIC，AP 经 0x8000 处 16→32→64 位
- * trampoline 进入 ap_entry_c，随后通过全局内核锁参与调度。BSP 仍由 8259
- * PIC + PIT 驱动，AP 只在收到 LAPIC IPI 或内核唤醒时调度。
+ * trampoline 进入 ap_entry_c。BSP 校准一次，各 CPU 独立接收周期中断。
+ * 计数器或校准不可用时全机退回 BSP PIT，避免混用时钟源。
  * 每 CPU 通过 GS_BASE 指向自己的 Cpu 记录，cpu_index() 不依赖共享全局。 */
 #define LAPIC_BASE 0xfee00000ull
 #define LAPIC_ID 0x20
@@ -18,9 +18,9 @@
 #define LAPIC_LVT_LINT1 0x360
 #define LAPIC_LVT_ERROR 0x370
 #define LAPIC_ESR 0x280
-/* 避开 8259 重映射后的 0x20..0x2F：PIC 级联/从片中断与 IPI 不能共用向量。 */
-#define IPI_PREEMPT 0x70
-#define IPI_TLB 0x71
+#define LAPIC_TIMER_INITIAL 0x380
+#define LAPIC_TIMER_CURRENT 0x390
+#define LAPIC_TIMER_DIVIDE 0x3e0
 #define LAPIC_SPURIOUS 255
 #define TRAMPOLINE 0x8000
 Cpu cpus[SF_MAX_CPUS];
@@ -76,14 +76,50 @@ static void lapic_broadcast(uint32_t vector){uint32_t low=vector|(3u<<18);while(
  * BSP 的 LINT0 保持 ExtINT 以接收 8259，AP 屏蔽全部本地输入。 */
 static void lapic_init(unsigned index){
  lapic_base_enable();lapic_write(LAPIC_TPR,0);lapic_write(LAPIC_SVR,0x100|LAPIC_SPURIOUS);
- lapic_write(LAPIC_LVT_TIMER,1u<<16);lapic_write(LAPIC_LVT_THERMAL,1u<<16);lapic_write(LAPIC_LVT_PERF,1u<<16);
+ lapic_write(LAPIC_LVT_TIMER,(1u<<16)|VEC_LAPIC_TIMER);lapic_write(LAPIC_TIMER_INITIAL,0);
+ lapic_write(LAPIC_TIMER_DIVIDE,3); /* xAPIC DCR 0b0011：总线时钟除以 16 */
+ lapic_write(LAPIC_LVT_THERMAL,1u<<16);lapic_write(LAPIC_LVT_PERF,1u<<16);
  lapic_write(LAPIC_LVT_LINT1,1u<<16);lapic_write(LAPIC_LVT_ERROR,1u<<16);
  lapic_write(LAPIC_LVT_LINT0,index==0?0x700:(1u<<16));
  lapic_write(LAPIC_ESR,0);lapic_write(LAPIC_ESR,0);
 }
 void apic_eoi(void){lapic_write(LAPIC_EOI,0);}
-void smp_preempt_all(void){if(smp_online()>1)lapic_broadcast(IPI_PREEMPT);}
-void smp_tlb_flush_all(void){if(smp_online()>1)lapic_broadcast(IPI_TLB);}
+void smp_preempt_all(void){if(smp_online()>1)lapic_broadcast(VEC_PREEMPT_IPI);}
+void smp_tlb_flush_all(void){if(smp_online()>1)lapic_broadcast(VEC_TLB_IPI);}
+
+/* PIT 通道 2 单次计数约 10 ms。只用 OUT2 的低到高跳变，不开 IRQ0。
+ * 无 PIT2、输出卡住、LAPIC 停摆或测量溢出时返回 0。 */
+static uint32_t lapic_calibrate(void){
+ const unsigned count=11932;
+ uint8_t saved=inb(0x61),gate=(uint8_t)(saved&~3u);
+ outb(0x61,gate);
+ outb(0x43,0xb0);outb(0x42,count&255);outb(0x42,count>>8);
+ lapic_write(LAPIC_TIMER_INITIAL,UINT32_MAX);
+ uint32_t before=lapic_read(LAPIC_TIMER_CURRENT),period=0;
+ outb(0x61,gate|1u);
+ if(!(inb(0x61)&0x20u)){
+  for(unsigned n=0;n<4000000u;n++)if(inb(0x61)&0x20u){
+   uint32_t after=lapic_read(LAPIC_TIMER_CURRENT);
+   if(after&&before>after)period=before-after;
+   break;
+  }
+ }
+ lapic_write(LAPIC_TIMER_INITIAL,0);
+ outb(0x61,saved);
+ return period;
+}
+static int lapic_counter_runs(void){
+ lapic_write(LAPIC_TIMER_INITIAL,UINT32_MAX);
+ uint32_t first=lapic_read(LAPIC_TIMER_CURRENT),last=first;
+ for(unsigned i=0;i<4096&&last==first;i++)last=lapic_read(LAPIC_TIMER_CURRENT);
+ lapic_write(LAPIC_TIMER_INITIAL,0);
+ return last&&last<first;
+}
+static void lapic_timer_start(void){
+ if(!lapic_period)return;
+ lapic_write(LAPIC_LVT_TIMER,(1u<<17)|VEC_LAPIC_TIMER);
+ lapic_write(LAPIC_TIMER_INITIAL,lapic_period);
+}
 /* 真实时间延时：INIT 与 SIPI 之间必须有足够间隔，否则还在运行的 AP
  *（固件停放循环）会丢弃 SIPI。TSC 在 QEMU/真实硬件上随宿主时间前进。 */
 static uint64_t tsc(void){uint32_t lo,hi;__asm__ volatile("rdtsc":"=a"(lo),"=d"(hi));return((uint64_t)hi<<32)|lo;}
@@ -117,13 +153,22 @@ void smp_init(SfBootInfo*b){
  cpus[0].index=0;cpus[0].bsp=1;cpus[0].online=1;
  space_apic_init();write_gs(&cpus[0]);lapic_init(0);cpus[0].apic_id=lapic_id();
  serial("SMP: bsp apic=");hex(cpus[0].apic_id);serial("\n");
+ uint32_t period=lapic_calibrate();
  SfMadtInfo info;unsigned count=1;
  if(!sf_acpi_madt(firmware_read,b,b->acpi_rsdp,&info)){
   if(info.x2apic_count){serial("SMP: MADT x2APIC entries=");decimal(info.x2apic_count);serial("\n");}
   for(unsigned i=0;i<info.count&&count<SF_MAX_CPUS;i++)if(info.apic_ids[i]!=cpus[0].apic_id){cpus[count].index=count;cpus[count].apic_id=info.apic_ids[i];cpus[count].online=0;cpus[count].bsp=0;count++;}
  }
  Gdtr gd;__asm__ volatile("sgdt %0":"=m"(gd));
- for(unsigned i=1;i<count;i++){start_ap(i,&gd);if(cpus[i].online){serial("SMP: AP ");decimal(i);serial(" online\n");}else{serial("SMP: AP ");decimal(i);serial(" timeout\n");}}
+ for(unsigned i=1;i<count;i++){
+  start_ap(i,&gd);
+  int online=__atomic_load_n(&cpus[i].online,__ATOMIC_ACQUIRE);
+  if(!online||!cpus[i].timer_ok)period=0;
+  serial("SMP: AP ");decimal(i);serial(online?" online\n":" timeout\n");
+ }
+ lapic_period=period;
+ if(period)lapic_timer_start();else arch_pit_start();
+ serial(period?"SMP: timer=lapic period=":"SMP: timer=pit period=");decimal(period);serial("\n");
  serial("SMP: cpus=");decimal(smp_online());serial("\n");
 }
 /* AP 入口：trampoline 已切到本核栈；建立每 CPU GDT/TSS/IDT 与 LAPIC 后
@@ -134,6 +179,9 @@ void ap_entry_c(void){
  for(unsigned i=1;i<SF_MAX_CPUS;i++)if(cpus[i].boot_stack&&cpus[i].apic_id==id){index=i;break;}
  if(index==SF_MAX_CPUS){__asm__ volatile("cli");for(;;)__asm__ volatile("hlt");}
  arch_cpu_init(index);lapic_init(index);
+ cpus[index].timer_ok=lapic_counter_runs();
  __atomic_store_n(&cpus[index].online,1,__ATOMIC_RELEASE);
- for(;;){kernel_lock_acquire();Frame*f=schedule();kernel_lock_release();arch_enter(f);}
+ /* BSP 持锁至时钟源与 PID 1 就绪，AP 不会提前启动周期中断或调度。 */
+ kernel_lock_acquire();lapic_timer_start();
+ Frame*f=schedule();kernel_lock_release();arch_enter(f);
 }

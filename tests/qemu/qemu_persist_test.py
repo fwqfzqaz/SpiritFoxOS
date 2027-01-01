@@ -19,7 +19,7 @@ from mkreadfs import create as create_readfs
 
 
 class VM:
-    def __init__(self, disk, name, extra=(), debug=None, stop_on_error=False, iommu=False, writable=True, memory=256, iommu_options=None, legacy=False, cpu=None, smp=1, net=False, *, host_timing=False):
+    def __init__(self, disk, name, extra=(), debug=None, stop_on_error=False, iommu=False, writable=True, memory=256, iommu_options=None, legacy=False, cpu=None, smp=1, net=False, *, host_timing=False, esp=None):
         print('Persistence VM: '+name,flush=True)
         # None inherits the shared profile. Explicit multi-CPU rows require it
         # to be the guest topology, including when the runner is deterministic.
@@ -28,7 +28,7 @@ class VM:
         args = qemu_test.command(memory=memory,disk=disk,writable=writable,iommu=iommu,
                                  cpu=cpu or qemu_test.DEFAULT_CPU,
                                  smp=qemu_test.DEFAULT_SMP if smp is None else smp,
-                                 require_smp=self.required_smp is not None, host_timing=host_timing,
+                                 require_smp=self.required_smp is not None, host_timing=host_timing, esp=esp,
                                  modern=iommu and not legacy)
         if net:
             index = args.index('-net')

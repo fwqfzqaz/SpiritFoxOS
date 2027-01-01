@@ -19,7 +19,7 @@ Core 0 校验 BootInfo 大小、版本、内存映射边界、引导对象的 Lo
 ## Core 0
 
 - GDT、TSS、IDT、双重故障 IST、用户异常回收；每 CPU 私有 GDT/TSS/故障栈/GS 基址，IDT 全核共享。
-- 100 Hz PIT 抢占、0–3 基础优先级及每四 tick 等待老化，同有效级别轮转，PID 1 控制配置；SMP 下 BSP 计时并以 LAPIC IPI 广播抢占，所有调度与任务表修改在全局 ticket 锁内，见 SCHEDULING.md。任务槽同时表示线程：主线程承载进程级状态，`SYS_THREAD_CREATE` 创建共享 CR3、独立 16 KiB 内核栈与 64 KiB 用户栈的线程；每执行流私有 FXSAVE64/FXRSTOR64 的 x87/MMX/SSE 上下文，创建/复用时完整清零、默认舍入控制；明确禁用 AVX/OSXSAVE，具体边界见 SCHEDULING.md。线程上限（`SYS_THREAD_LIMIT`）与 100 tick 窗口 CPU 预算（`SYS_TASK_CPU_BUDGET`）按主线程记账。
+- 100 Hz LAPIC 周期抢占、0–3 基础优先级及每四 tick 等待老化，同有效级别轮转，PID 1 控制配置；SMP 下各核独立记账，仅 BSP 推进全局时间，PIT 仅作回退，所有调度与任务表修改在全局 ticket 锁内，见 SCHEDULING.md。任务槽同时表示线程：主线程承载进程级状态，`SYS_THREAD_CREATE` 创建共享 CR3、独立 16 KiB 内核栈与 64 KiB 用户栈的线程；每执行流私有 FXSAVE64/FXRSTOR64 的 x87/MMX/SSE 上下文，创建/复用时完整清零、默认舍入控制；明确禁用 AVX/OSXSAVE，具体边界见 SCHEDULING.md。线程上限（`SYS_THREAD_LIMIT`）与 100 tick 窗口 CPU 预算（`SYS_TASK_CPU_BUDGET`）按主线程记账。
 - 启动期内核页框池：从 EFI 内存图发现可用区（Conventional 与可回收的 BootServicesCode/Data），裁剪到 `[1 MiB,1 GiB)` 并避开内核镜像，用位图 + owner 表按 pid 归属，失败与退出时回收；256 MiB 机型约 49k 帧（193 MiB）。没有物理内存通用分配服务或按需分页。
 - 4 KiB 用户页、只读代码和常量、RW/NX 数据与栈、未映射栈保护页、只读 BootArgs。映射计划拒绝 W+X、重叠、越界和不可执行入口。
 - 进程内端点能力、32 个能力槽、权利衰减、句柄 generation、端点整体撤销、8 条有界队列、复制消息和接收截止时间。

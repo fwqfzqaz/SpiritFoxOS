@@ -2,7 +2,7 @@
 #include "font8x8.h"
 /* 每 CPU 的 GDT/TSS/IDT 与上下文切换：EFER、CR0/CR4 特性位只作用于当前
  * CPU；IDT 一次构建、所有 CPU 共享；TSS.rsp0 在任务切换时更新为私有内核栈。
- * 8259 PIC 与 PIT 时钟仍由 BSP 提供，AP 只接收 LAPIC IPI。 */
+ * BSP 配置 8259 PIC，只有本地时钟不可用时才启用 PIT IRQ0。 */
 typedef struct __attribute__((packed)){uint16_t lo,selector;uint8_t ist,attr;uint16_t mid;uint32_t hi,zero;} Gate;
 typedef struct __attribute__((packed)){uint16_t limit;uint64_t base;} Descriptor;
 typedef struct __attribute__((packed)){uint32_t reserved;uint64_t rsp0,rsp1,rsp2,reserved2,ist[7],reserved3;uint16_t reserved4,iomap;} Tss;
@@ -133,11 +133,14 @@ void arch_cpu_init(unsigned index){
 void arch_init(void){
  for(unsigned i=0;i<256;i++){uint64_t a=(uint64_t)isr_table[i];idt[i]=(Gate){a&65535,8,i==8?1:0,(i==128||i==129)?0xee:0x8e,(a>>16)&65535,a>>32,0};}
  arch_cpu_init(0);
- /* PIC, PIT channel 0: 100Hz; all other IRQs remain masked. */
- outb(0x20,0x11);outb(0xa0,0x11);outb(0x21,32);outb(0xa1,40);outb(0x21,4);outb(0xa1,2);outb(0x21,1);outb(0xa1,1);outb(0x21,0xee);outb(0xa1,0xff);outb(0x3f9,1);
+ /* 时钟源确定前仅放行串口 IRQ4，IRQ0 保持屏蔽。 */
+ outb(0x20,0x11);outb(0xa0,0x11);outb(0x21,32);outb(0xa1,40);outb(0x21,4);outb(0xa1,2);outb(0x21,1);outb(0xa1,1);outb(0x21,0xef);outb(0xa1,0xff);outb(0x3f9,1);
  /* 固件可能留下未应答的在服务位，导致 8259 拒绝再发 IRQ0；补两次 EOI 清空。 */
  outb(0x20,0x20);outb(0xa0,0xa0);outb(0x20,0x20);
+}
+void arch_pit_start(void){
  outb(0x43,0x36);outb(0x40,11932&255);outb(0x40,11932>>8);
+ outb(0x21,(uint8_t)(inb(0x21)&~1u));
 }
 /* 保存当前任务的浮点状态（FXSAVE 到任务私有区域）。 */
 void arch_save(Task*t){__asm__ volatile("fxsave64 %0":"=m"(t->fxstate)::"memory");}

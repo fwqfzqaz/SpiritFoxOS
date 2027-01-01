@@ -47,7 +47,8 @@ long space_map_anon(Task*t,uint64_t a,uint64_t b){(void)t;(void)a;(void)b;return
 long shm_syscall(uint64_t nr,uint64_t a,uint64_t b,uint64_t c){(void)nr;(void)a;(void)b;(void)c;return SF_DENIED;}
 void shm_release_pid(uint32_t pid){(void)pid;}
 void ipc_stats_snapshot(SfIpcStats*s){*s=(SfIpcStats){sizeof(*s),SF_IPC_STATS_VERSION,0x100000001ull,UINT64_MAX-32};}
-void ipc_cleanup(Task*t){(void)t;}int ipc_grant(Task*a,Task*b,uint32_t c,uint32_t d){(void)a;(void)b;(void)c;(void)d;return 1;}void ipc_deadlines(void){}
+static unsigned core_deadline_calls;
+void ipc_cleanup(Task*t){(void)t;}int ipc_grant(Task*a,Task*b,uint32_t c,uint32_t d){(void)a;(void)b;(void)c;(void)d;return 1;}void ipc_deadlines(void){core_deadline_calls++;}
 long pci_read(uint64_t a,uint64_t b){(void)a;(void)b;return SF_DENIED;}long device_io(Task*t,uint64_t a,uint64_t b,uint64_t c){(void)t;(void)a;(void)b;(void)c;return SF_DENIED;}
 int device_grant(Task*t,uint32_t a,uint32_t b,SfBootArgs*c){(void)t;(void)a;(void)b;(void)c;return SF_DENIED;}int device_release(Task*t){(void)t;return 0;}void device_forget(Task*t){(void)t;}
 void device_init(SfBootInfo*b){(void)b;}void device_poll(void){}int device_status(SfDmaStatus*s){memset(s,0,sizeof(*s));return 0;}

@@ -12,7 +12,7 @@
 
 每个线程还持有自己的 `fs_base`（切换时写入 `IA32_FS_BASE`）、兼容入口/帧页/翻译器栈，以及 `clear_tid`（退出时写 0 并唤醒的 futex 地址）。兼容线程的帧页固定在 `SF_COMPAT_FRAME_BASE(0x40500000)` 起每槽 4 KiB 的窗口内，翻译器栈复用该线程用户栈顶；因此多线程可同时停留在上行调用中而互不覆盖。线程退出先把 tid 清零并 `futex_wake`，再解映射用户栈与帧页并释放物理页。
 
-`smp_preempt_all()` 只在在线 CPU 数大于 1 时发送 LAPIC 广播 IPI（向量 `0x70`）；BSP 的 PIT 在自己的核上推进 `ticks` 并调用预算窗口重置，AP 由 IPI 进入调度。所有 CPU 的调度、任务表修改、能力的授予/回收都在全局 ticket 自旋锁 `kernel_lock` 内完成；获取锁先 `cli`，因此临界区不可被同核中断重入。
+`smp_preempt_all()` 只在在线 CPU 数大于 1 时发送 LAPIC 广播 IPI（向量 `0x70`）；此向量触发重新调度，不扣减 CPU 预算。所有 CPU 的调度、任务表修改、能力的授予/回收都在全局 ticket 自旋锁 `kernel_lock` 内完成；获取锁先 `cli`，因此临界区不可被同核中断重入。
 
 ### 选择与唤醒
 
@@ -107,11 +107,15 @@ Core 0 的每个执行流（任务主线程或同进程线程）拥有私有、1
 
 ### 多核上下文（SMP）
 
-BSP 在 `smp_init` 中先建立 `cpus[0]` 记录、启用 LAPIC 并把 `GS_BASE`（MSR `0xC0000101`）指向本核 `Cpu`，`cpu_index()` 由此读取核索引，不依赖共享全局。AP 通过 0x8000 的 16→32→64 位 trampoline 进入 `ap_entry_c`，建立自己的 GDT/TSS/故障栈后置 `online`；每 CPU 的 GDT 槽位固定（0x08 代码、0x10 数据、0x28 TSS），TSS 的 `rsp0` 在 `arch_task` 切换时指向该任务的内核栈。IDT 全核共享，定时器中断仍只走 BSP 的 8259/PIT，AP 通过 LAPIC IPI（向量 `0x70` 和 `0x71`）参与抢占与 TLB 刷新。
+BSP 在 `smp_init` 中先建立 `cpus[0]` 记录、启用 LAPIC 并把 `GS_BASE`（MSR `0xC0000101`）指向本核 `Cpu`，`cpu_index()` 由此读取核索引，不依赖共享全局。AP 通过 0x8000 的 16→32→64 位 trampoline 进入 `ap_entry_c`，建立自己的 GDT/TSS/故障栈后置 `online`；每 CPU 的 GDT 槽位固定（0x08 代码、0x10 数据、0x28 TSS），TSS 的 `rsp0` 在 `arch_task` 切换时指向该任务的内核栈。IDT 全核共享。`0x70` 触发抢占，`0x71` 刷新 TLB，`0x72` 处理本核 LAPIC 时钟。
+
+启动时 8259 仅放行 IRQ4。BSP 用 PIT 通道 2 的 11932 次计数校准 LAPIC（除以 16），等待有界。各 AP 在报告上线前检查本地倒计数是否前进。BSP 持锁完成时钟选择和 PID 1 入队，各核再使用同一周期值独立计时。周期目标为 100 Hz，只有 BSP 推进全局 `ticks`、预算窗口与 IPC 截止时间。
+
+若校准信号不变、计数器不工作或 AP 上线超时，全机保持 LAPIC 定时器屏蔽。BSP 启动 PIT 通道 0 并放行 IRQ0，每滴答在锁内对各在线核当前线程所属进程各记一次账，再广播抢占。非活跃时钟源的迟到中断只应答。
 
 切换上下文时 `arch_task` 更新 `rsp0`、CR3、FNINIT/FLDENV/FXRSTOR，再 `iretq` 进入用户帧。空闲等待不继续使用刚换出任务的内核栈：每 CPU 有独立 16 KiB 空闲栈，进入前先切到内核地址空间，因此 LAPIC MMIO 页始终可写，进程页表回收不会影响空闲核。LAPIC 基址固定为 `0xFEE00000`，在启动页表、AP 页表和每个任务空间的 3–4 GiB MMIO 窗口中都建立映射；AP 的 LINT0 屏蔽，BSP 保持 ExtINT。
 
-SMP 机制的验证范围为 QEMU q35 TCG 的 1、2、4 和 8 核。x2APIC、CPU 热插拔、每核独立定时器、中断亲和性与跨核实时保证待补。
+SMP 机制的验证范围为 QEMU q35 TCG 的 1、2、4 和 8 核。x2APIC、CPU 热插拔、中断亲和性与跨核实时保证待补。
 
 ### 验证范围
 

@@ -2,6 +2,22 @@
 
 > 历史条目说明：2026-12-16 之前的记录可能描述已删除的 SFRFS/SFRWFS/SFTXN 格式，仅作历史保留；当前状态以 FAT32 迁移验证一节与 [STORAGE](../architecture/STORAGE.md) 为准。
 
+## K1.2
+
+2027-01-01，在仓库根目录依次运行。首条命令会构建镜像。
+
+```sh
+python tools/test.py --only test_scheduler --only test_threads --only test_sched_ipc
+python tests/qemu/qemu_smp_test.py --cpus 1 2 4 8 --report build/smp-local.json
+python tests/qemu/qemu_smp_test.py --cpus 1 2 4 8 --pit-fallback --report build/smp-pit.json
+```
+
+E1 覆盖本核计费、全局时间、预算窗口、IPC 截止时间、唤醒与迟到中断。调度器实际通过 3,539,898 条检查，调度 IPC 通过 10,000 条。
+
+E2 在每次启动后和线程负载结束时暂停虚拟机，从同一镜像的 ELF 符号定位 `ticks` 和 `lapic_ticks`，经 QMP 读取。正常模式要求每个在线核的本地计数增长，且全局计数跟随 BSP。回退测试只在 `build/smp-fallback/` 构建专用内核与 ESP，把 PIT 通道 2 的 OUT2 读数固定为低。全局时间必须继续推进，所有本地计数须为零。两种模式均保留线程、配额、串口和磁盘字节检查。
+
+两套矩阵各 4 次启动通过。8 核正常模式下，全局增长 388，各核增长 388 或 389。回退模式下全局增长 418，各核均为零。这些数值是样本，验收依据是计数关系。反复启动稳定性、持续负载与真机吞吐另行验收。
+
 ## 多文件系统框架 F2（2026-12-25）
 
 - `python3 tools/test.py --host-only`：135 项宿主与集成用例通过（含新增

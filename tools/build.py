@@ -314,7 +314,7 @@ def compile_one(item):
 
 def objects(name, sources, target='x86_64-freestanding-none', defines=(), extra=(), common=None):
     folder = ROOT / 'build' / name
-    folder.mkdir(exist_ok=True)
+    folder.mkdir(parents=True, exist_ok=True)
     flags = list(COMMON if common is None else common)
     items = [(s, target, str(folder / (s.replace('/', '_')+'.o')), list(defines), list(extra), flags) for s in sources]
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
@@ -652,25 +652,32 @@ def main(policy_path=None):
         asm += [f'pushq ${i}', 'jmp interrupt_common']
     asm += ['.section .rodata', '.global isr_table', 'isr_table:'] + [f'.quad isr_{i}' for i in range(256)]
     Path('build/interrupts.S').write_text('\n'.join(asm)+'\n')
+    build_kernel()
+
+
+def build_kernel(*, smp_source='kernel/smp.c', prefix=''):
+    """A test kernel and its ESP can live outside the production image paths."""
     print('Building Core 0', flush=True)
     # 内核：sched_policy.c 策略函数已迁入 rust/sfcore（sf_sched_pick）。
-    kernel = objects('kernel', ['kernel/entry.S', 'kernel/arch.c', 'kernel/bootlog.c', 'kernel/smp.c', 'kernel/core.c', 'kernel/pid.c', 'kernel/memory.c', 'kernel/compat.c', 'kernel/shm.c', 'kernel/ipc.c', 'kernel/device.c', 'kernel/pointer_input.c', 'kernel/acpi.c', 'kernel/clock.c', 'kernel/vtd_tables.c', 'kernel/iommu.c', 'services/memory.c', 'services/arguments.c', 'build/interrupts.S'])
-    link_elf('kernel', kernel, 'kernel/linker.ld')
-    build_efi()
+    kernel = objects(prefix+'kernel', ['kernel/entry.S', 'kernel/arch.c', 'kernel/bootlog.c', smp_source, 'kernel/core.c', 'kernel/pid.c', 'kernel/memory.c', 'kernel/compat.c', 'kernel/shm.c', 'kernel/ipc.c', 'kernel/device.c', 'kernel/pointer_input.c', 'kernel/acpi.c', 'kernel/clock.c', 'kernel/vtd_tables.c', 'kernel/iommu.c', 'services/memory.c', 'services/arguments.c', 'build/interrupts.S'])
+    link_elf(prefix+'kernel', kernel, 'kernel/linker.ld')
+    build_efi(prefix=prefix)
 
 
-def build_efi():
+def build_efi(*, prefix=''):
+    folder = Path('build') / prefix
     # Content-addressed incbin inputs prevent assembler caches reusing old bytes.
     embedded = {}
     for source in ['kernel.elf', 'bundle.bin']:
-        data = Path('build/'+source).read_bytes()
-        name = 'build/'+hashlib.sha256(data).hexdigest()[:24]+'-'+source
+        data = ((folder if source == 'kernel.elf' else Path('build')) / source).read_bytes()
+        name = (folder / (hashlib.sha256(data).hexdigest()[:24]+'-'+source)).as_posix()
         Path(name).write_bytes(data)
         embedded[source] = name
-    Path('build/payload.S').write_text('.section .rdata,"dr"\n.balign 4096\n.global __kernel_elf_start\n.global __kernel_elf_end\n__kernel_elf_start:\n.incbin "'+embedded['kernel.elf']+'"\n__kernel_elf_end:\n.balign 4096\n.global __bundle_start\n.global __bundle_end\n__bundle_start:\n.incbin "'+embedded['bundle.bin']+'"\n__bundle_end:\n')
+    payload = folder/'payload.S'
+    payload.write_text('.section .rdata,"dr"\n.balign 4096\n.global __kernel_elf_start\n.global __kernel_elf_end\n__kernel_elf_start:\n.incbin "'+embedded['kernel.elf']+'"\n__kernel_elf_end:\n.balign 4096\n.global __bundle_start\n.global __bundle_end\n__bundle_start:\n.incbin "'+embedded['bundle.bin']+'"\n__bundle_end:\n')
     print('Building UEFI image', flush=True)
-    efi = objects('efi', ['boot/efi_stub/crt0-efi-x86_64.S', 'boot/efi_stub/efi_main.c', 'build/payload.S', 'services/memory.c', *CRYPTO], 'x86_64-windows-gnu')
-    esp = Path('build/esp/EFI/BOOT')
+    efi = objects(prefix+'efi', ['boot/efi_stub/crt0-efi-x86_64.S', 'boot/efi_stub/efi_main.c', payload.as_posix(), 'services/memory.c', *CRYPTO], 'x86_64-windows-gnu')
+    esp = folder/'esp/EFI/BOOT'
     esp.mkdir(parents=True, exist_ok=True)
     efi_path = esp / 'BOOTX64.EFI'
     # UEFI 引导程序为 PE/COFF：使用 windows-gnu 变体的 Rust 静态库。

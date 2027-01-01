@@ -88,7 +88,7 @@ def deterministic_mode():
 def command(memory=256, disk=None, writable=False, ioerror=False, iommu=False,
             model='virtio', logical_block_size=0, *, smp=DEFAULT_SMP, cpu=DEFAULT_CPU,
             modern=False, display='none', vga=None, qmp=None, debug_exit=True,
-            devices=(), require_smp=False, host_timing=False):
+            devices=(), require_smp=False, host_timing=False, esp=None):
     """Build a QEMU command line for the shared UEFI boot image."""
     # An explicit multi-CPU matrix row cannot run on the single-vCPU profile.
     # Leave the environment untouched for the next boot in the same process.
@@ -101,7 +101,7 @@ def command(memory=256, disk=None, writable=False, ioerror=False, iommu=False,
         '-m', str(memory), '-smp', str(smp),
         '-drive', 'if=pflash,format=raw,readonly=on,file=' + str(FIRMWARE),
         '-drive', 'if=pflash,format=raw,file=' + str(ROOT / 'build/OVMF_VARS.fd'),
-        '-drive', 'format=raw,file=fat:rw:' + str(ROOT / 'build/esp'),
+        '-drive', 'format=raw,file=fat:rw:' + str(esp or ROOT / 'build/esp'),
         '-net', 'none', '-display', display, '-serial', 'stdio',
         '-monitor', 'none', '-no-reboot',
     ]

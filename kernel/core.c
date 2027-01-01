@@ -4,6 +4,9 @@
 /* Core 0 微内核主逻辑：任务表、启动校验、系统调用分发与中断调度。
  * 内核不解析路径/ELF/CBOR/包格式，只提供内存、IPC、设备与 ACPI/VT-d 机制。 */
 Task tasks[SF_MAX_THREADS];int cpu_currents[SF_MAX_CPUS];KernelLock kernel_lock;uint64_t ticks;
+/* 只有 BSP 推进系统时间。本地计数只统计实际交付的 LAPIC 定时中断。 */
+uint32_t lapic_period;
+uint64_t lapic_ticks[SF_MAX_CPUS];
 static uint64_t cpu_window_end;
 /* 每 CPU 运行队列：位图记录本核待运行的线程槽，count 用于唤醒选核与迁移。
  * 1024 槽不能放在 16 KiB 内核栈上；调度时持内核锁，按 CPU 分开维护。 */
@@ -32,8 +35,6 @@ enum {
  VEC_PIT_TIMER=32,        /* BSP 上由 8259/IOAPIC 投递的 PIT 滴答 */
  VEC_SERIAL=36,           /* 串口输入 */
  VEC_DEVICE_IRQ=0x50,     /* IOAPIC 固定投递的 PCI INTx */
- VEC_APIC_TIMER=0x70,     /* LAPIC 定时器 */
- VEC_RESCHEDULE_IPI=0x71, /* SMP 抢占 IPI */
  VEC_SYSCALL=128,         /* 原生系统调用 */
  VEC_COMPAT_SYSCALL=0x81, /* Linux 兼容翻译器上行调用 */
  VEC_SPURIOUS=255,        /* LAPIC 伪中断 */
@@ -173,8 +174,26 @@ int task_schedulable(const Task*t){
 }
 void task_kill(uint32_t pid,int status){kill_process(pid,status);}
 void task_wake(Task*t){t->state=T_READY;t->wait_futex=0;t->wait_deadline=0;t->ready_since=ticks;sched_enqueue(t);smp_preempt_all();}
-void cpu_account(void){int c=cpu_currents[cpu_index()];if(c<0)return;Task*m=task_main(&tasks[c]);if(m->cpu_budget&&m->cpu_used<UINT64_MAX)m->cpu_used++;}
+static void cpu_account_on(unsigned cpu){int c=cpu_currents[cpu];if(c<0)return;Task*m=task_main(&tasks[c]);if(m->cpu_budget&&m->cpu_used<UINT64_MAX)m->cpu_used++;}
+void cpu_account(void){cpu_account_on(cpu_index());}
 void cpu_window_reset(void){if(ticks<cpu_window_end)return;for(unsigned i=0;i<SF_MAX_THREADS;i++)if(tasks[i].main)tasks[i].cpu_used=0;cpu_window_end=ticks+SF_CPU_WINDOW_TICKS;}
+/* 在全局锁内消费一个时钟事件。切换后若仍收到旧 IRQ，只应答不计时。
+ * PIT 回退时由 BSP 对在线核各采样一次，唤醒 IPI 本身不重复扣预算。 */
+static int timer_tick(uint64_t vector){
+ unsigned cpu=cpu_index();
+ if(vector==VEC_LAPIC_TIMER){
+  if(!lapic_period)return 0;
+  lapic_ticks[cpu]++;
+ }else if(vector!=VEC_PIT_TIMER||lapic_period||cpu)return 0;
+ if(!cpu){ticks++;cpu_window_reset();}
+ if(lapic_period)cpu_account();
+ else{
+  unsigned mask=smp_online_mask();
+  for(unsigned i=0;i<SF_MAX_CPUS;i++)if(mask&(1u<<i))cpu_account_on(i);
+ }
+ if(!cpu){ipc_deadlines();if(!lapic_period)smp_preempt_all();}
+ return 1;
+}
 /* 在线 CPU 掩码：调度入队/迁移只考虑真正上线的核。 */
 static unsigned online_mask(void){return smp_online_mask();}
 static void rq_push(Task*t,unsigned cpu){
@@ -579,16 +598,23 @@ static Frame *compat_deny(Task*t){
  kill_process(t->pid,SF_DENIED);
  Frame*r=schedule();kernel_lock_release();return r;
 }
-/* 中断/异常总入口：vector 32 为时钟（驱动滴答与 IPC 截止时间），36 为串口输入。
+/* 中断/异常总入口：0x72 为各核时钟，32 为 PIT 回退，36 为串口输入。
  * 内核态异常立即 panic；用户态异常按任务隔离处理（终结该任务，exit_status
  * 为 -100-vector）。vector 128 为系统调用。设备轮询与调度收尾。 */
 Frame *interrupt_dispatch(Frame*f){
  kernel_lock_acquire();
- if(f->vector==VEC_APIC_TIMER){
-  if(f->cs&3){Task*t=&tasks[current];arch_save(t);t->frame=f;}
-  cpu_account();apic_eoi();Frame*r=schedule();kernel_lock_release();return r;
+ if(f->vector==VEC_LAPIC_TIMER||f->vector==VEC_PIT_TIMER){
+  if(f->vector==VEC_PIT_TIMER)outb(0x20,0x20);
+  apic_eoi();
+  if(!timer_tick(f->vector)){kernel_lock_release();return f;}
  }
- if(f->vector==VEC_RESCHEDULE_IPI){uint64_t cr3;__asm__ volatile("mov %%cr3,%0":"=r"(cr3));__asm__ volatile("mov %0,%%cr3"::"r"(cr3):"memory");apic_eoi();kernel_lock_release();return f;}
+ if(f->vector==VEC_PREEMPT_IPI||(f->vector==VEC_LAPIC_TIMER&&cpu_index())){
+  if(f->vector==VEC_PREEMPT_IPI)apic_eoi();
+  if(!(f->cs&3)){kernel_lock_release();return f;}
+  Task*t=&tasks[current];arch_save(t);t->frame=f;
+  Frame*r=schedule();kernel_lock_release();return r;
+ }
+ if(f->vector==VEC_TLB_IPI){uint64_t cr3;__asm__ volatile("mov %%cr3,%0":"=r"(cr3));__asm__ volatile("mov %0,%%cr3"::"r"(cr3):"memory");apic_eoi();kernel_lock_release();return f;}
  if(f->vector==VEC_SPURIOUS){apic_eoi();kernel_lock_release();return f;}
  /* 设备 INTx：IOAPIC 固定投递到 0x50；固件只接 8259 时走 0x20+line，
   * 从片中断还需先经主片级联 0x22 并分别 EOI。PS/2 鼠标的 IRQ12 在两种
@@ -602,7 +628,6 @@ Frame *interrupt_dispatch(Frame*f){
  /* 其余 8259 投递的 IRQ（IRQ0/4 已分别由 PIT 与串口分支处理）只需应答，
   * 避免未处理向量让 8259 的 ISR 位滞留、后续中断被永久阻塞。 */
  else if(f->vector>=0x20&&f->vector<0x30&&f->vector!=VEC_PIT_TIMER&&f->vector!=VEC_SERIAL){outb(0xa0,0x20);outb(0x20,0x20);}
- if(f->vector==VEC_PIT_TIMER&&cpu_index()==0){ticks++;outb(0x20,0x20);apic_eoi();cpu_window_reset();cpu_account();ipc_deadlines();smp_preempt_all();}
  if(f->vector==VEC_SERIAL)console_irq();
  /* 空闲 CPU 在 ring0 收到中断时 current 为 -1，不能索引任务表；直接返回
   * 让 idle_loop 重新加锁调度即可。 */
@@ -685,9 +710,11 @@ void kernel_main(SfBootInfo*b){
  save_framebuffer(b);
  bundle_phys=b->bundle;bundle_bytes=b->bundle_bytes;
  arch_init();
- device_init(b);smp_init(b);device_irq_init();
+ device_init(b);
+ /* AP 发布 online 后在这把锁上等待时钟源选择与首次入队完成。 */
+ kernel_lock_acquire();smp_init(b);device_irq_init();
  SfLoadPlan p={0};
  build_init_plan(b,&p);
  if(task_new(&p,1)!=1)panic("bootstrap plan rejected");serial("[CORE] entering isolated sf-init.sfmod, timer=100Hz\n");
- kernel_lock_acquire();Frame*f=schedule();kernel_lock_release();arch_enter(f);
+ Frame*f=schedule();kernel_lock_release();arch_enter(f);
 }
