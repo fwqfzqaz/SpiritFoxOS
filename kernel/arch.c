@@ -2,7 +2,8 @@
 #include "font8x8.h"
 /* 每 CPU 的 GDT/TSS/IDT 与上下文切换：EFER、CR0/CR4 特性位只作用于当前
  * CPU；IDT 一次构建、所有 CPU 共享；TSS.rsp0 在任务切换时更新为私有内核栈。
- * 8259 PIC 与 PIT 时钟仍由 BSP 提供，AP 只接收 LAPIC IPI。 */
+ * 8259 PIC 与 PIT 在此建立，但只是兜底时钟：每 CPU 的本地 LAPIC 定时器
+ * 由 smp.c 启动，接管后 IRQ0 被屏蔽。 */
 typedef struct __attribute__((packed)){uint16_t lo,selector;uint8_t ist,attr;uint16_t mid;uint32_t hi,zero;} Gate;
 typedef struct __attribute__((packed)){uint16_t limit;uint64_t base;} Descriptor;
 typedef struct __attribute__((packed)){uint32_t reserved;uint64_t rsp0,rsp1,rsp2,reserved2,ist[7],reserved3;uint16_t reserved4,iomap;} Tss;
@@ -129,7 +130,7 @@ void arch_cpu_init(unsigned index){
  arch_load_idt();
 }
 /* BSP 初始化：构建共享 IDT、装载 CPU 0 的 GDT/TSS、配置 8259 重映射与
- * PIT 100Hz 时钟。 */
+ * PIT 100 Hz 兜底时钟（本地 LAPIC 定时器校准成功后由 smp.c 屏蔽 IRQ0）。 */
 void arch_init(void){
  for(unsigned i=0;i<256;i++){uint64_t a=(uint64_t)isr_table[i];idt[i]=(Gate){a&65535,8,i==8?1:0,(i==128||i==129)?0xee:0x8e,(a>>16)&65535,a>>32,0};}
  arch_cpu_init(0);

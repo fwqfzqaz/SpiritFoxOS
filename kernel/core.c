@@ -27,17 +27,7 @@ static struct {
 static uint32_t spawn_ticket_seq;
 static void kill_process(uint32_t,int);
 static int futex_wake(uint32_t,uint64_t,uint32_t);
-/* 中断向量编号：与 IDT 建立、APIC/IOAPIC 配置和 SMP IPI 约定保持一致。 */
-enum {
- VEC_PIT_TIMER=32,        /* BSP 上由 8259/IOAPIC 投递的 PIT 滴答 */
- VEC_SERIAL=36,           /* 串口输入 */
- VEC_DEVICE_IRQ=0x50,     /* IOAPIC 固定投递的 PCI INTx */
- VEC_APIC_TIMER=0x70,     /* LAPIC 定时器 */
- VEC_RESCHEDULE_IPI=0x71, /* SMP 抢占 IPI */
- VEC_SYSCALL=128,         /* 原生系统调用 */
- VEC_COMPAT_SYSCALL=0x81, /* Linux 兼容翻译器上行调用 */
- VEC_SPURIOUS=255,        /* LAPIC 伪中断 */
-};
+/* 中断向量编号见 kernel.h：定时器、IPI 与系统调用共用同一份定义。 */
 /* UEFI 传递的内存描述符结构见 kernel.h（BootMemory）。 */
 extern uint8_t kernel_end[];
 /* 校验 [start,start+bytes) 是否落在固件标记为可用（type 1/2）且预留的内存区间内，
@@ -579,14 +569,26 @@ static Frame *compat_deny(Task*t){
  kill_process(t->pid,SF_DENIED);
  Frame*r=schedule();kernel_lock_release();return r;
 }
-/* 中断/异常总入口：vector 32 为时钟（驱动滴答与 IPC 截止时间），36 为串口输入。
+/* 中断/异常总入口：0x72 为每 CPU 本地定时器（本核抢占；CPU0 额外推进全局
+ * 滴答、预算窗口与 IPC 截止时间），32 为 PIT 兜底时钟，36 为串口输入。
  * 内核态异常立即 panic；用户态异常按任务隔离处理（终结该任务，exit_status
  * 为 -100-vector）。vector 128 为系统调用。设备轮询与调度收尾。 */
 Frame *interrupt_dispatch(Frame*f){
  kernel_lock_acquire();
  if(f->vector==VEC_APIC_TIMER){
   if(f->cs&3){Task*t=&tasks[current];arch_save(t);t->frame=f;}
+  unsigned cpu=cpu_index();
+  /* 每核首次本地定时器中断留一行证据：证明该核的 LAPIC 定时器真的在跑，
+   * 而不只是被编程过。 */
+  if(!cpus[cpu].ticks++){serial("[TIME] cpu=");hex(cpu);serial(" local tick\n");}
+  /* 全局墙钟只由 CPU0 推进：各核同为 100 Hz，累加会让时间快 N 倍。 */
+  if(cpu==0){ticks++;cpu_window_reset();ipc_deadlines();}
   cpu_account();apic_eoi();Frame*r=schedule();kernel_lock_release();return r;
+ }
+ /* 抢占 IPI 只要求本核重新调度：不计滴答，也不重复记账。 */
+ if(f->vector==VEC_PREEMPT_IPI){
+  if(f->cs&3){Task*t=&tasks[current];arch_save(t);t->frame=f;}
+  apic_eoi();Frame*r=schedule();kernel_lock_release();return r;
  }
  if(f->vector==VEC_RESCHEDULE_IPI){uint64_t cr3;__asm__ volatile("mov %%cr3,%0":"=r"(cr3));__asm__ volatile("mov %0,%%cr3"::"r"(cr3):"memory");apic_eoi();kernel_lock_release();return f;}
  if(f->vector==VEC_SPURIOUS){apic_eoi();kernel_lock_release();return f;}

@@ -4,6 +4,7 @@
 #include <setjmp.h>
 #include "../../kernel/ipc.c"
 Task tasks[SF_MAX_THREADS];int cpu_currents[SF_MAX_CPUS];uint64_t ticks;
+unsigned sf_host_current_cpu;
 void task_wake(Task*t){t->state=T_READY;t->ready_since=ticks;}
 static Frame frames[2];static SfMessage buffers[2];static Task saved_tasks[SF_MAX_THREADS];static Endpoint saved_eps[ENDPOINTS];
 static unsigned checks;static int fail_in,fail_out,expected_panic;static jmp_buf recovery;

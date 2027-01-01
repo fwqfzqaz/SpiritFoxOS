@@ -1,4 +1,4 @@
-"""SMP bring-up, per-CPU contexts, thread lifecycle and thread/CPU quotas."""
+"""SMP bring-up, per-CPU contexts and local timers, thread lifecycle and thread/CPU quotas."""
 import argparse
 import json
 from pathlib import Path
@@ -9,6 +9,10 @@ from qemu_persist_test import VM,ROOT
 ONLINE_CPUS = re.compile(rb'^SMP: cpus=(\d+)\r?$', re.M)
 ONLINE_APS = re.compile(rb'^SMP: AP (\d+) online\r?$', re.M)
 IOAPIC_VECTOR = re.compile(rb'^\[IRQ\] IOAPIC ready vector=0x([0-9a-f]+)\r?$', re.M)
+# 每 CPU 本地定时器：BSP 报告校准出的 100 Hz 周期计数，之后每个核在第一次
+# 本地定时器中断时报告一行，证明该核的 LAPIC 定时器真的在投递。
+LAPIC_PERIOD = re.compile(rb'^\[TIME\] lapic timer count=(\d+) hz=100\r?$', re.M)
+LOCAL_TICKS = re.compile(rb'^\[TIME\] cpu=0x([0-9a-f]+) local tick\r?$', re.M)
 
 
 def check_thread_probe(vm):
@@ -31,7 +35,7 @@ def run(cpu_counts=(1,2)):
     for smp in cpu_counts:
         label='smp-thread-'+str(smp)
         disk=ROOT/'build'/(label+'.img');disk.write_bytes(source)
-        vm=VM(disk,label,smp=smp)
+        vm=VM(disk,label,smp=smp,boot_timeout=max(45,20*smp))
         clean=False
         try:
             vm.boot()
@@ -40,6 +44,10 @@ def run(cpu_counts=(1,2)):
             assert count and int(count[1])==smp, ('online CPU count',smp,count)
             assert aps==list(range(1,smp)), ('online application processors',smp,aps)
             irq = IOAPIC_VECTOR.search(vm.output)
+            period = LAPIC_PERIOD.search(vm.output)
+            local = sorted({int(v, 16) for v in LOCAL_TICKS.findall(vm.output)})
+            assert period, ('BSP LAPIC timer calibration', smp)
+            assert local == list(range(smp)), ('per-CPU local timer ticks', smp, local)
             vm.command('threads 1','threads: pid=1 limit=32 used=1')
             vm.command('threads 1 4','threads: pid=1 limit=4 used=1')
             vm.command('threads 1 7','threads: pid=1 limit=7 used=1')
@@ -67,11 +75,14 @@ def run(cpu_counts=(1,2)):
         finally:vm.close(clean)
         boots.append({'requested_vcpus':smp,'online_cpus':int(count[1]),'online_aps':aps,
                       'ioapic_vector':int(irq[1],16) if irq else None,
+                      'lapic_period':int(period[1]),
+                      'local_timer_ticks':local,
                       'thread_probe_rounds':2,'disk_unchanged':True})
     assert (ROOT/'build/persistent.img').read_bytes()==source
     counts = ', '.join(map(str,cpu_counts))
     print(f'SMP THREAD QEMU PASS: {len(boots)} boots ({counts} vCPUs); APs online, '
-          'thread and CPU budget controls passed, disk bytes unchanged',flush=True)
+          'per-CPU LAPIC timers firing on every CPU, thread and CPU budget controls '
+          'passed, disk bytes unchanged',flush=True)
     return {'boots':boots}
 
 

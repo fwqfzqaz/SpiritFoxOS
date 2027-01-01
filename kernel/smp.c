@@ -1,8 +1,9 @@
 #include "kernel.h"
 #include "iommu.h"
-/* SMP 启动与 LAPIC/IPI：MADT 收集启用 LAPIC，AP 经 0x8000 处 16→32→64 位
- * trampoline 进入 ap_entry_c，随后通过全局内核锁参与调度。BSP 仍由 8259
- * PIC + PIT 驱动，AP 只在收到 LAPIC IPI 或内核唤醒时调度。
+/* SMP 启动、LAPIC/IPI 与每 CPU 本地定时器：MADT 收集启用 LAPIC，AP 经
+ * 0x8000 处 16→32→64 位 trampoline 进入 ap_entry_c，随后通过全局内核锁
+ * 参与调度。每核的 LAPIC 周期定时器以 100 Hz 驱动本核抢占，BSP 额外推进
+ * 全局墙钟；校准失败时回落到 BSP 的 8259 PIC + PIT。
  * 每 CPU 通过 GS_BASE 指向自己的 Cpu 记录，cpu_index() 不依赖共享全局。 */
 #define LAPIC_BASE 0xfee00000ull
 #define LAPIC_ID 0x20
@@ -18,12 +19,15 @@
 #define LAPIC_LVT_LINT1 0x360
 #define LAPIC_LVT_ERROR 0x370
 #define LAPIC_ESR 0x280
-/* 避开 8259 重映射后的 0x20..0x2F：PIC 级联/从片中断与 IPI 不能共用向量。 */
-#define IPI_PREEMPT 0x70
-#define IPI_TLB 0x71
+#define LAPIC_TMICT 0x380
+#define LAPIC_TMCCT 0x390
+#define LAPIC_TDCR 0x3e0
 #define LAPIC_SPURIOUS 255
 #define TRAMPOLINE 0x8000
 Cpu cpus[SF_MAX_CPUS];
+/* 每 CPU 本地定时器的周期计数（16 分频下的 100 Hz）；0 表示校准失败，
+ * 系统回落到 BSP 的 PIT 100 Hz 时钟。 */
+static uint32_t lapic_period;
 static uint8_t ap_stacks[SF_MAX_CPUS][16384] __attribute__((aligned(16)));
 void ap_entry_c(void) __attribute__((noreturn));
 /* AP 引导映像：SIPI 总是从 0x8000 页首开始执行，因此 +0x00 先跳到代码，
@@ -82,13 +86,41 @@ static void lapic_init(unsigned index){
  lapic_write(LAPIC_ESR,0);lapic_write(LAPIC_ESR,0);
 }
 void apic_eoi(void){lapic_write(LAPIC_EOI,0);}
-void smp_preempt_all(void){if(smp_online()>1)lapic_broadcast(IPI_PREEMPT);}
-void smp_tlb_flush_all(void){if(smp_online()>1)lapic_broadcast(IPI_TLB);}
+void smp_preempt_all(void){if(smp_online()>1)lapic_broadcast(VEC_PREEMPT_IPI);}
+void smp_tlb_flush_all(void){if(smp_online()>1)lapic_broadcast(VEC_RESCHEDULE_IPI);}
 /* 真实时间延时：INIT 与 SIPI 之间必须有足够间隔，否则还在运行的 AP
  *（固件停放循环）会丢弃 SIPI。TSC 在 QEMU/真实硬件上随宿主时间前进。 */
 static uint64_t tsc(void){uint32_t lo,hi;__asm__ volatile("rdtsc":"=a"(lo),"=d"(hi));return((uint64_t)hi<<32)|lo;}
 static void delay_us(uint64_t us){uint64_t end=tsc()+us*1000;while(tsc()<end)__asm__ volatile("pause");}
 static void decimal(unsigned v){char b[12];unsigned n=0;do{b[n++]='0'+(v%10);v/=10;}while(v);for(unsigned i=0;i<n/2;i++){char t=b[i];b[i]=b[n-1-i];b[n-1-i]=t;}b[n]=0;serial(b);}
+/* 用 PIT 通道 2 的一次性窗口测量 LAPIC 计数速率：通道 2 不产生中断，也不
+ * 与通道 0 的系统滴答共用计数，可在关中断状态下安全充当参考时钟。窗口取
+ * 10 ms（11932 计数），量到的自减差值就是 100 Hz 的周期计数。 */
+static uint32_t lapic_calibrate(void){
+ outb(0x61,(inb(0x61)&0xfc)|1);            /* 通道 2 门控拉高、扬声器关闭 */
+ outb(0x43,0xb0);                          /* 通道 2、模式 0（一次性）、二进制 */
+ outb(0x42,11932&255);outb(0x42,11932>>8);
+ lapic_write(LAPIC_TDCR,3);                /* 16 分频：与运行时一致 */
+ lapic_write(LAPIC_TMICT,0xffffffffu);     /* 一次性、最大计数 */
+ uint64_t end=tsc()+1000000000ull;         /* 1 s 上界：PIT 缺失时不死等 */
+ while(!(inb(0x61)&0x20)&&tsc()<end)__asm__ volatile("pause");
+ int expired=(inb(0x61)&0x20)!=0;
+ uint32_t left=lapic_read(LAPIC_TMCCT);
+ lapic_write(LAPIC_TMICT,0);               /* 先停下，等本核正式启动周期模式 */
+ if(!expired)return 0;
+ uint64_t measured=0xffffffffull-left;
+ /* 0 表示 LAPIC 计数不递减（虚拟化未实现计数）；过大表示窗口不是 10 ms。 */
+ if(!measured||measured>0x10000000ull)return 0;
+ return (uint32_t)measured;
+}
+/* 启动本核的周期定时器；校准失败时保持 LVT 屏蔽，由 BSP 的 PIT 兜底。 */
+static int lapic_timer_start(void){
+ if(!lapic_period)return 0;
+ lapic_write(LAPIC_TDCR,3);
+ lapic_write(LAPIC_LVT_TIMER,VEC_APIC_TIMER|(1u<<17)); /* 周期模式、未屏蔽 */
+ lapic_write(LAPIC_TMICT,lapic_period);
+ return 1;
+}
 static int firmware_read(void*c,uint64_t address,void*dst,size_t bytes){
  if(address>=0x100000000ull||bytes>0x100000000ull-address)return 1;
  SfBootInfo*b=c;BootMemory*map=(void*)b->memory_map;
@@ -117,6 +149,14 @@ void smp_init(SfBootInfo*b){
  cpus[0].index=0;cpus[0].bsp=1;cpus[0].online=1;
  space_apic_init();write_gs(&cpus[0]);lapic_init(0);cpus[0].apic_id=lapic_id();
  serial("SMP: bsp apic=");hex(cpus[0].apic_id);serial("\n");
+ /* 每 CPU 定时器：校准成功则接管 100 Hz 抢占并把 PIT 降为兜底（屏蔽 IRQ0，
+  * 否则两个时钟源会各自推进一次全局滴答）。 */
+ lapic_period=lapic_calibrate();
+ if(lapic_period){
+  lapic_timer_start();
+  outb(0x21,inb(0x21)|1u);
+  serial("[TIME] lapic timer count=");decimal(lapic_period);serial(" hz=100\n");
+ }else serial("[TIME] lapic timer unavailable; pit fallback\n");
  SfMadtInfo info;unsigned count=1;
  if(!sf_acpi_madt(firmware_read,b,b->acpi_rsdp,&info)){
   if(info.x2apic_count){serial("SMP: MADT x2APIC entries=");decimal(info.x2apic_count);serial("\n");}
@@ -126,14 +166,14 @@ void smp_init(SfBootInfo*b){
  for(unsigned i=1;i<count;i++){start_ap(i,&gd);if(cpus[i].online){serial("SMP: AP ");decimal(i);serial(" online\n");}else{serial("SMP: AP ");decimal(i);serial(" timeout\n");}}
  serial("SMP: cpus=");decimal(smp_online());serial("\n");
 }
-/* AP 入口：trampoline 已切到本核栈；建立每 CPU GDT/TSS/IDT 与 LAPIC 后
- * 加入全局调度循环，永不返回。 */
+/* AP 入口：trampoline 已切到本核栈；建立每 CPU GDT/TSS/IDT、LAPIC 与本地
+ * 周期定时器后加入全局调度循环，永不返回。 */
 void ap_entry_c(void) __attribute__((noreturn));
 void ap_entry_c(void){
  lapic_base_enable();uint32_t id=lapic_id();unsigned index=SF_MAX_CPUS;
  for(unsigned i=1;i<SF_MAX_CPUS;i++)if(cpus[i].boot_stack&&cpus[i].apic_id==id){index=i;break;}
  if(index==SF_MAX_CPUS){__asm__ volatile("cli");for(;;)__asm__ volatile("hlt");}
- arch_cpu_init(index);lapic_init(index);
+ arch_cpu_init(index);lapic_init(index);lapic_timer_start();
  __atomic_store_n(&cpus[index].online,1,__ATOMIC_RELEASE);
  for(;;){kernel_lock_acquire();Frame*f=schedule();kernel_lock_release();arch_enter(f);}
 }

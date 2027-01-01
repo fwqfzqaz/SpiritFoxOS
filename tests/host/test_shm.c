@@ -4,6 +4,7 @@
  * 授权规则、关闭回收与进程死亡级联。 */
 Task tasks[SF_MAX_THREADS];
 int cpu_currents[SF_MAX_CPUS];
+unsigned sf_host_current_cpu;
 uint64_t ticks;
 static unsigned checks;
 #define CHECK(x) do{checks++;if(!(x)){printf("SHM FAIL line %d: %s\n",__LINE__,#x);return 1;}}while(0)

@@ -93,5 +93,18 @@ int main(void){
   }
   for(unsigned i=0;i<count;i++)CHECK(runs[i]>0);
  }
- printf("SCHEDULER PASS: %u checks; actual selection/configuration, per-CPU runqueues %u words, affinity/migration, 1000 ready-set traces, maximum observed dispatch gap %u ticks, aliases/authority/reuse and bad return frame\n",checks,(unsigned)RQ_WORDS,longest);return 0;
+ /* K1.2：每 CPU 本地定时器。只有 CPU0 推进全局滴答，其他核只累加自己的
+  * 计数；抢占 IPI 触发的重调度不产生滴答。 */
+ ready(1);core_allow_schedule=1;ticks=5;cpus[0].ticks=cpus[1].ticks=0;sf_host_online_cpus=2;sf_host_current_cpu=0;
+ Frame irq={0};irq.vector=VEC_APIC_TIMER;irq.cs=0x1b;
+ CHECK(interrupt_dispatch(&irq)==&irq&&ticks==6&&cpus[0].ticks==1&&cpus[1].ticks==0&&core_last_save==&tasks[0]);
+ CHECK(interrupt_dispatch(&irq)==&irq&&ticks==7&&cpus[0].ticks==2);
+ Frame ipi={0};ipi.vector=VEC_PREEMPT_IPI;ipi.cs=0x1b;core_last_arch=0;
+ CHECK(interrupt_dispatch(&ipi)==&ipi&&ticks==7&&cpus[0].ticks==2&&core_last_arch==&tasks[0]);
+ /* 非 BSP 的本地定时器只动自己的计数：全局墙钟仍由 CPU0 保持。 */
+ ready(1);ticks=7;cpus[0].ticks=2;sf_host_current_cpu=1;
+ Frame ap={0};ap.vector=VEC_APIC_TIMER;
+ CHECK(interrupt_dispatch(&ap)==&frames[0]&&ticks==7&&cpus[1].ticks==1&&cpus[0].ticks==2);
+ sf_host_current_cpu=0;
+ printf("SCHEDULER PASS: %u checks; actual selection/configuration, per-CPU runqueues %u words, affinity/migration, 1000 ready-set traces, maximum observed dispatch gap %u ticks, per-CPU local timer tick accounting, aliases/authority/reuse and bad return frame\n",checks,(unsigned)RQ_WORDS,longest);return 0;
 }

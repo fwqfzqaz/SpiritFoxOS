@@ -32,8 +32,9 @@ typedef struct {
 } Task;
 _Static_assert(offsetof(Task,fxstate)%16==0&&sizeof(Task)%16==0,"FXSAVE task alignment");
 _Static_assert(SF_CAP_LIMIT_MAX==sizeof(((Task*)0)->caps)/sizeof(Cap),"capability limit/table size");
-/* 每 CPU 运行态；cpu_index() 经 GS_BASE 定位本核。 */
-typedef struct {uint32_t index,apic_id,online,bsp;uint64_t boot_stack;} Cpu;
+/* 每 CPU 运行态；cpu_index() 经 GS_BASE 定位本核。ticks 是本核本地定时器
+ * 已经历的滴答数（只用于本核抢占与诊断），全局墙钟仍是 ticks。 */
+typedef struct {uint32_t index,apic_id,online,bsp;uint64_t boot_stack,ticks;} Cpu;
 typedef struct {uint32_t ticket,serving;} KernelLock;
 /* UEFI 传递的内存描述符（与 boot/efi_stub 的 SfBootInfo.memory_map 对齐）。 */
 typedef struct {uint64_t physical,virtual_address,pages,attribute;uint32_t type,reserved;} BootMemory;
@@ -44,14 +45,28 @@ typedef struct {uint64_t bytes;uint32_t frames,reserved;} SfMemoryPlan;
 extern uint8_t kernel_end[];
 extern Task tasks[SF_MAX_THREADS];extern int cpu_currents[SF_MAX_CPUS];extern uint64_t ticks;
 extern KernelLock kernel_lock;extern Cpu cpus[SF_MAX_CPUS];
+/* 中断向量编号：IDT 建立、APIC/IOAPIC 配置、SMP IPI 与每 CPU 定时器
+ * 共用这一份，避免同一向量在调度与定时器之间被复用。 */
+enum {
+ VEC_PIT_TIMER=32,        /* BSP 兜底：8259/IOAPIC 投递的 PIT 滴答 */
+ VEC_SERIAL=36,           /* 串口输入 */
+ VEC_DEVICE_IRQ=0x50,     /* IOAPIC 固定投递的 PCI INTx */
+ VEC_PREEMPT_IPI=0x70,    /* 跨核抢占 IPI：只重调度，不计时 */
+ VEC_RESCHEDULE_IPI=0x71, /* 重调度与 TLB 失效 IPI（重载 CR3） */
+ VEC_APIC_TIMER=0x72,     /* 每 CPU 本地 LAPIC 周期定时器 */
+ VEC_SYSCALL=128,         /* 原生系统调用 */
+ VEC_COMPAT_SYSCALL=0x81, /* Linux 兼容翻译器上行调用 */
+ VEC_SPURIOUS=255,        /* LAPIC 伪中断 */
+};
 #ifdef SF_HOST_TEST
-static inline unsigned cpu_index(void){return 0;}
+/* 宿主用例可调整模拟在线核数与当前核，覆盖唤醒选核、跨核迁移与
+ * 每 CPU 定时器记账。 */
+extern unsigned sf_host_online_cpus;extern unsigned sf_host_current_cpu;
+static inline unsigned cpu_index(void){return sf_host_current_cpu;}
 #define smp_preempt_all() ((void)0)
 #define smp_tlb_flush_all() ((void)0)
 #define smp_init(b) ((void)(b))
 #define apic_eoi() ((void)0)
-/* 宿主用例可调整模拟在线核数，覆盖唤醒选核与跨核迁移。 */
-extern unsigned sf_host_online_cpus;
 static inline unsigned smp_online(void){return sf_host_online_cpus;}
 static inline unsigned smp_online_mask(void){unsigned n=sf_host_online_cpus;if(n>SF_MAX_CPUS)n=SF_MAX_CPUS;return n?((1u<<n)-1u):1u;}
 #else

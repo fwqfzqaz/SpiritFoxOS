@@ -3,6 +3,7 @@
 #include <string.h>
 #include "../../kernel/ipc.c"
 Task tasks[SF_MAX_THREADS];int cpu_currents[SF_MAX_CPUS];uint64_t ticks;
+unsigned sf_host_current_cpu;
 void task_wake(Task*t){t->state=T_READY;t->ready_since=ticks;}
 static Frame frames[SF_MAX_THREADS];static unsigned checks;
 #define CHECK(x) do{checks++;if(!(x)){fprintf(stderr,"SCHED IPC FAIL line %d: %s\n",__LINE__,#x);exit(1);}}while(0)

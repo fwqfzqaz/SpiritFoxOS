@@ -4,7 +4,7 @@
 
 ## 任务、线程与 SMP 调度
 
-内核同时支持多 CPU（MADT/LAPIC，`SF_MAX_CPUS=8`）与同进程多线程（`SF_MAX_THREADS=1024` 线程槽，`SF_MAX_TASKS=256` 任务槽；进程预算按启动页框数 `frames/128` 推导并夹在 8..256，经 `SYS_CAPACITY_INFO` 只读可见）。调度仍为 100 Hz 抢占、0–3 基础优先级与每四 tick 等待老化，但就绪集合按核拆成独立运行队列（每个队列是 1024 位位图加计数）：创建与唤醒时按任务亲和掩码在在线核中选队列最短者入队，调度时只把本核队列压缩成候选数组交给策略函数，不再扫描整张任务表；本核队列为空时从其他核迁移一个亲和允许本核的就绪任务。选中即出队，被换出、阻塞或退出时出队，因此同一任务不会同时出现在两个队列中。
+内核同时支持多 CPU（MADT/LAPIC，`SF_MAX_CPUS=8`）与同进程多线程（`SF_MAX_THREADS=1024` 线程槽，`SF_MAX_TASKS=256` 任务槽；进程预算按启动页框数 `frames/128` 推导并夹在 8..256，经 `SYS_CAPACITY_INFO` 只读可见）。调度为 100 Hz 抢占（每 CPU 本地 LAPIC 定时器，PIT 仅兜底）、0–3 基础优先级与每四 tick 等待老化，就绪集合按核拆成独立运行队列（每个队列是 1024 位位图加计数）：创建与唤醒时按任务亲和掩码在在线核中选队列最短者入队，调度时只把本核队列压缩成候选数组交给策略函数，不再扫描整张任务表；本核队列为空时从其他核迁移一个亲和允许本核的就绪任务。选中即出队，被换出、阻塞或退出时出队，因此同一任务不会同时出现在两个队列中。
 
 ### 线程模型
 
@@ -12,7 +12,19 @@
 
 每个线程还持有自己的 `fs_base`（切换时写入 `IA32_FS_BASE`）、兼容入口/帧页/翻译器栈，以及 `clear_tid`（退出时写 0 并唤醒的 futex 地址）。兼容线程的帧页固定在 `SF_COMPAT_FRAME_BASE(0x40500000)` 起每槽 4 KiB 的窗口内，翻译器栈复用该线程用户栈顶；因此多线程可同时停留在上行调用中而互不覆盖。线程退出先把 tid 清零并 `futex_wake`，再解映射用户栈与帧页并释放物理页。
 
-`smp_preempt_all()` 只在在线 CPU 数大于 1 时发送 LAPIC 广播 IPI（向量 `0x70`）；BSP 的 PIT 在自己的核上推进 `ticks` 并调用预算窗口重置，AP 由 IPI 进入调度。所有 CPU 的调度、任务表修改、能力的授予/回收都在全局 ticket 自旋锁 `kernel_lock` 内完成；获取锁先 `cli`，因此临界区不可被同核中断重入。
+`smp_preempt_all()` 只在在线 CPU 数大于 1 时发送 LAPIC 广播 IPI（向量 `0x70`，只重调度、不计滴答）；每核自己的本地定时器每 10 ms 抢占本核，因此广播只用于"把新就绪任务推给别的核"。全局墙钟 `ticks` 只由 CPU0 的本地定时器推进（同时重置预算窗口并处理 IPC 截止时间），其他核只累加自己的 `cpus[i].ticks`，避免 N 个核各推进一次让时间快 N 倍。所有 CPU 的调度、任务表修改、能力的授予/回收都在全局 ticket 自旋锁 `kernel_lock` 内完成；获取锁先 `cli`，因此临界区不可被同核中断重入。
+
+### 每 CPU 本地定时器
+
+每核使用 LAPIC 周期定时器（LVT 向量 `0x72`，分频 16）以 100 Hz 驱动本核抢占；BSP 的 8259 PIC + PIT 只在校准失败时作为兜底时钟。
+
+- **校准**：BSP 启动 AP 之前，用 PIT 通道 2 的一次性 10 ms 窗口（11932 计数）测量 LAPIC 计数速率——通道 2 不产生中断，也不与通道 0 的系统滴答共用计数，因此可在关中断状态下安全充当参考时钟。窗口内的自减差值就是 16 分频下 100 Hz 的周期计数，各核共用同一数值。
+- **启动**：BSP 校准成功后立即启动自己的周期定时器并屏蔽 8259 的 IRQ0，避免 PIT 与本地定时器各推进一次滴答；每个 AP 在自己的初始化路径（`ap_entry_c`）建立 GDT/TSS/IDT 与 LAPIC 后启动本地定时器，再置 `online`。
+- **回落**：PIT 缺失或 LAPIC 计数不递减（部分虚拟化）时校准返回 0，`LVT_TIMER` 保持屏蔽，IRQ0 继续投递到向量 `0x20`，系统退回"BSP PIT 100 Hz + 广播 IPI"的旧路径，并在串口报告 `[TIME] lapic timer unavailable; pit fallback`。
+- **计时归属**：本地定时器中断在 CPU0 上推进全局 `ticks`、预算窗口与 IPC 截止时间；在所有核上只累加本核计数并触发本核抢占。抢占 IPI 走独立向量，不产生滴答，也不重复记账。
+- **证据**：串口在 BSP 上打印 `[TIME] lapic timer count=<周期计数> hz=100`，每个核在第一次本地定时器中断时打印 `[TIME] cpu=0x<索引> local tick`；`qemu_smp_test.py` 要求 `--cpus` 指定的每个核都出现该行，证明定时器真的在投递而不只是被编程过。
+
+TSC-deadline 模式（`IA32_TSC_DEADLINE`）尚未启用：它需要 TSC 频率标定与迁移语义，留到 x2APIC/IRQ 亲和（K1.5）一并处理。
 
 ### 选择与唤醒
 
@@ -68,7 +80,7 @@ threads-test         # 创建/回收线程并检查配额与预算
 
 ### 验证与限制
 
-`test_scheduler`、`test_sched_ipc` 覆盖原有选择/老化/唤醒路径；`test_scheduler` 额外覆盖每 CPU 队列入队/出队、默认亲和、按负载选核、空闲核迁移、亲和阻止迁移与 `SYS_TASK_AFFINITY` 的参数门禁/重新排队；`test_threads` 用实际 `task_new`/`SYS_THREAD_CREATE` 路径覆盖线程创建、共享地址空间、配额拒绝与预算过滤。`qemu_priority_test.py` 在真实 VM 验证优先级；`qemu_smp_test.py` 分别以 `-smp 1` 与 `-smp 2` 启动产品镜像，检查 `SMP: cpus=2`、线程/预算命令输出与关机路径。
+`test_scheduler`、`test_sched_ipc` 覆盖原有选择/老化/唤醒路径；`test_scheduler` 额外覆盖每 CPU 队列入队/出队、默认亲和、按负载选核、空闲核迁移、亲和阻止迁移、`SYS_TASK_AFFINITY` 的参数门禁/重新排队，以及本地定时器中断的滴答归属（CPU0 推进全局滴答、其他核只累加本核计数、抢占 IPI 不产生滴答）；`test_threads` 用实际 `task_new`/`SYS_THREAD_CREATE` 路径覆盖线程创建、共享地址空间、配额拒绝与预算过滤。`qemu_priority_test.py` 在真实 VM 验证优先级；`qemu_smp_test.py` 按 `--cpus` 逐档启动产品镜像，检查 `SMP: cpus=<n>`、每核本地定时器证据行、线程/预算命令输出与关机路径。
 
 2026-12-03 扩展评估使用 QEMU 11.0.92、q35、TCG 和 max CPU。4 核与 8 核均全部上线，
 两轮线程探针和预算操作通过，磁盘字节一致。8 核存储与 virtio-net 共存 VM 通过 INTx、
@@ -107,11 +119,11 @@ Core 0 的每个执行流（任务主线程或同进程线程）拥有私有、1
 
 ### 多核上下文（SMP）
 
-BSP 在 `smp_init` 中先建立 `cpus[0]` 记录、启用 LAPIC 并把 `GS_BASE`（MSR `0xC0000101`）指向本核 `Cpu`，`cpu_index()` 由此读取核索引，不依赖共享全局。AP 通过 0x8000 的 16→32→64 位 trampoline 进入 `ap_entry_c`，建立自己的 GDT/TSS/故障栈后置 `online`；每 CPU 的 GDT 槽位固定（0x08 代码、0x10 数据、0x28 TSS），TSS 的 `rsp0` 在 `arch_task` 切换时指向该任务的内核栈。IDT 全核共享，定时器中断仍只走 BSP 的 8259/PIT，AP 通过 LAPIC IPI（向量 `0x70` 和 `0x71`）参与抢占与 TLB 刷新。
+BSP 在 `smp_init` 中先建立 `cpus[0]` 记录、启用 LAPIC 并把 `GS_BASE`（MSR `0xC0000101`）指向本核 `Cpu`，`cpu_index()` 由此读取核索引，不依赖共享全局。AP 通过 0x8000 的 16→32→64 位 trampoline 进入 `ap_entry_c`，建立自己的 GDT/TSS/故障栈后置 `online`；每 CPU 的 GDT 槽位固定（0x08 代码、0x10 数据、0x28 TSS），TSS 的 `rsp0` 在 `arch_task` 切换时指向该任务的内核栈。IDT 全核共享；每核的 LAPIC 周期定时器（向量 `0x72`）驱动本核抢占，IPI（向量 `0x70` 抢占、`0x71` 重调度与 TLB 刷新）负责跨核通知。
 
 切换上下文时 `arch_task` 更新 `rsp0`、CR3、FNINIT/FLDENV/FXRSTOR，再 `iretq` 进入用户帧。空闲等待不继续使用刚换出任务的内核栈：每 CPU 有独立 16 KiB 空闲栈，进入前先切到内核地址空间，因此 LAPIC MMIO 页始终可写，进程页表回收不会影响空闲核。LAPIC 基址固定为 `0xFEE00000`，在启动页表、AP 页表和每个任务空间的 3–4 GiB MMIO 窗口中都建立映射；AP 的 LINT0 屏蔽，BSP 保持 ExtINT。
 
-SMP 机制的验证范围为 QEMU q35 TCG 的 1、2、4 和 8 核。x2APIC、CPU 热插拔、每核独立定时器、中断亲和性与跨核实时保证待补。
+SMP 机制的验证范围为 QEMU q35 TCG 的 1、2、4 核（完整回归）；8 vCPU 在只有 2 个宿主核的构建机上无法稳定跑完启动自检，`HEAD` 基线同样失败，因此 8 核可用性仍是 K1 退出条件而非已证能力。x2APIC、CPU 热插拔、中断亲和性、TSC-deadline 与跨核实时保证待补。
 
 ### 验证范围
 

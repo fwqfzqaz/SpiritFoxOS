@@ -1,6 +1,6 @@
 # 交接文档：内核优先推进队列
 
-更新日期：2026-12-31 · 队列版本 3.1 · 当前阶段 **K1**
+更新日期：2027-01-01 · 队列版本 3.2 · 当前阶段 **K1**
 
 这份文档不是愿景，是**排好序的工作队列**。任何人接手，从这里领取下一个可做的任务；任何新需求，按第 6 节的规则插入，而不是另起一条线。
 
@@ -34,7 +34,7 @@
 - **K0.2 冻结清单生效**：DONE——第 3 节与 README「已知限制」、STATUS 第 6 节三处冻结范围一致；新需求先按第 3、6 节判定。
 - **K0.3 基线复核**：DONE——第 2 节 16 项生成事实与 `limits_probe` 逐项一致，`./fox lint docs`（23 个文档与事实块）通过，K0 收口（D1）。
 
-K0 已 `DONE`。当前领取 **K1.1 每 CPU 运行队列 + 迁移 + 任务亲和掩码**（见 4.1）；K1.2 每 CPU LAPIC 定时器待接续。
+K0 已 `DONE`。**K1.1 每 CPU 运行队列**与 **K1.2 每 CPU LAPIC 定时器**已 `DONE`；当前领取 **K1.3 定向 IPI**（见 4.1），K1.4 拆锁待接续。
 
 ## 1. 为什么重构：三条结构性赤字
 
@@ -76,7 +76,7 @@ K0 已 `DONE`。当前领取 **K1.1 每 CPU 运行队列 + 迁移 + 任务亲和
 | --- | --- | --- |
 | 全局内核锁 | 快路径无全局锁，子系统锁 + 明确锁序 | K1 |
 | 单 runqueue / 全表扫描 | 每 CPU 队列 + 位图或树选择（K1.1 已落地位图队列；策略仍按本核就绪数线性） | K1 |
-| BSP PIT 100 Hz | 每 CPU 本地定时器 + 高精度超时 | K1、K6 |
+| BSP PIT 100 Hz | 每 CPU 本地 LAPIC 定时器（K1.2 已落地，PIT 仅兜底）+ 高精度超时对象 | K1、K6 |
 | 用户窗口 1–2 GiB | 47 位用户地址空间 | K2 |
 | 页配额 4096 页 | 可配置进程内存预算（≥ 1 GiB） | K2 |
 | 即时铺页 | 按需分页 + CoW + 回收 | K2 |
@@ -90,27 +90,27 @@ K0 已 `DONE`。当前领取 **K1.1 每 CPU 运行队列 + 迁移 + 任务亲和
 <!-- 由 `python3 tools/docs_facts.py --write` 生成；来源：tests/footprint-baseline.json。请勿手改；更新基线需显式提交 `python3 tools/footprint.py --write-baseline` 的产物。 -->
 | 足迹 | 基线值 |
 | --- | --- |
-| 内核 text | 211934 B |
-| 内核 rodata | 42284 B |
-| 内核 data | 5464 B |
-| 内核 BSS | 30714536 B |
-| 内核映射合计 | 30974218 B |
-| `sf-init` 映像 / 清单声明 | 430757 B / 2097152 B |
+| 内核 text | 217707 B |
+| 内核 rodata | 61992 B |
+| 内核 data | 6584 B |
+| 内核 BSS | 30729800 B |
+| 内核映射合计 | 31016083 B |
+| `sf-init` 映像 / 清单声明 | 431203 B / 2097152 B |
 
 | 模块 | 代码段 | 常驻页 |
 | --- | --- | --- |
 | `sf-ahci.sfmod` | 4974 B | 3 |
-| `sf-fs.sfmod` | 85607 B | 177 |
+| `sf-fs.sfmod` | 86247 B | 177 |
 | `sf-gui-probe.sfmod` | 947 B | 1 |
-| `sf-init.sfmod` | 200325 B | 106 |
+| `sf-init.sfmod` | 200816 B | 106 |
 | `sf-libsf.sfmod` | 19923 B | 7 |
-| `sf-native.sfmod` | 39173 B | 12 |
+| `sf-native.sfmod` | 39072 B | 12 |
 | `sf-nvme.sfmod` | 4644 B | 4 |
-| `sf-persist.sfmod` | 118837 B | 78 |
+| `sf-persist.sfmod` | 118720 B | 78 |
 | `sf-time.sfmod` | 5252 B | 2 |
 | `sf-usb.sfmod` | 9833 B | 3 |
 | `sf-virtio-blk.sfmod` | 7267 B | 4 |
-| `sf-virtio-net.sfmod` | 20659 B | 8 |
+| `sf-virtio-net.sfmod` | 20708 B | 8 |
 | `sf-wm.sfmod` | 45964 B | 14 |
 <!-- END GENERATED:footprint -->
 
@@ -150,7 +150,7 @@ K0 已 `DONE`。当前领取 **K1.1 每 CPU 运行队列 + 迁移 + 任务亲和
 **工作项**
 
 - [x] K1.1 每 CPU 运行队列 + 迁移；任务亲和掩码。DONE——每 CPU 位图队列、唤醒选核、空闲核迁移、`SYS_TASK_AFFINITY=58`（仅 PID1）；E1 `test_scheduler` 覆盖入队/出队/选核/迁移/亲和门禁，E2 `qemu_smp_test --cpus 1 2` 通过。
-- [ ] K1.2 每 CPU LAPIC 定时器（TSC-deadline 或周期），PIT 仅 fallback。
+- [x] K1.2 每 CPU LAPIC 周期定时器（100 Hz），PIT 仅兜底。DONE——PIT 通道 2 的 10 ms 窗口校准 LAPIC 周期计数，每核 LVT 向量 `0x72` 周期投递；CPU0 用本地定时器推进全局 `ticks`、预算窗口与 IPC 截止时间，其他核只累加 `cpus[i].ticks`；校准成功即屏蔽 8259 IRQ0，失败回落 PIT 并在串口报告；抢占 IPI 拆为独立向量 `0x70`，不再借用定时器分支。E1 `test_scheduler` 覆盖三种滴答归属；E2 `qemu_smp_test --cpus 1 2 4` 要求每个核都出现 `[TIME] cpu=… local tick`（8 vCPU 在只有 2 个宿主核的构建机上无法稳定跑完启动自检，HEAD 基线同样失败，列为本机环境限制而非回归）。
 - [ ] K1.3 定向 IPI：单播重调度、按掩码 TLB shootdown。
 - [ ] K1.4 拆锁：调度、内存、IPC、SHM、设备各用独立锁；写入锁序文档并加断言。
 - [ ] K1.5 x2APIC 探测与启用；IRQ 亲和。
@@ -332,7 +332,7 @@ K0 已 `DONE`。当前领取 **K1.1 每 CPU 运行队列 + 迁移 + 任务亲和
 | K0.2 冻结清单生效 | DONE | — | 2026-12-30 | 第 3 节与 README/STATUS 冻结范围一致（D1） |
 | K0.3 基线复核 | DONE | — | 2026-12-30 | 16/16 生成事实与 `limits_probe` 一致；`./fox lint docs` 通过（D1） |
 | K1.1 每 CPU 运行队列 | DONE | E1+E2 | 2026-12-30 | `test_scheduler`（E1）；`qemu_smp_test --cpus 1 2`（E2）；`SYS_TASK_AFFINITY=58` |
-| K1.2 每 CPU 定时器 | TODO | — | — | — |
+| K1.2 每 CPU 定时器 | DONE | E1+E2 | 2027-01-01 | `test_scheduler` 滴答归属（E1）；`qemu_smp_test --cpus 1 2 4` 每核 `[TIME] cpu=… local tick`（E2） |
 | K1.3 定向 IPI | TODO | — | — | — |
 | K1.4 拆锁与锁序 | TODO | — | — | — |
 | K1.5 x2APIC 与 IRQ 亲和 | TODO | — | — | — |
@@ -404,6 +404,7 @@ K1.1 → K2.1 → K2.2 → [新任务：按 CPU 页错误统计] → K2.3
 
 ## 9. 变更记录
 
+- **2027-01-01（K1.2 每 CPU 定时器）**：每核改用 LAPIC 周期定时器（向量 `0x72`，100 Hz），用 PIT 通道 2 的 10 ms 窗口校准周期计数；全局 `ticks`、预算窗口与 IPC 截止时间只由 CPU0 推进，其他核只累加本核计数；校准成功即屏蔽 8259 IRQ0，失败回落 PIT；抢占 IPI 从定时器向量拆分为独立向量 `0x70`。`qemu_smp_test` 增加每核定时器证据断言，并让启动等待时间随 vCPU 数放宽（8 vCPU 在 2 核宿主上自检远超原 45 s）；同时按流程刷新 `tests/footprint-baseline.json`（HEAD 基线已漂移，非本任务引入）。
 - **2026-12-31（模块接口契约）**：新增规范性文档[内核—模块接口契约](../architecture/MODULE_INTERFACE.md)，明确"内核只提供一份接口、模块只能使用这份接口、不得裸调用"；K3 增补接口唯一性与完整性目标、K3.8 裸调用清零与接口门禁，并补入门禁表。
 - **2026-12-30（1.0 前证据口径）**：K0–K7 不要求真机验证，阶段退出一律用 E1/E2；E3 真机项只在 1.0 发布门执行，不再列入 K1–K7 的任何完成定义。
 - **2026-12-30（核对）**：修正交接任务的证据与前置矛盾——K0 未完成前不得领取 K1.1；K1/K4 的 E3 性能指标改为 1.0 发布门验收、不再阻塞阶段退出；K2 补入 64 GiB 物理内存上限；K7 步骤补齐 GOALS 验收矩阵；同步 STATUS 的配额与解冻条件。

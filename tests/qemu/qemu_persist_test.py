@@ -19,8 +19,11 @@ from mkreadfs import create as create_readfs
 
 
 class VM:
-    def __init__(self, disk, name, extra=(), debug=None, stop_on_error=False, iommu=False, writable=True, memory=256, iommu_options=None, legacy=False, cpu=None, smp=1, net=False, *, host_timing=False):
+    def __init__(self, disk, name, extra=(), debug=None, stop_on_error=False, iommu=False, writable=True, memory=256, iommu_options=None, legacy=False, cpu=None, smp=1, net=False, *, host_timing=False, boot_timeout=45):
         print('Persistence VM: '+name,flush=True)
+        # TCG 下自检耗时随 vCPU 数上升：8 核启动明显慢于 1–4 核，谁等自检谁
+        # 自己给足预算，而不是把默认 45 s 拉长影响全部用例。
+        self.boot_timeout = boot_timeout
         # None inherits the shared profile. Explicit multi-CPU rows require it
         # to be the guest topology, including when the runner is deterministic.
         self.required_smp = smp if smp is not None and smp > 1 else None
@@ -103,7 +106,7 @@ class VM:
         self.expect(marker, self.send(command))
 
     def boot(self, marker='PERSIST READY'):
-        self.expect('BOOT TESTS PASSED')
+        self.expect('BOOT TESTS PASSED', timeout=self.boot_timeout)
         if self.required_smp is not None:
             expected = f'SMP: cpus={self.required_smp}'
             if expected.encode() not in self.output.splitlines():

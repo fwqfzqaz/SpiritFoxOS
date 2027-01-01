@@ -4,6 +4,8 @@
 #include "../../kernel/kernel.h"
 
 Task tasks[SF_MAX_THREADS];int cpu_currents[SF_MAX_CPUS];
+/* 宿主没有 smp.c：cpu_index() 读取的当前核在 IPC 用例里固定为 BSP。 */
+unsigned sf_host_current_cpu;
 uint64_t ticks;
 void task_wake(Task*t){t->state=T_READY;t->ready_since=ticks;}
 static Frame frames[SF_MAX_THREADS];
