@@ -427,18 +427,20 @@ int user_exec(Task*t,uint64_t v){uint64_t*p=pte(t,v,0);return p&&(*p&1)&&(*p&4)&
 /* 解除一段用户映射并归还页池物理页；线程栈退出使用。 */
 int space_unmap_range(Task*t,uint64_t v,uint64_t bytes){
  if((v&4095)||(bytes&4095)||!bytes||v<SF_BASE||v>=0x80000000ull||bytes>0x80000000ull-v)return SF_INVALID;
- Task*m=task_main(t);int freed=0;
+ Task*m=task_main(t);int changed=0;
  for(uint64_t a=v;a<v+bytes;a+=4096){uint64_t*p=pte(t,a,0);if(!p||!(*p&1))continue;
   uint64_t physical=*p&0x000ffffffffff000ull;uint32_t fi;
   if(frame_index(physical,&fi)&&frame_owner_get(fi)==t->pid){
-   memset(frame_ptr(fi),0,SF_FRAME_BYTES);frame_release(fi);if(m->page_count)m->page_count--;freed=1;
-  }
-  *p=0;
+   memset(frame_ptr(fi),0,SF_FRAME_BYTES);frame_release(fi);if(m->page_count)m->page_count--;}
+  *p=0;changed=1;
 #ifndef SF_HOST_TEST
   __asm__ volatile("invlpg (%0)"::"r"(a):"memory");
 #endif
  }
- if(freed&&smp_online()>1)smp_tlb_flush_all();
+ /* 只有本进程的线程共享这张页表：按"正在跑该 pid 任一线程的核"定向失效。
+  * 只要清掉过 PTE 就必须失效（与是否归还物理页无关），否则他核可能拿着旧
+  * 翻译继续写已经回收的页。 */
+ if(changed)smp_tlb_flush_mask(task_cpu_mask(t->pid));
  return SF_OK;
 }
 /* 匿名映射：只在堆窗口内建立 RW+NX 页；addr==0 时自底寻找连续空洞。

@@ -15,6 +15,8 @@ static RunQueue runqueues[SF_MAX_CPUS];
 static SfSchedEntry sched_entries[SF_MAX_CPUS][SF_MAX_THREADS];
 static uint16_t sched_slots[SF_MAX_CPUS][SF_MAX_THREADS];
 static uint32_t next_pid=1;static uint64_t bundle_phys,bundle_bytes,boot_cr3;
+/* 唤醒/创建路径的入队 + 定向踢核；定义在运行队列之后，这里先声明。 */
+static void sched_enqueue_kick(Task*t);
 /* Framebuffer：固件提供的显示内存，经 PID1 授权后可被单一客户端映射。 */
 static uint64_t fb_physical,fb_bytes,fb_width,fb_height,fb_pitch;
 static uint32_t fb_bpp,fb_grant_pid;
@@ -88,9 +90,8 @@ static int task_new_validated(const SfLoadPlan*p,Task*parent,int bootstrap,uint3
  if(bootstrap||p->grant_bundle){for(uint64_t off=0;off<bundle_bytes;off+=4096)if(space_map(t,SF_BUNDLE+off,bundle_phys+off,1))goto fail;args->bundle=SF_BUNDLE;args->bundle_bytes=bundle_bytes;}
  if(parent){int h;if(p->grant_manager){h=ipc_grant(parent,t,p->grant_manager,RIGHT_SEND);if(h<0)goto fail;args->manager=h;}if(p->grant_service){if(p->service_rights&~7)goto fail;h=ipc_grant(parent,t,p->grant_service,p->service_rights);if(h<0)goto fail;args->service=h;}}
  if(p->grant_device){int r=device_grant(t,p->grant_device,p->device_rights,args);if(r){result=r;goto fail;}}
- t->frame=(Frame*)(t->kstack+sizeof(t->kstack)-sizeof(Frame));memset(t->frame,0,sizeof(Frame));t->frame->rip=image_base+p->entry;t->frame->cs=0x1b;t->frame->ss=0x23;t->frame->rflags=0x202;t->frame->rsp=SF_STACK-8;t->frame->rdi=SF_ARGS;t->frame->rsi=args->size;t->ready_since=ticks;t->state=T_READY;t->exit_status=0;sched_enqueue(t);
- /* 新任务可能落到空闲核的队列上，立即发 IPI 让该核进入调度；引导阶段 AP 尚未启动。 */
- if(!bootstrap)smp_preempt_all();
+ t->frame=(Frame*)(t->kstack+sizeof(t->kstack)-sizeof(Frame));memset(t->frame,0,sizeof(Frame));t->frame->rip=image_base+p->entry;t->frame->cs=0x1b;t->frame->ss=0x23;t->frame->rflags=0x202;t->frame->rsp=SF_STACK-8;t->frame->rdi=SF_ARGS;t->frame->rsi=args->size;t->ready_since=ticks;t->state=T_READY;t->exit_status=0;sched_enqueue_kick(t);
+ /* sched_enqueue 已对新任务落到的核发出定向抢占 IPI，这里不再广播。 */
  if(bootstrap){serial("[CAP] bootstrap CR3=");hex(t->cr3);serial("\n");}
  return t->pid;
 fail: device_release(t);ipc_cleanup(t);pages_free(t->pid);device_forget(t);t->state=T_DEAD;t->exit_status=result;return result;
@@ -128,6 +129,8 @@ static void thread_exit(Task*t,int status){
  if(m->thread_count)m->thread_count--;
  m->thread_slots&=~(1u<<t->thread_slot);
 }
+/* 正在运行 pid 任一线程的 CPU 集合见 task_cpu_mask()：终结、亲和变更与
+ * 地址空间失效只需要踢这些核，不再无条件广播。 */
 /* 进程回收：先让其他 CPU 上的线程停下，再回收主线程与共享页。当前 CPU
  * 若正运行该进程的任一线程，必须先切回内核页表，才能释放共享页表。 */
 static void kill_process(uint32_t pid,int status){
@@ -144,7 +147,7 @@ static void kill_process(uint32_t pid,int status){
   if(x->cpu==ci){x->cpu=-1;continue;}
   kill_list[nk++]=x;
  }
- smp_preempt_all();
+ smp_preempt_mask(task_cpu_mask(pid));
  for(unsigned k=0;k<nk;k++){
   for(unsigned spin=0;kill_list[k]->cpu>=0;spin++){
    if(spin>10000000u)panic("thread stop timeout");
@@ -162,7 +165,7 @@ int task_schedulable(const Task*t){
  return m->cpu_budget==0||m->cpu_used<m->cpu_budget;
 }
 void task_kill(uint32_t pid,int status){kill_process(pid,status);}
-void task_wake(Task*t){t->state=T_READY;t->wait_futex=0;t->wait_deadline=0;t->ready_since=ticks;sched_enqueue(t);smp_preempt_all();}
+void task_wake(Task*t){t->state=T_READY;t->wait_futex=0;t->wait_deadline=0;t->ready_since=ticks;sched_enqueue_kick(t);}
 void cpu_account(void){int c=cpu_currents[cpu_index()];if(c<0)return;Task*m=task_main(&tasks[c]);if(m->cpu_budget&&m->cpu_used<UINT64_MAX)m->cpu_used++;}
 void cpu_window_reset(void){if(ticks<cpu_window_end)return;for(unsigned i=0;i<SF_MAX_THREADS;i++)if(tasks[i].main)tasks[i].cpu_used=0;cpu_window_end=ticks+SF_CPU_WINDOW_TICKS;}
 /* 在线 CPU 掩码：调度入队/迁移只考虑真正上线的核。 */
@@ -186,10 +189,15 @@ static unsigned rq_target_cpu(const Task*t){
  for(unsigned i=0;i<SF_MAX_CPUS;i++)if(mask&(1u<<i)){uint32_t n=runqueues[i].count;if(n<load){load=n;best=i;}}
  return best;
 }
+/* 入队本身不发 IPI：schedule() 每次抢占都会把被换下的任务重新入队，若在那里
+ * 踢核，两个核会互相把对方刚换下的任务搬回来（每 tick 一次迁移风暴）。
+ * 只有"任务从不可运行变成可运行"的路径才用 sched_enqueue_kick() 踢一次。 */
 void sched_enqueue(Task*t){
  if(t->state!=T_READY||t->cpu>=0||t->rq_cpu>=0)return;
  unsigned cpu=rq_target_cpu(t);if(cpu<SF_MAX_CPUS)rq_push(t,cpu);
 }
+/* 唤醒/创建路径：入队后定向踢一下任务落到的核；落回本核则不必自投。 */
+static void sched_enqueue_kick(Task*t){sched_enqueue(t);if(t->rq_cpu>=0)smp_preempt_cpu((unsigned)t->rq_cpu);}
 /* 启动期清空：所有任务槽未排队、所有 CPU 队列为空。 */
 void sched_reset(void){
  for(unsigned i=0;i<SF_MAX_CPUS;i++)memset(&runqueues[i],0,sizeof(runqueues[i]));
@@ -395,9 +403,9 @@ static long syscall(Frame*f){Task*t=&tasks[current];uint64_t a=f->rdi,b=f->rsi,c
   Task*x=pid_main(a,1);if(!x)return SF_NOT_FOUND;
   if(c==SF_LIMIT_SET)for(unsigned i=0;i<SF_MAX_THREADS;i++){
    Task*y=&tasks[i];if(y->pid!=a||y->state==T_EMPTY||y->state==T_DEAD)continue;
-   y->affinity=(uint32_t)b;if(y->rq_cpu>=0){rq_pull(y);sched_enqueue(y);}
+   y->affinity=(uint32_t)b;if(y->rq_cpu>=0){rq_pull(y);sched_enqueue_kick(y);}
   }
-  if(c==SF_LIMIT_SET)smp_preempt_all();
+  if(c==SF_LIMIT_SET)smp_preempt_mask(task_cpu_mask(a));
   return (long)x->affinity;
  }
  case SYS_THREAD_CREATE:{
@@ -490,7 +498,7 @@ static long syscall(Frame*f){Task*t=&tasks[current];uint64_t a=f->rdi,b=f->rsi,c
   x->platform_rtc=1;return SF_OK;
  }
  case SYS_REBOOT:if(t->pid!=1)return SF_DENIED;if(a||b||c)return SF_INVALID;return platform_reboot();
- case SYS_SHUTDOWN:if(t->pid!=1)return SF_DENIED;__asm__ volatile("outl %0,%1"::"a"((uint32_t)a),"Nd"((uint16_t)0xf4));outb(0x604,0);return 0;
+ case SYS_SHUTDOWN:if(t->pid!=1)return SF_DENIED;/* 关机前留一行 IPI 构成：定向抢占/定向 TLB 与广播各多少次。 */smp_report_ipi();__asm__ volatile("outl %0,%1"::"a"((uint32_t)a),"Nd"((uint16_t)0xf4));outb(0x604,0);return 0;
  case SYS_MAP_TEST:return SF_DENIED;
  case SYS_PCI_READ:if(t->pid!=1)return SF_DENIED;return pci_read(a,b);
  /* 平台 CMOS 端口走独立准入；其余端口仍由设备授权窗口约束。 */

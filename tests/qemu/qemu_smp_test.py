@@ -2,7 +2,9 @@
 import argparse
 import json
 from pathlib import Path
+import queue
 import re
+import time
 
 from qemu_persist_test import VM,ROOT
 
@@ -13,6 +15,23 @@ IOAPIC_VECTOR = re.compile(rb'^\[IRQ\] IOAPIC ready vector=0x([0-9a-f]+)\r?$', r
 # 本地定时器中断时报告一行，证明该核的 LAPIC 定时器真的在投递。
 LAPIC_PERIOD = re.compile(rb'^\[TIME\] lapic timer count=(\d+) hz=100\r?$', re.M)
 LOCAL_TICKS = re.compile(rb'^\[TIME\] cpu=0x([0-9a-f]+) local tick\r?$', re.M)
+# 关机前内核汇报 IPI 构成：preempt/tlb 为定向投递，broadcast 只应出现在
+# PIT 兜底路径，因此正常运行必须是 0。
+IPI_STATS = re.compile(rb'^\[SMP\] ipi preempt=(\d+) tlb=(\d+) broadcast=(\d+)\r?$', re.M)
+
+
+def drain_until(vm, pattern, timeout=10):
+    """收到整行再返回：关机瞬间串口最后一行可能还在管道里。"""
+    deadline = time.time() + timeout
+    while True:
+        found = pattern.search(vm.output)
+        if found or time.time() > deadline:
+            return found
+        try:
+            vm.output.extend(vm.queue.get(timeout=.1))
+        except queue.Empty:
+            if vm.process.poll() is not None and vm.queue.empty():
+                return pattern.search(vm.output)
 
 
 def check_thread_probe(vm):
@@ -71,18 +90,27 @@ def run(cpu_counts=(1,2)):
             vm.command('echo','echo: ping')
             vm.command('unmount /disk','disk: UNMOUNTED');vm.command('stop disk','disk: STOPPED')
             assert disk.read_bytes()==source,'SMP/thread control changed persistent bytes'
-            clean=True
+            # 关机前内核汇报 IPI 构成：定向投递必须真的在用，广播必须为 0。
+            vm.command('shutdown','SHUTDOWN OK')
+            assert vm.process.wait(timeout=15)==1,'unexpected shutdown status'
+            ipi=drain_until(vm,IPI_STATS)
+            assert ipi,('IPI accounting line',smp)
+            preempt,tlb,broadcast=map(int,ipi.groups())
+            assert broadcast==0,('broadcast IPI outside the PIT fallback path',smp,broadcast)
+            assert preempt>0 or smp==1,('no directed preempt IPI with multiple CPUs',smp,preempt)
+            clean=False
         finally:vm.close(clean)
         boots.append({'requested_vcpus':smp,'online_cpus':int(count[1]),'online_aps':aps,
                       'ioapic_vector':int(irq[1],16) if irq else None,
                       'lapic_period':int(period[1]),
                       'local_timer_ticks':local,
+                      'ipi_preempt':preempt,'ipi_tlb':tlb,'ipi_broadcast':broadcast,
                       'thread_probe_rounds':2,'disk_unchanged':True})
     assert (ROOT/'build/persistent.img').read_bytes()==source
     counts = ', '.join(map(str,cpu_counts))
     print(f'SMP THREAD QEMU PASS: {len(boots)} boots ({counts} vCPUs); APs online, '
-          'per-CPU LAPIC timers firing on every CPU, thread and CPU budget controls '
-          'passed, disk bytes unchanged',flush=True)
+          'per-CPU LAPIC timers firing on every CPU, directed preempt/TLB IPIs with zero '
+          'broadcast, thread and CPU budget controls passed, disk bytes unchanged',flush=True)
     return {'boots':boots}
 
 

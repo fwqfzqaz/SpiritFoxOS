@@ -86,13 +86,36 @@ static void lapic_init(unsigned index){
  lapic_write(LAPIC_ESR,0);lapic_write(LAPIC_ESR,0);
 }
 void apic_eoi(void){lapic_write(LAPIC_EOI,0);}
-void smp_preempt_all(void){if(smp_online()>1)lapic_broadcast(VEC_PREEMPT_IPI);}
-void smp_tlb_flush_all(void){if(smp_online()>1)lapic_broadcast(VEC_RESCHEDULE_IPI);}
+/* 发送侧 IPI 计数：关机前汇报，用来证明定向投递真的在替代广播。 */
+static uint64_t ipi_preempt,ipi_tlb,ipi_broadcast;
+/* 定向 IPI：只通知掩码里的在线核，跳过本核（本核回到用户态自然会重调度）。
+ * 掩码里没有别的在线核时一个字节都不发，避免空 IPI 与自中断。 */
+static void lapic_send_mask(uint64_t mask,uint32_t vector){
+ unsigned self=cpu_index(),sent=0;
+ for(unsigned i=0;i<SF_MAX_CPUS;i++){
+  if(!(mask&(1ull<<i))||i==self)continue;
+  if(!__atomic_load_n(&cpus[i].online,__ATOMIC_ACQUIRE))continue;
+  lapic_send(cpus[i].apic_id,vector|(1u<<14));sent++;
+ }
+ if(sent){if(vector==VEC_PREEMPT_IPI)ipi_preempt+=sent;else ipi_tlb+=sent;}
+}
+void smp_preempt_mask(uint64_t mask){lapic_send_mask(mask,VEC_PREEMPT_IPI);}
+void smp_preempt_cpu(unsigned cpu){if(cpu<SF_MAX_CPUS)lapic_send_mask(1ull<<cpu,VEC_PREEMPT_IPI);}
+void smp_tlb_flush_mask(uint64_t mask){lapic_send_mask(mask,VEC_RESCHEDULE_IPI);}
+/* 广播只在一条路径保留：PIT 兜底时钟（没有本地定时器时 AP 必须被踢）。
+ * 正常路径一律走上面的定向投递。 */
+void smp_preempt_all(void){if(smp_online()>1){ipi_broadcast++;lapic_broadcast(VEC_PREEMPT_IPI);}}
 /* 真实时间延时：INIT 与 SIPI 之间必须有足够间隔，否则还在运行的 AP
  *（固件停放循环）会丢弃 SIPI。TSC 在 QEMU/真实硬件上随宿主时间前进。 */
 static uint64_t tsc(void){uint32_t lo,hi;__asm__ volatile("rdtsc":"=a"(lo),"=d"(hi));return((uint64_t)hi<<32)|lo;}
 static void delay_us(uint64_t us){uint64_t end=tsc()+us*1000;while(tsc()<end)__asm__ volatile("pause");}
 static void decimal(unsigned v){char b[12];unsigned n=0;do{b[n++]='0'+(v%10);v/=10;}while(v);for(unsigned i=0;i<n/2;i++){char t=b[i];b[i]=b[n-1-i];b[n-1-i]=t;}b[n]=0;serial(b);}
+/* 关机前汇报 IPI 构成：preempt/tlb 是定向投递，broadcast 只应出现在兜底路径。 */
+void smp_report_ipi(void){
+ serial("[SMP] ipi preempt=");decimal((unsigned)ipi_preempt);
+ serial(" tlb=");decimal((unsigned)ipi_tlb);
+ serial(" broadcast=");decimal((unsigned)ipi_broadcast);serial("\n");
+}
 /* 用 PIT 通道 2 的一次性窗口测量 LAPIC 计数速率：通道 2 不产生中断，也不
  * 与通道 0 的系统滴答共用计数，可在关中断状态下安全充当参考时钟。窗口取
  * 10 ms（11932 计数），量到的自减差值就是 100 Hz 的周期计数。 */

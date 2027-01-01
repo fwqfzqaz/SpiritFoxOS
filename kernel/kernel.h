@@ -64,18 +64,29 @@ enum {
 extern unsigned sf_host_online_cpus;extern unsigned sf_host_current_cpu;
 static inline unsigned cpu_index(void){return sf_host_current_cpu;}
 #define smp_preempt_all() ((void)0)
-#define smp_tlb_flush_all() ((void)0)
+#define smp_preempt_cpu(c) ((void)0)
+#define smp_preempt_mask(m) ((void)0)
+#define smp_tlb_flush_mask(m) ((void)0)
+#define smp_report_ipi() ((void)0)
 #define smp_init(b) ((void)(b))
 #define apic_eoi() ((void)0)
 static inline unsigned smp_online(void){return sf_host_online_cpus;}
 static inline unsigned smp_online_mask(void){unsigned n=sf_host_online_cpus;if(n>SF_MAX_CPUS)n=SF_MAX_CPUS;return n?((1u<<n)-1u):1u;}
 #else
-unsigned cpu_index(void);void smp_preempt_all(void);void smp_tlb_flush_all(void);
-void smp_init(SfBootInfo*);void apic_eoi(void);unsigned smp_online(void);unsigned smp_online_mask(void);
+unsigned cpu_index(void);void smp_preempt_all(void);void smp_init(SfBootInfo*);void apic_eoi(void);unsigned smp_online(void);unsigned smp_online_mask(void);
+/* 定向 IPI：抢占只踢目标核/掩码，TLB 失效只踢正在跑该地址空间的核。 */
+void smp_preempt_cpu(unsigned cpu);void smp_preempt_mask(uint64_t mask);void smp_tlb_flush_mask(uint64_t mask);
+void smp_report_ipi(void);
 #endif
 /* 主线程承载进程级状态：能力、页/能力/线程/CPU 配额、设备绑定。 */
 static inline Task *task_main(Task*t){return &tasks[t->main_slot];}
 static inline const Task *task_main_c(const Task*t){return &tasks[t->main_slot];}
+/* 正在运行 pid 任一线程的 CPU 掩码：终结、亲和/预算变更与地址空间失效
+ * 只需要踢这些核。调用方持内核锁，逐槽读 cpu 字段是稳定的。 */
+static inline uint64_t task_cpu_mask(uint32_t pid){
+ uint64_t m=0;for(unsigned i=0;i<SF_MAX_THREADS;i++){const Task*x=&tasks[i];if(x->pid==pid&&x->cpu>=0&&x->cpu<SF_MAX_CPUS)m|=1ull<<(unsigned)x->cpu;}
+ return m;
+}
 #define current (cpu_currents[cpu_index()])
 #ifdef SF_HOST_TEST
 static inline void kernel_lock_acquire(void){}

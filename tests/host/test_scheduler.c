@@ -106,5 +106,13 @@ int main(void){
  Frame ap={0};ap.vector=VEC_APIC_TIMER;
  CHECK(interrupt_dispatch(&ap)==&frames[0]&&ticks==7&&cpus[1].ticks==1&&cpus[0].ticks==2);
  sf_host_current_cpu=0;
- printf("SCHEDULER PASS: %u checks; actual selection/configuration, per-CPU runqueues %u words, affinity/migration, 1000 ready-set traces, maximum observed dispatch gap %u ticks, per-CPU local timer tick accounting, aliases/authority/reuse and bad return frame\n",checks,(unsigned)RQ_WORDS,longest);return 0;
+ /* K1.3：定向 IPI 的目标集合只看"正在运行该 pid 线程"的核；排队中的任务
+  * 不参与，别的进程也不参与。 */
+ ready(3);sf_host_online_cpus=4;
+ tasks[0].cpu=2;tasks[1].cpu=3;tasks[2].cpu=-1;
+ CHECK(task_cpu_mask(tasks[0].pid)==(1ull<<2));
+ tasks[1].pid=tasks[0].pid;CHECK(task_cpu_mask(tasks[0].pid)==((1ull<<2)|(1ull<<3)));
+ tasks[1].cpu=SF_MAX_CPUS;CHECK(task_cpu_mask(tasks[0].pid)==(1ull<<2));
+ CHECK(task_cpu_mask(77)==0);
+ printf("SCHEDULER PASS: %u checks; actual selection/configuration, per-CPU runqueues %u words, affinity/migration, 1000 ready-set traces, maximum observed dispatch gap %u ticks, per-CPU local timer tick accounting, directed IPI target masks, aliases/authority/reuse and bad return frame\n",checks,(unsigned)RQ_WORDS,longest);return 0;
 }

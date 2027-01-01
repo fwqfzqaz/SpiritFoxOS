@@ -34,13 +34,13 @@
 - **K0.2 冻结清单生效**：DONE——第 3 节与 README「已知限制」、STATUS 第 6 节三处冻结范围一致；新需求先按第 3、6 节判定。
 - **K0.3 基线复核**：DONE——第 2 节 16 项生成事实与 `limits_probe` 逐项一致，`./fox lint docs`（23 个文档与事实块）通过，K0 收口（D1）。
 
-K0 已 `DONE`。**K1.1 每 CPU 运行队列**与 **K1.2 每 CPU LAPIC 定时器**已 `DONE`；当前领取 **K1.3 定向 IPI**（见 4.1），K1.4 拆锁待接续。
+K0 已 `DONE`。**K1.1 每 CPU 运行队列**、**K1.2 每 CPU LAPIC 定时器**与 **K1.3 定向 IPI**已 `DONE`；当前领取 **K1.4 拆锁**（见 4.1），K1.5 x2APIC/IRQ 亲和待接续。
 
 ## 1. 为什么重构：三条结构性赤字
 
 | 赤字 | 现场证据 | 不修的后果 | 对应阶段 |
 | --- | --- | --- | --- |
-| 多核不可扩展 | 全局 ticket lock 串行化内核入口；AP 无本地定时器；IPI 只能广播；每 CPU 运行队列已完成，跨核负载仍靠唤醒选核与空闲迁移 | 核数增加只增加争用，8 核上限形同虚设 | K1 |
+| 多核不可扩展 | 全局 ticket lock 串行化内核入口；每 CPU 队列/本地定时器/定向 IPI 已完成，跨核负载仍靠唤醒选核与空闲迁移；TLB shootdown 无完成确认 | 核数增加只增加争用，8 核上限形同虚设 | K1 |
 | 内存与共享内存有硬天花板 | 用户窗口 1–2 GiB；页配额 4096 页；SHM 固定 8 槽 × 8 MiB 且被授权者只读 | 真实应用一上来就 `SF_NO_SPACE`；surface 与大数据通道做不大 | K2、K3、K4 |
 | 模块接口不成体系 | 句柄只覆盖端点；设备/内存/IRQ/定时器各有一套调用；无等待集与异步事件 | 每加一个模块都要写特例，ABI 无法稳定 | K3、K5 |
 
@@ -151,7 +151,7 @@ K0 已 `DONE`。**K1.1 每 CPU 运行队列**与 **K1.2 每 CPU LAPIC 定时器*
 
 - [x] K1.1 每 CPU 运行队列 + 迁移；任务亲和掩码。DONE——每 CPU 位图队列、唤醒选核、空闲核迁移、`SYS_TASK_AFFINITY=58`（仅 PID1）；E1 `test_scheduler` 覆盖入队/出队/选核/迁移/亲和门禁，E2 `qemu_smp_test --cpus 1 2` 通过。
 - [x] K1.2 每 CPU LAPIC 周期定时器（100 Hz），PIT 仅兜底。DONE——PIT 通道 2 的 10 ms 窗口校准 LAPIC 周期计数，每核 LVT 向量 `0x72` 周期投递；CPU0 用本地定时器推进全局 `ticks`、预算窗口与 IPC 截止时间，其他核只累加 `cpus[i].ticks`；校准成功即屏蔽 8259 IRQ0，失败回落 PIT 并在串口报告；抢占 IPI 拆为独立向量 `0x70`，不再借用定时器分支。E1 `test_scheduler` 覆盖三种滴答归属；E2 `qemu_smp_test --cpus 1 2 4` 要求每个核都出现 `[TIME] cpu=… local tick`（8 vCPU 在只有 2 个宿主核的构建机上无法稳定跑完启动自检，HEAD 基线同样失败，列为本机环境限制而非回归）。
-- [ ] K1.3 定向 IPI：单播重调度、按掩码 TLB shootdown。
+- [x] K1.3 定向 IPI：单播重调度、按掩码 TLB shootdown。DONE——只有创建/唤醒/亲和变更这类"变为可运行"的路径才在入队后给任务落到的核发一次单播抢占 IPI（落回本核或不发），`schedule()` 的换下重排队不踢核（否则 2 vCPU 会陷入每 tick 互相迁移的空转）；进程终结与亲和/预算变更用 `task_cpu_mask(pid)` 只踢正在运行该进程线程的核；`space_unmap_range()` 在改动过 PTE 后按同一掩码定向失效（判据从"归还了物理页"改为"改动过 PTE"），不再广播；广播只剩 PIT 兜底路径。E1 `test_scheduler` 覆盖目标掩码边界（排队中/越界核/其他进程都不参与）；E2 `qemu_smp_test --cpus 1 2 4` 断言关机前的 `[SMP] ipi … broadcast=0` 且多核时定向抢占 >0（实测 1/2/4 vCPU 分别为 0/81/102 次抢占、0/55/158 次定向失效、广播恒为 0）。
 - [ ] K1.4 拆锁：调度、内存、IPC、SHM、设备各用独立锁；写入锁序文档并加断言。
 - [ ] K1.5 x2APIC 探测与启用；IRQ 亲和。
 - [ ] K1.6 调度选择改为位图/树，去掉全表扫描。
@@ -333,7 +333,7 @@ K0 已 `DONE`。**K1.1 每 CPU 运行队列**与 **K1.2 每 CPU LAPIC 定时器*
 | K0.3 基线复核 | DONE | — | 2026-12-30 | 16/16 生成事实与 `limits_probe` 一致；`./fox lint docs` 通过（D1） |
 | K1.1 每 CPU 运行队列 | DONE | E1+E2 | 2026-12-30 | `test_scheduler`（E1）；`qemu_smp_test --cpus 1 2`（E2）；`SYS_TASK_AFFINITY=58` |
 | K1.2 每 CPU 定时器 | DONE | E1+E2 | 2027-01-01 | `test_scheduler` 滴答归属（E1）；`qemu_smp_test --cpus 1 2 4` 每核 `[TIME] cpu=… local tick`（E2） |
-| K1.3 定向 IPI | TODO | — | — | — |
+| K1.3 定向 IPI | DONE | E1+E2 | 2027-01-01 | `test_scheduler` 目标掩码（E1）；`qemu_smp_test --cpus 1 2 4` 关机前 `[SMP] ipi … broadcast=0` 且多核定向抢占 >0（E2） |
 | K1.4 拆锁与锁序 | TODO | — | — | — |
 | K1.5 x2APIC 与 IRQ 亲和 | TODO | — | — | — |
 | K1.6 调度结构 | TODO | — | — | — |
@@ -404,6 +404,7 @@ K1.1 → K2.1 → K2.2 → [新任务：按 CPU 页错误统计] → K2.3
 
 ## 9. 变更记录
 
+- **2027-01-01（K1.3 定向 IPI）**：抢占 IPI 改为单播（`sched_enqueue` 只踢任务落到的核，落回本核不发）；进程终结与亲和/预算变更按 `task_cpu_mask(pid)` 定向；TLB 失效按同一掩码定向发送，判据从"归还了物理页"改为"改动过 PTE"；广播只剩 PIT 兜底路径，并在 `SYS_SHUTDOWN` 前打印 `[SMP] ipi preempt=… tlb=… broadcast=…` 供 E2 断言。
 - **2027-01-01（K1.2 每 CPU 定时器）**：每核改用 LAPIC 周期定时器（向量 `0x72`，100 Hz），用 PIT 通道 2 的 10 ms 窗口校准周期计数；全局 `ticks`、预算窗口与 IPC 截止时间只由 CPU0 推进，其他核只累加本核计数；校准成功即屏蔽 8259 IRQ0，失败回落 PIT；抢占 IPI 从定时器向量拆分为独立向量 `0x70`。`qemu_smp_test` 增加每核定时器证据断言，并让启动等待时间随 vCPU 数放宽（8 vCPU 在 2 核宿主上自检远超原 45 s）；同时按流程刷新 `tests/footprint-baseline.json`（HEAD 基线已漂移，非本任务引入）。
 - **2026-12-31（模块接口契约）**：新增规范性文档[内核—模块接口契约](../architecture/MODULE_INTERFACE.md)，明确"内核只提供一份接口、模块只能使用这份接口、不得裸调用"；K3 增补接口唯一性与完整性目标、K3.8 裸调用清零与接口门禁，并补入门禁表。
 - **2026-12-30（1.0 前证据口径）**：K0–K7 不要求真机验证，阶段退出一律用 E1/E2；E3 真机项只在 1.0 发布门执行，不再列入 K1–K7 的任何完成定义。
