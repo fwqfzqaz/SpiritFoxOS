@@ -941,6 +941,16 @@
         "include_services": false
       },
       {
+        "name": "test_lock_order",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_lock_order.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
         "name": "test_ipc",
         "kind": "host",
         "sources": [

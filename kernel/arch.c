@@ -51,7 +51,11 @@ static void fb_putc(char c){
  }
  con_x++;
 }
-void console_fb_init(uint64_t base,uint64_t bytes,uint32_t width,uint32_t height,uint32_t pitch,uint32_t bpp){
+/* 控制台锁：串口、framebuffer 与日志行缓冲的唯一写者。取锁时保存 IF 并关
+ * 中断，避免中断在持锁期间进入内核锁被锁序断言判为乱序；放锁时恢复原状态。 */
+static uint64_t console_enter(void){uint64_t f;__asm__ volatile("pushfq;pop %0;cli":"=r"(f)::"memory");lock_spin(&console_lock,LOCK_RANK_CONSOLE);return f;}
+static void console_leave(uint64_t f){lock_unspin(&console_lock);if(f&0x200)__asm__ volatile("sti":::"memory");}
+static void fb_setup(uint64_t base,uint64_t bytes,uint32_t width,uint32_t height,uint32_t pitch,uint32_t bpp){
  con_fb=0;con_pitch=con_cols=con_rows=con_x=con_y=0;
  if(bpp!=32||!base||!width||!height||!pitch||(pitch&3)||width>8192||height>8192||pitch<width*4u)return;
  if(base>0x100000000ull||bytes>0x100000000ull-base||(uint64_t)height*pitch>bytes)return;
@@ -59,6 +63,11 @@ void console_fb_init(uint64_t base,uint64_t bytes,uint32_t width,uint32_t height
  con_cols=width/16u;con_rows=height/16u;
  if(!con_cols||!con_rows){con_fb=0;return;}
  fb_clear();
+}
+/* 合成器接管屏幕时会用全零参数关掉文本控制台，因此这条路径可能与其他 CPU
+ * 的输出并发，初始化同样在控制台锁内完成。 */
+void console_fb_init(uint64_t base,uint64_t bytes,uint32_t width,uint32_t height,uint32_t pitch,uint32_t bpp){
+ uint64_t f=console_enter();fb_setup(base,bytes,width,height,pitch,bpp);console_leave(f);
 }
 /* 串口控制台 IRQ 处理：轮询读入字符进环形缓冲，缓冲满置溢出标记。 */
 static void console_input_push(uint8_t c){if(input_count<sizeof(input)){input[(input_head+input_count)%sizeof(input)]=c;input_count++;}else input_overflow=1;}
@@ -76,8 +85,14 @@ static int tx_ready(void){for(unsigned i=0;i<100000;i++){if(inb(0x3fd)&32)return
 static int serial_ok=1;
 /* 串口/framebuffer 输出完成后把所有文本并入内核环形日志（bootlog_write 不
  * 会回调 serial，避免 panic 路径递归）。 */
+static volatile uint8_t console_panic;
 void serial(const char*s){
- const char*start=s;
+ const char*start=s;unsigned c=cpu_index();if(c>=SF_MAX_CPUS)c=0;
+ /* panic 期间不加锁（持锁核可能已死，宁可日志交错也要保证 panic 能输出），
+  * 本核已持锁时直接续写（中断打断 serial 后 panic 再进 serial 不能自锁死）。 */
+ int locked=!console_panic&&!(lock_held[c]&(1u<<LOCK_RANK_CONSOLE));
+ uint64_t flags=0;
+ if(locked)flags=console_enter();
  while(*s){
   if(serial_ok){
    if(tx_ready()){if(*s=='\n')outb(0x3f8,'\r');outb(0x3f8,*s);}else serial_ok=0;
@@ -86,15 +101,16 @@ void serial(const char*s){
   s++;
  }
  bootlog_write(start);
+ if(locked)console_leave(flags);
 }
 void hex(uint64_t v){char b[19]="0x0000000000000000";for(int i=0;i<16;i++)b[17-i]="0123456789abcdef"[(v>>(i*4))&15];serial(b);}
 /* 内核致命错误：采集当前栈指针/基址/标志位后交由统一 panic 落点处理，随后
  * 关中断并 hlt 自旋，等待调试器/复位。 */
 #define PANIC_CAPTURE() uint64_t rsp,rbp,rflags;__asm__ volatile("mov %%rsp,%0":"=r"(rsp));__asm__ volatile("mov %%rbp,%0":"=r"(rbp));__asm__ volatile("pushfq;pop %0":"=r"(rflags))
 #define PANIC_HALT() __asm__ volatile("cli");for(;;)__asm__ volatile("hlt")
-void panic(const char*s){PANIC_CAPTURE();bootlog_panic(s,0,rsp,rbp,rflags);PANIC_HALT();}
+void panic(const char*s){console_panic=1;PANIC_CAPTURE();bootlog_panic(s,0,rsp,rbp,rflags);PANIC_HALT();}
 /* 异常路径带权威帧：用它填写 panic 记录里的 RIP/RSP/RFLAGS 与通用寄存器。 */
-void panic_frame(const char*s,const Frame*f){PANIC_CAPTURE();bootlog_panic(s,f,rsp,rbp,rflags);PANIC_HALT();}
+void panic_frame(const char*s,const Frame*f){console_panic=1;PANIC_CAPTURE();bootlog_panic(s,f,rsp,rbp,rflags);PANIC_HALT();}
 /* 加载共享 IDT；arch_cpu_init 与 AP 启动路径都经此入口。 */
 void arch_load_idt(void){Descriptor id={sizeof(idt)-1,(uint64_t)idt};__asm__ volatile("lidt %0"::"m"(id));}
 /* 单 CPU 初始化：每 CPU GDT/TSS、GS_BASE 自定位、EFER.NXE/LME 与 CR0/CR4

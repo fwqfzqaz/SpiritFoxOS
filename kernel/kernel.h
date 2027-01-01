@@ -35,7 +35,11 @@ _Static_assert(SF_CAP_LIMIT_MAX==sizeof(((Task*)0)->caps)/sizeof(Cap),"capabilit
 /* 每 CPU 运行态；cpu_index() 经 GS_BASE 定位本核。ticks 是本核本地定时器
  * 已经历的滴答数（只用于本核抢占与诊断），全局墙钟仍是 ticks。 */
 typedef struct {uint32_t index,apic_id,online,bsp;uint64_t boot_stack,ticks;} Cpu;
-typedef struct {uint32_t ticket,serving;} KernelLock;
+/* 锁序等级：数值越大越内层。获取时新等级必须严格大于本 CPU 已持有的所有
+ * 等级，违反即 panic（见 lock_spin）。内核锁恒为最外层：它独占关中断，其余
+ * 锁都在它之下、中断已关的上下文里取用。rank 记录在锁上，取用时核对。 */
+enum {LOCK_RANK_KERNEL=1,LOCK_RANK_CONSOLE=2};
+typedef struct {uint32_t ticket,serving,rank;} KernelLock;
 /* UEFI 传递的内存描述符（与 boot/efi_stub 的 SfBootInfo.memory_map 对齐）。 */
 typedef struct {uint64_t physical,virtual_address,pages,attribute;uint32_t type,reserved;} BootMemory;
 /* 启动期可用内存规划：只统计身份映射窗口 (<1 GiB) 内、低 1 MiB 以上的
@@ -44,7 +48,10 @@ typedef struct {uint64_t physical,virtual_address,pages,attribute;uint32_t type,
 typedef struct {uint64_t bytes;uint32_t frames,reserved;} SfMemoryPlan;
 extern uint8_t kernel_end[];
 extern Task tasks[SF_MAX_THREADS];extern int cpu_currents[SF_MAX_CPUS];extern uint64_t ticks;
-extern KernelLock kernel_lock;extern Cpu cpus[SF_MAX_CPUS];
+extern KernelLock kernel_lock,console_lock;extern Cpu cpus[SF_MAX_CPUS];
+/* 每 CPU 已持锁等级位图：lock_spin/lock_unspin 维护，enter_idle 经 C 路径
+ * 释放内核锁时同步清除。 */
+extern uint32_t lock_held[SF_MAX_CPUS];
 /* 中断向量编号：IDT 建立、APIC/IOAPIC 配置、SMP IPI 与每 CPU 定时器
  * 共用这一份，避免同一向量在调度与定时器之间被复用。 */
 enum {
@@ -88,15 +95,41 @@ static inline uint64_t task_cpu_mask(uint32_t pid){
  return m;
 }
 #define current (cpu_currents[cpu_index()])
+static inline unsigned task_caps_used(const Task*t){const Task*m=task_main_c(t);unsigned count=0;for(unsigned i=0;i<SF_CAP_LIMIT_MAX;i++)if(m->caps[i].endpoint)count++;return count;}
+void serial(const char*);void hex(uint64_t);void panic(const char*);
+/* 锁序判定：held 是本 CPU 已持等级的位图，新等级必须严格大于其中最高的
+ * 一个，即 held 在 rank 及其以上的位全为 0（同等级重入也判为乱序）。 */
+static inline int lock_order_ok(uint32_t held,uint32_t rank){return rank&&rank<32u&&!(held>>rank);}
 #ifdef SF_HOST_TEST
+#define lock_wait() ((void)0)
+#else
+#define lock_wait() __asm__ volatile("pause" ::: "memory")
+#endif
+/* ticket 自旋锁：先核对锁上登记的等级与锁序，再排队等 serving 放行，最后把
+ * 本 CPU 的持锁等级记入位图。断言在宿主与真机构建都编译进来，乱序获取直接
+ * panic，而不是留到运行期变成死锁。 */
+static inline void lock_spin(KernelLock*l,uint32_t rank){
+ unsigned c=cpu_index();if(c>=SF_MAX_CPUS)c=0;
+ if(l->rank!=rank||!lock_order_ok(lock_held[c],rank))panic("lock order violation");
+ uint32_t t=__atomic_fetch_add(&l->ticket,1,__ATOMIC_ACQUIRE);
+ while(__atomic_load_n(&l->serving,__ATOMIC_ACQUIRE)!=t)lock_wait();
+ lock_held[c]|=1u<<rank;
+}
+static inline void lock_unspin(KernelLock*l){
+ unsigned c=cpu_index();if(c>=SF_MAX_CPUS)c=0;
+ lock_held[c]&=~(1u<<l->rank);
+ __atomic_fetch_add(&l->serving,1,__ATOMIC_RELEASE);
+}
+#ifdef SF_HOST_TEST
+/* 宿主用例单线程跑调度路径，全局锁保持空实现（避免用例里不成对的
+ * acquire/release 造成假自旋）；锁序规则本身由 test_lock_order 直接驱动
+ * lock_spin/lock_unspin 验证。 */
 static inline void kernel_lock_acquire(void){}
 static inline void kernel_lock_release(void){}
 #else
-static inline void kernel_lock_acquire(void){__asm__ volatile("cli" ::: "memory");uint32_t t=__atomic_fetch_add(&kernel_lock.ticket,1,__ATOMIC_ACQUIRE);while(__atomic_load_n(&kernel_lock.serving,__ATOMIC_ACQUIRE)!=t)__asm__ volatile("pause");}
-static inline void kernel_lock_release(void){__atomic_fetch_add(&kernel_lock.serving,1,__ATOMIC_RELEASE);}
+static inline void kernel_lock_acquire(void){__asm__ volatile("cli" ::: "memory");lock_spin(&kernel_lock,LOCK_RANK_KERNEL);}
+static inline void kernel_lock_release(void){lock_unspin(&kernel_lock);}
 #endif
-static inline unsigned task_caps_used(const Task*t){const Task*m=task_main_c(t);unsigned count=0;for(unsigned i=0;i<SF_CAP_LIMIT_MAX;i++)if(m->caps[i].endpoint)count++;return count;}
-void serial(const char*);void hex(uint64_t);void panic(const char*);
 /* 有界启动日志：serial() 文本按行入库，PID1 经 SYS_BOOTLOG 取快照；panic
  * 落点写入固定记录并把寄存器与最近日志输出到串口。 */
 void bootlog_level(uint8_t);void bootlog_write(const char*);uint32_t bootlog_snapshot(void);const char*bootlog_buffer(void);

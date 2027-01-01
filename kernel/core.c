@@ -3,7 +3,11 @@
 #include "pid.h"
 /* Core 0 微内核主逻辑：任务表、启动校验、系统调用分发与中断调度。
  * 内核不解析路径/ELF/CBOR/包格式，只提供内存、IPC、设备与 ACPI/VT-d 机制。 */
-Task tasks[SF_MAX_THREADS];int cpu_currents[SF_MAX_CPUS];KernelLock kernel_lock;uint64_t ticks;
+Task tasks[SF_MAX_THREADS];int cpu_currents[SF_MAX_CPUS];uint64_t ticks;
+/* 锁实例与每 CPU 持锁等级位图：kernel_lock 恒在最外层（等级 1），控制台锁
+ * 只在它之下获取（等级 2，见 arch.c serial()）。 */
+KernelLock kernel_lock={0,0,LOCK_RANK_KERNEL},console_lock={0,0,LOCK_RANK_CONSOLE};
+uint32_t lock_held[SF_MAX_CPUS];
 static uint64_t cpu_window_end;
 /* 每 CPU 运行队列：位图记录本核待运行的线程槽，count 用于唤醒选核与迁移。
  * 1024 槽不能放在 16 KiB 内核栈上；调度时持内核锁，按 CPU 分开维护。 */
@@ -243,6 +247,10 @@ static uint8_t idle_stacks[SF_MAX_CPUS][16384] __attribute__((aligned(16)));
 void idle_loop(void){
  for(;;){__asm__ volatile("sti; hlt; cli":::"memory");kernel_lock_acquire();Frame*f=schedule();kernel_lock_release();arch_enter(f);}
 }
+/* enter_idle 切到空闲栈后跳到这里：用 C 路径释放内核锁，顺带清掉本核的
+ * 持锁等级位图（asm 里直接加 serving 会漏清，下一次取锁会被判为乱序）。 */
+void idle_entry(void) __attribute__((noreturn));
+void idle_entry(void){kernel_lock_release();idle_loop();}
 #endif
 /* 调度入口：从本 CPU 运行队列取候选（必要时从其他核迁移），调用
  * sf_sched_pick（Rust 实现）挑选下一任务，校验返回栈指针规范后经 arch_task
