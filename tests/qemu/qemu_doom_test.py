@@ -33,10 +33,13 @@ LEAK_PAGES = int(os.environ.get('SF_DOOM_LEAK_PAGES', '16'))
 WARMUP_PAGES = 128
 MIN_FPS = 5.0 if DETERMINISTIC else 20.0
 MAX_INPUT_P95_US = 500000 if DETERMINISTIC else 100000
+# The 200-row level-entry melt takes at most 43 presents (f_wipe.c).
+# WM logs every painted present through 64. Use that fixed post-wipe gate.
+LEVEL_READY_PRESENTS = 64
 
 
 def _wait_interactive_frames(output, mark, pump_new, pump_count_new, process, chunks):
-    """Log host observations; the original attach and five-present gates own the verdict."""
+    """Report startup milestones while waiting for a painted post-wipe frame."""
     started = time.monotonic()
     seen = {}
     dots = dot_time = None
@@ -58,14 +61,15 @@ def _wait_interactive_frames(output, mark, pump_new, pump_count_new, process, ch
         if match and len(match[1]) != dots:
             dots, dot_time = len(match[1]), elapsed
         n = data.count(b'WM: surface present')
-        for needed in (1, 5):
+        for needed in (1, 5, LEVEL_READY_PRESENTS):
             if n >= needed:
                 seen.setdefault('present%d' % needed, elapsed)
 
     try:
         pump_new(b'WM: surface attach w=320 h=200', mark, timeout=60)
         observe(output[mark:], time.monotonic())
-        pump_count_new(b'WM: surface present', 5, mark, timeout=120, observe=observe)
+        pump_count_new(b'WM: surface present seq=', LEVEL_READY_PRESENTS, mark,
+                       timeout=120, observe=observe)
     finally:
         now = time.monotonic()
         data = output[mark:]
@@ -189,7 +193,6 @@ def main(runs=3, benchmark=False):
         mark = len(output)
         send('guit /disk/games doom.sfk -warp 1 1 -nosound\n')
         _wait_interactive_frames(output, mark, pump_new, pump_count_new, process, chunks)
-        time.sleep(1.0)
         width, height, before = capture(qmp, 'doom-level')
         colors = len({before[i:i + 3] for i in range(0, len(before) - 2, 39)})
         if colors < 32:
