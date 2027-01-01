@@ -88,9 +88,10 @@
   单 vCPU、`-icount shift=0,align=off,sleep=off`、固定 RTC 基准与固定随机种子。
   共享 `VM` 明确请求多核时（例如 4 GiB 容量测试、SMP 和 IPC 矩阵的双核行），
   仅该次启动使用普通 TCG 并保留要求的核数，同时核对来宾串口报告的在线 CPU 数。
-  FPU 超时隔离、Echo 与 Native 挂起恢复、带延迟回包的网络测试依赖实际计时。
+  FPU 超时隔离、Echo 与 Native 挂起恢复、带延迟回包的网络测试及 UDP 收包基准依赖实际计时。
   这些启动显式传入 `host_timing=True`，仅移除 `-icount`，保留单 vCPU、
   单线程 TCG、RTC 基准和种子。挂起、超时、延迟回包和中断断言仍须通过。
+  UDP 基准由宿主按实时时间发包，来宾在 500 tick 内的接收率仍须达到 90%。
   同一进程内的其他启动继续使用原配置。Linux CI 的四个 QEMU 组均启用此选项，
   nightly 另跑一次非确定性完整套件作为时序对照。
 

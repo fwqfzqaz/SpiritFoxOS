@@ -117,7 +117,9 @@ def run(port=DEFAULT_PORT, count=DEFAULT_COUNT, bytes_=DEFAULT_BYTES, timeout=90
     os.environ['TMPDIR'] = os.environ['TEMP'] = os.environ['TMP'] = str(ROOT / '.cache')
     shutil.copyfile(qemu_test.VARS_SRC, ROOT / 'build/OVMF_VARS.fd')
     sink = UdpSink(port)
-    args = qemu_test.command()
+    # The host paces the RX burst in wall time. With icount, the guest's
+    # 500-tick receive window can expire while that burst is still in flight.
+    args = qemu_test.command(host_timing=True)
     index = args.index('-net')
     assert args[index + 1] == 'none'
     args[index:index + 2] = ['-netdev',

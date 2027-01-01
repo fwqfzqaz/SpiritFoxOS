@@ -97,6 +97,24 @@ class QemuDeterminism(unittest.TestCase):
         with patch.dict(os.environ, {'SF_QEMU_DETERMINISTIC': '0'}):
             self.assertEqual(qemu_test.command(host_timing=True), qemu_test.command())
 
+    def test_udp_forwarding_uses_host_time_for_one_vm_only(self):
+        import qemu_net_bench as bench
+        with patch.dict(os.environ, {'SF_QEMU_DETERMINISTIC': '1'}), \
+             patch.object(qemu_test, 'QEMU', 'qemu'), patch.object(qemu_test, 'FIRMWARE', 'ovmf'), \
+             patch.object(bench.os, 'chdir'), patch.object(bench.shutil, 'copyfile'), \
+             patch.object(bench, 'UdpSink'), \
+             patch.object(bench.subprocess, 'Popen', side_effect=OSError('no boot')) as launch:
+            default = qemu_test.command()
+            self.assertIn('-icount', default)
+            with self.assertRaisesRegex(OSError, 'no boot'):
+                bench.run()
+            args = launch.call_args.args[0]
+            self.assertIn('hostfwd=udp:', args[args.index('-netdev') + 1])
+            self.assertNotIn('-icount', args)
+            for flag in ('-smp', '-accel', '-rtc', '-seed'):
+                self.assertEqual(args[args.index(flag) + 1], default[default.index(flag) + 1])
+            self.assertEqual(qemu_test.command(), default)
+
     def test_explicit_vm_topology_is_local_to_one_boot(self):
         # Inspect the real VM command without opening firmware or launching QEMU.
         with patch.dict(os.environ, {'SF_QEMU_DETERMINISTIC': '1'}), \
