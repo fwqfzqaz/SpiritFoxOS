@@ -69,11 +69,20 @@ static void fb_setup(uint64_t base,uint64_t bytes,uint32_t width,uint32_t height
 void console_fb_init(uint64_t base,uint64_t bytes,uint32_t width,uint32_t height,uint32_t pitch,uint32_t bpp){
  uint64_t f=console_enter();fb_setup(base,bytes,width,height,pitch,bpp);console_leave(f);
 }
-/* 串口控制台 IRQ 处理：轮询读入字符进环形缓冲，缓冲满置溢出标记。 */
+/* 串口控制台 IRQ 处理：轮询读入字符进环形缓冲，缓冲满置溢出标记。输入环与
+ * 输出共用控制台锁：这条中断不再取全局锁（快路径见 core.c 的中断分发），
+ * 两个写者靠控制台锁互斥即可，SMP 下键入不会把整个内核串行化。 */
 static void console_input_push(uint8_t c){if(input_count<sizeof(input)){input[(input_head+input_count)%sizeof(input)]=c;input_count++;}else input_overflow=1;}
-void console_irq(void){while(inb(0x3fd)&1){console_input_push(inb(0x3f8));}outb(0x20,0x20);}
-/* 读取一个输入字符；溢出时报告 SF_EVENT_OVERFLOW 并清空缓冲。 */
-long console_read(void){if(input_overflow){input_overflow=0;input_head=input_count=0;return SF_EVENT_OVERFLOW;}if(!input_count)return SF_WOULD_BLOCK;uint8_t c=input[input_head];input_head=(input_head+1)%sizeof(input);input_count--;return c;}
+void console_irq(void){uint64_t f=console_enter();while(inb(0x3fd)&1){console_input_push(inb(0x3f8));}outb(0x20,0x20);console_leave(f);}
+/* 读取一个输入字符；溢出时报告 SF_EVENT_OVERFLOW 并清空缓冲。与串口中断
+ * 互斥，同样只取控制台锁。 */
+long console_read(void){
+ long r=SF_WOULD_BLOCK;uint64_t f=console_enter();
+ if(input_overflow){input_overflow=0;input_head=input_count=0;r=SF_EVENT_OVERFLOW;}
+ else if(input_count){r=input[input_head];input_head=(input_head+1)%sizeof(input);input_count--;}
+ console_leave(f);
+ return r;
+}
 extern void load_gdt(Descriptor*);extern void *isr_table[];
 /* 内核日志同时写 COM1 与 framebuffer；无串口的真机也能看到启动/panic 信息。
  * 真机可能没有 COM1，读 LSR 永远等不到 THRE，所以发送前有界轮询：一旦

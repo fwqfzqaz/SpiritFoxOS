@@ -8,6 +8,9 @@ Task tasks[SF_MAX_THREADS];int cpu_currents[SF_MAX_CPUS];uint64_t ticks;
  * 只在它之下获取（等级 2，见 arch.c serial()）。 */
 KernelLock kernel_lock={0,0,LOCK_RANK_KERNEL},console_lock={0,0,LOCK_RANK_CONSOLE};
 uint32_t lock_held[SF_MAX_CPUS];
+/* 控制台快路径计数：串口输入中断与 PID1 的 SYS_CONSOLE_READ 各走了多少次
+ * 不持全局锁的入口；关机前随 IPI 构成一起打印，供 E2 断言快路径真的在用。 */
+static uint32_t console_fast_irq,console_fast_read;
 static uint64_t cpu_window_end;
 /* 每 CPU 运行队列：位图记录本核待运行的线程槽，count 用于唤醒选核与迁移。
  * 1024 槽不能放在 16 KiB 内核栈上；调度时持内核锁，按 CPU 分开维护。 */
@@ -506,7 +509,9 @@ static long syscall(Frame*f){Task*t=&tasks[current];uint64_t a=f->rdi,b=f->rsi,c
   x->platform_rtc=1;return SF_OK;
  }
  case SYS_REBOOT:if(t->pid!=1)return SF_DENIED;if(a||b||c)return SF_INVALID;return platform_reboot();
- case SYS_SHUTDOWN:if(t->pid!=1)return SF_DENIED;/* 关机前留一行 IPI 构成：定向抢占/定向 TLB 与广播各多少次。 */smp_report_ipi();__asm__ volatile("outl %0,%1"::"a"((uint32_t)a),"Nd"((uint16_t)0xf4));outb(0x604,0);return 0;
+ /* 关机前留一行 IPI 构成（定向抢占/定向 TLB/广播）与一行控制台快路径计数：
+  * E2 据此断言广播为 0，且串口输入与外壳轮询确实走了不持全局锁的快路径。 */
+ case SYS_SHUTDOWN:if(t->pid!=1)return SF_DENIED;smp_report_ipi();serial("[CONS] fast irq=");hex(console_fast_irq);serial(" read=");hex(console_fast_read);serial("\n");__asm__ volatile("outl %0,%1"::"a"((uint32_t)a),"Nd"((uint16_t)0xf4));outb(0x604,0);return 0;
  case SYS_MAP_TEST:return SF_DENIED;
  case SYS_PCI_READ:if(t->pid!=1)return SF_DENIED;return pci_read(a,b);
  /* 平台 CMOS 端口走独立准入；其余端口仍由设备授权窗口约束。 */
@@ -590,6 +595,15 @@ static Frame *compat_deny(Task*t){
  * 内核态异常立即 panic；用户态异常按任务隔离处理（终结该任务，exit_status
  * 为 -100-vector）。vector 128 为系统调用。设备轮询与调度收尾。 */
 Frame *interrupt_dispatch(Frame*f){
+ /* 控制台快路径：串口输入中断与 PID1 的 SYS_CONSOLE_READ 只碰输入环形缓冲，
+  * 该缓冲由控制台锁独占，不需要全局锁——SMP 下键入与外壳轮询不再把整个内核
+  * 串行化。两者都不改任务/调度状态，直接返回原帧（与 0x70/0x71 快返回同一
+  * 契约）；预抢占仍由 100 Hz 本地定时器保证。 */
+ if(f->vector==VEC_SERIAL){console_fast_irq++;console_irq();return f;}
+ if(f->vector==VEC_SYSCALL&&(f->cs&3)&&f->rax==SYS_CONSOLE_READ&&current>=0){
+  Task*t=&tasks[current];
+  if(t->pid==1&&!t->compat_handler){console_fast_read++;f->rax=console_read();return f;}
+ }
  kernel_lock_acquire();
  if(f->vector==VEC_APIC_TIMER){
   if(f->cs&3){Task*t=&tasks[current];arch_save(t);t->frame=f;}
@@ -621,7 +635,7 @@ Frame *interrupt_dispatch(Frame*f){
   * 避免未处理向量让 8259 的 ISR 位滞留、后续中断被永久阻塞。 */
  else if(f->vector>=0x20&&f->vector<0x30&&f->vector!=VEC_PIT_TIMER&&f->vector!=VEC_SERIAL){outb(0xa0,0x20);outb(0x20,0x20);}
  if(f->vector==VEC_PIT_TIMER&&cpu_index()==0){ticks++;outb(0x20,0x20);apic_eoi();cpu_window_reset();cpu_account();ipc_deadlines();smp_preempt_all();}
- if(f->vector==VEC_SERIAL)console_irq();
+ /* 串口输入已在入口快路径处理，这里不再重复。 */
  /* 空闲 CPU 在 ring0 收到中断时 current 为 -1，不能索引任务表；直接返回
   * 让 idle_loop 重新加锁调度即可。 */
  if((f->cs&3)==0){if(f->vector<32)panic_frame("kernel exception",f);kernel_lock_release();return f;}

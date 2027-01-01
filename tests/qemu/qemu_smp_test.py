@@ -18,6 +18,10 @@ LOCAL_TICKS = re.compile(rb'^\[TIME\] cpu=0x([0-9a-f]+) local tick\r?$', re.M)
 # 关机前内核汇报 IPI 构成：preempt/tlb 为定向投递，broadcast 只应出现在
 # PIT 兜底路径，因此正常运行必须是 0。
 IPI_STATS = re.compile(rb'^\[SMP\] ipi preempt=(\d+) tlb=(\d+) broadcast=(\d+)\r?$', re.M)
+# 控制台快路径：串口输入中断与 PID1 的 SYS_CONSOLE_READ 不取全局锁，
+# 只由控制台锁独占输入环。外壳键入过命令，两项计数都必须大于 0。计数按
+# 固定 16 位十六进制匹配：串口逐字节到达，松散的匹配会命中被截断的半行。
+CONSOLE_STATS = re.compile(rb'^\[CONS\] fast irq=0x([0-9a-f]{16}) read=0x([0-9a-f]{16})\r?$', re.M)
 
 
 def drain_until(vm, pattern, timeout=10):
@@ -98,6 +102,11 @@ def run(cpu_counts=(1,2)):
             preempt,tlb,broadcast=map(int,ipi.groups())
             assert broadcast==0,('broadcast IPI outside the PIT fallback path',smp,broadcast)
             assert preempt>0 or smp==1,('no directed preempt IPI with multiple CPUs',smp,preempt)
+            cons=drain_until(vm,CONSOLE_STATS)
+            assert cons,('console fast-path counter line',smp)
+            fast_irq,fast_read=map(lambda v:int(v,16),cons.groups())
+            assert fast_irq>0,('no serial input IRQ on the lock-free path',smp,fast_irq)
+            assert fast_read>0,('no SYS_CONSOLE_READ on the lock-free path',smp,fast_read,cons.group(0))
             clean=False
         finally:vm.close(clean)
         boots.append({'requested_vcpus':smp,'online_cpus':int(count[1]),'online_aps':aps,
@@ -105,12 +114,14 @@ def run(cpu_counts=(1,2)):
                       'lapic_period':int(period[1]),
                       'local_timer_ticks':local,
                       'ipi_preempt':preempt,'ipi_tlb':tlb,'ipi_broadcast':broadcast,
+                      'console_fast_irq':fast_irq,'console_fast_read':fast_read,
                       'thread_probe_rounds':2,'disk_unchanged':True})
     assert (ROOT/'build/persistent.img').read_bytes()==source
     counts = ', '.join(map(str,cpu_counts))
     print(f'SMP THREAD QEMU PASS: {len(boots)} boots ({counts} vCPUs); APs online, '
           'per-CPU LAPIC timers firing on every CPU, directed preempt/TLB IPIs with zero '
-          'broadcast, thread and CPU budget controls passed, disk bytes unchanged',flush=True)
+          'broadcast, console input IRQ and SYS_CONSOLE_READ on the lock-free fast path, '
+          'thread and CPU budget controls passed, disk bytes unchanged',flush=True)
     return {'boots':boots}
 
 
