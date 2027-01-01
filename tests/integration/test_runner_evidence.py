@@ -416,5 +416,102 @@ class CurrentFilesystemReleaseGates(unittest.TestCase):
             n(forged, self.results)
 
 
+class SchedulerReleaseGates(unittest.TestCase):
+    """Synthetic K1.1 producer transcripts; the dispatch gap is an example measurement."""
+    logs = {
+        'test_scheduler': ('SCHEDULER PASS: 3539882 checks; actual selection/configuration, per-CPU '
+                           'runqueues 16 words, affinity/migration, 1000 ready-set traces, maximum observed '
+                           'dispatch gap 37 ticks, aliases/authority/reuse and bad return frame'),
+        'test_sched_ipc': ('SCHED IPC PASS: 10000 checks; 1000 actual send/deadline/revocation wakeups '
+                           'start fresh ready intervals without changing base priority'),
+    }
+    expected = {'scheduler_host_checks': 3539882, 'scheduler_ipc_host_checks': 10000}
+    write_case = CurrentFilesystemReleaseGates.write_case  # Reuse the runner fixture, not its suites.
+
+    def setUp(self):
+        import time
+        import release_report
+        self.report = release_report
+        self.results = Path(self.enterContext(tempfile.TemporaryDirectory(dir=ROOT / '.cache')))
+        self.finished = int(time.time()) - 2
+        self.started = self.finished - 60
+        for name in self.logs:
+            self.write_case(name)
+
+    def summary(self):
+        fields = self.report.scheduler_fields(self.results, self.started)
+        self.assertEqual(fields, self.expected)
+        self.assertTrue(all(type(n) is int for n in fields.values()))
+        return dict(fields, current_evidence_started=self.started)
+
+    def assert_source_rejected(self, summary):
+        with self.assertRaises(ValueError):
+            self.report.scheduler_fields(self.results, self.started)
+        with self.assertRaises(ValueError):
+            self.report.verify_current_scheduler(summary, self.results)
+
+    def test_producer_lines_round_trip_including_windows_capture(self):
+        for eol, gap in ((b'\n', '31'), (b'\r\r\n', '37')):
+            with self.subTest(eol=eol):
+                for name, line in self.logs.items():
+                    raw = line.replace('37 ticks', gap + ' ticks').encode('ascii')
+                    (self.results / (name + '.log')).write_bytes(raw + eol)
+                self.assertIsNone(self.report.verify_current_scheduler(self.summary(), self.results))
+
+    def test_both_gates_require_one_complete_matching_marker(self):
+        summary = self.summary()  # Capture a passing report before altering either source.
+        for name, count, old in (('test_scheduler', '3539882', '3539865'), ('test_sched_ipc', '10000', '9999')):
+            line = self.logs[name]
+            wrong = line.replace(count + ' checks', old + ' checks')
+            other = next(text for key, text in self.logs.items() if key != name)
+            for label, bad in (('other case', other), ('old count', wrong),
+                               ('leading zero', line.replace(count + ' checks', '0' + count + ' checks')),
+                               ('duplicate', line + '\n' + line), ('conflict', wrong + '\n' + line),
+                               ('incomplete', line.split(';')[0] + ';'), ('prefix', 'copied: ' + line),
+                               ('trailing text', line + ' extras')):
+                with self.subTest(name=name, bad=label):
+                    self.write_case(name, log=bad)
+                    self.assert_source_rejected(summary)
+            key = 'scheduler_host_checks' if name == 'test_scheduler' else 'scheduler_ipc_host_checks'
+            self.write_case(name, log=wrong)
+            with self.subTest(also_forged=key), self.assertRaises(ValueError):
+                self.report.verify_current_scheduler({**summary, key: int(old)}, self.results)
+            self.write_case(name)
+
+    def test_both_gates_require_current_unique_host_records_and_logs(self):
+        summary = self.summary()
+        for name in self.logs:
+            for change in ({'kind': 'integration'}, {'passed': 1}, {'exit_code': False},
+                           {'log': 'build/results/alias.log'}, {'finished': '2000-01-01T00:00:00+0000'},
+                           {'finished': '2999-01-01T00:00:00+0000'}):
+                with self.subTest(name=name, change=change):
+                    self.write_case(name, changes=change)
+                    self.assert_source_rejected(summary)
+            for ext in ('.json', '.log'):
+                self.write_case(name)
+                path = self.results / (name + ext)
+                os.utime(path, (self.started - 10, self.started - 10))
+                with self.subTest(name=name, stale=ext):
+                    self.assert_source_rejected(summary)
+                path.unlink()
+                with self.subTest(name=name, missing=ext):
+                    self.assert_source_rejected(summary)
+            self.write_case(name)
+        alias = self.results / 'alias.json'
+        alias.write_bytes((self.results / 'test_scheduler.json').read_bytes())
+        self.assert_source_rejected(summary)
+
+    def test_packager_rejects_forged_counts_and_run_start(self):
+        summary = self.summary()
+        for key, values in (('scheduler_host_checks', (3539865, True, 3539882.0, '3539882')),
+                            ('scheduler_ipc_host_checks', (9999, False, 10000.0, '10000')),
+                            ('current_evidence_started', (True, 0, float(self.started)))):
+            for value in values:
+                with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                    self.report.verify_current_scheduler({**summary, key: value}, self.results)
+            with self.subTest(missing=key), self.assertRaises(ValueError):
+                self.report.verify_current_scheduler({k: v for k, v in summary.items() if k != key}, self.results)
+
+
 if __name__ == '__main__':
     unittest.main()

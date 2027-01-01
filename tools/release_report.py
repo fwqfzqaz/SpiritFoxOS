@@ -83,6 +83,36 @@ def current_case_log(results, name, kind, group, started):
     return _current_case_data(results, name, kind, group, started)[1]
 
 
+def scheduler_fields(results, started):
+    """Measure the two current native tests from their complete success output."""
+    fields = {}
+    for name, field, label, detail, expected in (
+            ('test_scheduler', 'scheduler_host_checks', 'SCHEDULER',
+             r'actual selection/configuration, per-CPU runqueues [1-9][0-9]{0,9} words, affinity/migration, '
+             r'1000 ready-set traces, maximum observed dispatch gap [1-9][0-9]{0,9} ticks, '
+             r'aliases/authority/reuse and bad return frame', 3539882),
+            ('test_sched_ipc', 'scheduler_ipc_host_checks', 'SCHED IPC',
+             r'1000 actual send/deadline/revocation wakeups start fresh ready intervals '
+             r'without changing base priority', 10000)):
+        # These native tests each print exactly one line on success. Windows
+        # CRCRLF may decode to two newlines; strip line endings only.
+        log = current_case_log(results, name, 'host', None, started).rstrip('\r\n')
+        match = re.fullmatch(label + r' PASS: ([1-9][0-9]{0,9}) checks; ' + detail, log)
+        if not match or match[1] != str(expected):
+            raise ValueError(name + ': invalid or conflicting current host measurement')
+        fields[field] = int(match[1])
+    return fields
+
+
+def verify_current_scheduler(result, results):
+    """Packaging re-reads both logs rather than trusting the report counters."""
+    if not isinstance(result, dict) or type(result.get('current_evidence_started')) is not int:
+        raise ValueError('Missing current scheduler evidence start')
+    for field, measured in scheduler_fields(results, result['current_evidence_started']).items():
+        if type(result.get(field)) is not int or result[field] != measured:
+            raise ValueError('Scheduler summary differs from current host evidence: ' + field)
+
+
 # PERSISTENCE.md: only the SFTXN dual-bank geometry/atomicity campaigns retired.
 # Current application A/B installation, rollback and OUT/FLUSH tests still run.
 _RETIRED_COUNTS = frozenset(('txn_fault_boundaries', 'txn_fault_modes', 'update_fault_scenarios',
@@ -495,8 +525,7 @@ def build_report(started):
     result['task_pid_host_checks'] = 10022
     result['fpu_task_init_host_checks'] = 3000
     result['scheduler_profile'] = 'priority-0..3-aging-4ticks-v1'
-    result['scheduler_host_checks'] = 3539865
-    result['scheduler_ipc_host_checks'] = 10000
+    result.update(scheduler_fields(ROOT / 'build/results', started))
     result['scheduler_qemu'] = not host_only
     result['scheduler_qemu_boots'] = 0 if host_only else 2
     result['cap_limit_host_checks'] = 6015

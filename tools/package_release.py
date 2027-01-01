@@ -23,8 +23,12 @@ if result.get('passed') is not True or result.get('version_policy_host') is not 
     raise SystemExit('Run the full test suite before packaging')
 if result.get('security_host') is not True or result.get('security_qemu') is not True:
     raise SystemExit('Run the kernel boundary and storage failure security regressions before packaging')
-if result.get('scheduler_profile') != 'priority-0..3-aging-4ticks-v1' or result.get('scheduler_host_checks') != 3539865 or result.get('scheduler_ipc_host_checks') != 10000 or result.get('scheduler_qemu') is not True or result.get('scheduler_qemu_boots') != 2:
+if result.get('scheduler_profile') != 'priority-0..3-aging-4ticks-v1' or result.get('scheduler_qemu') is not True or result.get('scheduler_qemu_boots') != 2:
     raise SystemExit('Run priority selection/configuration, fresh IPC wakeups and timer/aging VM regressions before packaging')
+try:
+    release_report.verify_current_scheduler(result, BUILD/'results')
+except ValueError as exc:
+    raise SystemExit('Current scheduler and IPC host evidence required: ' + str(exc)) from exc
 if result.get('cap_limit_host_checks') != 6015 or result.get('ipc_budget_host_checks') != 55043 or result.get('cap_limit_qemu') is not True or result.get('cap_limit_qemu_boots') != 2:
     raise SystemExit('Run live capability limits, atomic quota admission and staged authority/recovery VM regressions before packaging')
 if result.get('ipc_cancel_host_checks') != 25776 or result.get('ipc_cancel_qemu') is not True or result.get('ipc_cancel_qemu_boots') != 2:
