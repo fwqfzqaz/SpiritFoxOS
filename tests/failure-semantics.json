@@ -644,7 +644,7 @@
         "SF_NO_SPACE",
         "SF_NOT_FOUND"
       ],
-      "reclaim": "应用退出由 Root 发 OP_SURFACE_DETACH 并回收输入环；像素 SHM 随 owner 退出释放；present 失败不改变已绑定窗口",
+      "reclaim": "Root 撤销 present 分支，已转发 attach 时先发 OP_SURFACE_DETACH，再发 OP_WM_STOP；发送及等待退出共限 50 tick，失败先清理 WM 再回收应用与输入环；像素 SHM 随 owner 退出释放；present 失败不改变已绑定窗口",
       "tests": [
         "test_surface",
         "test_input_event",

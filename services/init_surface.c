@@ -9,7 +9,7 @@ static uint32_t surface_app;
 static uint32_t surface_present_cap;
 static uint32_t input_ring_id,input_ring_bytes;
 static SfInputRing*input_ring;
-static int surface_attached;
+static int surface_forwarded;
 
 uint32_t surface_session_pid(void){return surface_app;}
 
@@ -26,7 +26,7 @@ int surface_session_begin(uint32_t app_pid){
  if(!app_pid||surface_app)return SF_BUSY;
  int r=sf_input_ring_create(&input_ring_id,&input_ring,&input_ring_bytes);
  if(r)return r;
- surface_app=app_pid;surface_attached=0;
+ surface_app=app_pid;surface_forwarded=0;
  return 0;
 }
 
@@ -50,7 +50,7 @@ int surface_attach(Child*c,uint32_t sender,SfMessage*m){
  if(!c)return SF_INVALID;
  if(m->length<sizeof(info))return surface_fail(c,m->h.request_id,"short",SF_BAD_FORMAT);
  memcpy(&info,m->data,sizeof(info));
- if(!surface_app||sender!=surface_app||surface_attached)return surface_fail(c,m->h.request_id,"denied",SF_DENIED);
+ if(!surface_app||sender!=surface_app||surface_forwarded)return surface_fail(c,m->h.request_id,"denied",SF_DENIED);
  if(!wm_pid||sf_sys(SYS_TASK_STATUS,wm_pid,0,0)!=SF_TASK_RUNNING)return surface_fail(c,m->h.request_id,"no wm",SF_NOT_FOUND);
  int status=sf_surface_validate(&info,SF_SHM_SLOT_BYTES);
  if(status)return surface_fail(c,m->h.request_id,"format",status);
@@ -64,30 +64,65 @@ int surface_attach(Child*c,uint32_t sender,SfMessage*m){
  memcpy(fwd.data,&info,sizeof(info));
  status=(int)sf_send(wm_ep,&fwd);
  if(status)return surface_fail(c,m->h.request_id,"forward",status);
+ /* 即使后续派生或回包失败，WM 也可能已经绑定窗口。 */
+ surface_forwarded=1;
  long cap=sf_cap_derive(wm_ep,RIGHT_SEND|RIGHT_DELEGATE);
  if(cap<0)return surface_fail(c,m->h.request_id,"derive",(int)cap);
  SfSurfaceReply reply={sizeof(reply),SF_SURFACE_VERSION,1,input_ring_id,input_ring_bytes,0};
  status=surface_reply(c,m->h.request_id,&reply,(uint64_t)cap,0);
  if(status){sf_cap_close((uint64_t)cap);sf_log("GUIT: attach reply failed\n");return status;}
- /* 派生能力是应用 present 句柄的父节点：父能力关闭会级联撤销，
-  * 因此保留到会话结束再回收。 */
+ /* 保留派生句柄，结束会话时只撤销这条 present 分支。 */
  surface_present_cap=(uint32_t)cap;
- surface_attached=1;
  sf_log("GUIT: surface attached shm=");sf_number(info.shm_id);sf_log("\n");
  return 0;
 }
 
-/* 会话结束：先让 wm 解绑窗口，再回收输入环与 Root 侧句柄。
- * 像素 SHM 随应用退出由内核释放。 */
-void surface_session_end(void){
- if(surface_app&&wm_ep){
-  SfMessage d;sf_message(&d,OP_SURFACE_DETACH,++requests);
-  d.offset=surface_app;
-  sf_send(wm_ep,&d);
+/* Root 与应用共享 WM 消息队列。先撤销 present 分支，按序排入
+ * DETACH 和 STOP，再等 WM 实际退出。队列满时重试与等待退出
+ * 共用与 GUI 相同的 50 tick 预算。 */
+static int surface_stop_wm(void){
+ if(!wm_pid||!wm_ep)return SF_DEVICE_GONE;
+ uint64_t start=sf_ticks();
+ if(surface_present_cap){
+  int r=(int)sf_cap_revoke_branch(surface_present_cap);
+  if(r)return r;
  }
- if(input_ring_id){sf_shm_close(input_ring_id);input_ring_id=0;input_ring=0;input_ring_bytes=0;}
- if(surface_present_cap){sf_cap_close(surface_present_cap);surface_present_cap=0;}
- surface_app=0;surface_attached=0;
+ SfMessage m;
+ unsigned op=surface_forwarded?OP_SURFACE_DETACH:OP_WM_STOP;
+ sf_message(&m,op,++requests);
+ if(surface_forwarded)m.offset=surface_app;
+ int stop_sent=0;
+ for(;;){
+  long status=sf_sys(SYS_TASK_STATUS,wm_pid,0,0);
+  if(status!=SF_TASK_RUNNING)return stop_sent?(int)status:SF_DEVICE_GONE;
+  if(sf_ticks()-start>=50u)return SF_TIMEOUT;
+  if(!stop_sent){
+   int r=(int)sf_send(wm_ep,&m);
+   if(!r&&m.h.opcode==OP_SURFACE_DETACH){
+    sf_message(&m,OP_WM_STOP,++requests);
+    continue;
+   }
+   if(!r)stop_sent=1;
+   if(r&&r!=SF_WOULD_BLOCK)return r;
+  }
+  sf_yield();
+ }
+}
+
+void surface_session_end(void){
+ if(!surface_app)return;
+ int status=surface_stop_wm();
+ /* 出错时先终止仍在运行的 WM，再回收应用和输入环，
+  * 避免 Root 主动销毁仍有读者的共享内存。 */
+ gui_cleanup();
+ if(sf_sys(SYS_TASK_STATUS,surface_app,0,0)==SF_TASK_RUNNING)sf_sys(SYS_KILL,surface_app,0,0);
+ app_reap(surface_app);
+ if(input_ring_id)sf_shm_close(input_ring_id);
+ input_ring_id=0;input_ring=0;input_ring_bytes=0;
+ surface_present_cap=0;surface_app=0;surface_forwarded=0;
+ if(status){
+  sf_log("GUIT: wm teardown failed code=");sf_number(status<0?-(int64_t)status:status);sf_log("\n");
+ }else sf_log("GUIT: stopped\n");
 }
 
 /* guit：复用 gui 的 wm 生命周期，但不注册 sf-gui-probe；工作负载获得只读
@@ -148,15 +183,12 @@ void guit_line(char*line){
     if(sf_send(wm_ep,&m)){sf_log("GUIT: wm exited\n");break;}
    }
   }else if(input==SF_EVENT_OVERFLOW)sf_log("GUIT: input overflow\n");
-  if(sf_sys(SYS_TASK_STATUS,(uint64_t)pid,0,0)!=SF_TASK_RUNNING)break;
+  if(sf_sys(SYS_TASK_STATUS,(uint64_t)pid,0,0)!=SF_TASK_RUNNING||
+     sf_sys(SYS_TASK_STATUS,wm_pid,0,0)!=SF_TASK_RUNNING)break;
   /* 输入持续到达时也要推进文件 RPC：每轮最多等 1 ms。 */
   serve_once(1);
   sf_yield();
  }
  sf_log("GUIT: app peak pages=");sf_number((uint64_t)peak_pages);sf_log("\n");
  surface_session_end();
- if(sf_sys(SYS_TASK_STATUS,(uint64_t)pid,0,0)==SF_TASK_RUNNING)sf_sys(SYS_KILL,(uint64_t)pid,0,0);
- app_reap((uint32_t)pid);
- gui_cleanup();
- sf_log("GUIT: stopped\n");
 }

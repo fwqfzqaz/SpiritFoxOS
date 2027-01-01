@@ -15,6 +15,36 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tests/qemu'))
 import qemu_test
 
 
+ROOT_STOP = re.compile(rb'(?m)^GUIT: stopped\r?\n')
+# The command has already started. A returned prompt or a new launch ends its evidence.
+SESSION_END = re.compile(rb'(?m)^(?:GUIT: (?:stopped|wm exited|wm teardown failed code=[0-9]+)\r?\n'
+                         rb'|GUIT: started pid=|fox> )')
+
+
+def check_surface_session(text):
+    def one_line(pattern):
+        matches = list(re.finditer(r'(?m)^' + pattern + r'\r?\n', text))
+        if len(matches) != 1:
+            raise RuntimeError('expected one complete %r record, saw %d' % (pattern, len(matches)))
+        return matches[0]
+
+    attach = one_line(r'WM: surface attach w=320 h=200 shm=[0-9]+ win=([0-9]+)')
+    detach = one_line(r'WM: surface detach win=([0-9]+) presents=([0-9]+)')
+    wm_stop = one_line('WM: stopped')
+    done = one_line(r'SURFACE: done presents=40 input=[0-9]+ dropped=[0-9]+ ring_dropped=[0-9]+')
+    if not attach.start() < done.start() < detach.start() < wm_stop.start():
+        raise RuntimeError('expected attach and probe completion, then WM detach, WM stopped, GUIT stopped')
+    if detach[1] != attach[1] or detach[2] != '40':
+        raise RuntimeError('WM detach did not release the attached window after 40 presents')
+    rows = list(re.finditer(r'(?m)^WM: surface present seq=([0-9]+) count=([0-9]+) '
+                            r'rects=([0-9]+) checksum=([0-9a-f]{8})\r?\n', text))
+    checks = [m.groups() for m in rows]
+    if ([c[:3] for c in checks] != [(str(i), str(i + 1), '1') for i in range(40)]
+            or rows[0].start() < attach.end() or rows[-1].end() > detach.start()):
+        raise RuntimeError('expected WM frames seq=0..39/count=1..40/rects=1 between attach and detach')
+    return checks
+
+
 def main():
     if not qemu_test.QEMU or not qemu_test.FIRMWARE:
         raise RuntimeError('Linux needs qemu-system-x86_64 and OVMF (ovmf package) installed')
@@ -36,12 +66,17 @@ def main():
     output = bytearray()
     log = root / 'build/qemu-surface.log'
 
-    def pump(needle, count=1, timeout=30):
+    start, guarding = 0, False
+
+    def pump(needle, timeout=30):
+        pattern = re.compile(re.escape(needle)) if isinstance(needle, bytes) else needle
         until = time.monotonic() + timeout
-        while output.count(needle) < count:
+        while not pattern.search(output, start):
+            if guarding and (end := SESSION_END.search(output, start)):
+                raise RuntimeError('surface session ended at %r before %r' % (end[0].rstrip(), pattern.pattern))
             if time.monotonic() > until:
-                raise RuntimeError('Timed out waiting for %r x%d\n%s' %
-                                   (needle, count, output[-4000:].decode(errors='replace')))
+                raise RuntimeError('Timed out waiting for %r\n%s' %
+                                   (pattern.pattern, output[-4000:].decode(errors='replace')))
             if process.poll() is not None and chunks.empty():
                 raise RuntimeError('QEMU exited before %r' % (needle,))
             try:
@@ -57,8 +92,10 @@ def main():
 
     try:
         pump(b'Type help.', timeout=60)
+        start = len(output)
         send('guit / surfaceprobe.sfk\n')
         pump(b'GUIT: started pid=')
+        start, guarding = len(output), True
         pump(b'GUIT: surface attached shm=')
         pump(b'SURFACE: attached input_shm=')
         pump(b'WM: surface attach w=320 h=200')
@@ -66,18 +103,24 @@ def main():
         pump(b'WM: surface present seq=39')
         pump(b'SURFACE: done presents=40')
         pump(b'WM: surface detach win=')
-        pump(b'GUIT: stopped')
-        text = output.decode(errors='replace')
-        checks = re.findall(r'WM: surface present seq=(\d+) count=(\d+) rects=(\d+) checksum=([0-9a-f]{8})', text)
+        pump(ROOT_STOP)
+        # Only the prefix up to this command's FIRST complete Root stop is admissible.
+        end = SESSION_END.search(output, start)
+        if not ROOT_STOP.fullmatch(end[0]):
+            raise RuntimeError('surface session ended at %r before Root success' % end[0].rstrip())
+        text = output[start:end.start()].decode(errors='replace')
+        checks = check_surface_session(text)
         if len(set(c[3] for c in checks)) < 3:
             raise RuntimeError('surface checksums did not change across frames')
         if 'rects=1' not in text or not re.search(r'count=(\d+)', text):
             raise RuntimeError('surface present evidence incomplete')
         # 失败语义：未声明 gui.surface 的应用在 guit 入口即被拒绝。
+        start, guarding = len(output), False
         send('guit / rpcprobe.sfk\n')
-        pump(b'guit: failed code=2')
+        pump(re.compile(rb'(?m)^guit: failed code=2\r?\n'))
+        start = len(output)
         send('shutdown\n')
-        pump(b'SHUTDOWN OK')
+        pump(re.compile(rb'(?m)^SHUTDOWN OK\r?\n'))
         code = process.wait(timeout=10)
         if code != 1:
             raise RuntimeError('Unexpected QEMU exit code ' + str(code))
