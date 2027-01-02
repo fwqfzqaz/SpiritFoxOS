@@ -12,22 +12,35 @@ uint32_t lock_held[SF_MAX_CPUS];
  * 不持全局锁的入口；关机前随 IPI 构成一起打印，供 E2 断言快路径真的在用。 */
 static uint32_t console_fast_irq,console_fast_read;
 static uint64_t cpu_window_end;
-/* 每 CPU 运行队列：位图记录本核待运行的线程槽，count 用于唤醒选核与迁移。
+/* 每 CPU 运行队列按"有效优先级"分级：0..SF_PRIORITY_MAX 四级各一张 1024 位
+ * 位图，最后一级 RQ_LEVEL_OFF 收容当前不可选择的线程（CPU 预算耗尽或级别
+ * 越界）。选下一个线程只从最高级往下找第一个非空位图，代价固定为
+ * (SF_PRIORITY_MAX+1)×RQ_WORDS 次字检查，与就绪线程数无关。
+ * 老化晋升的到期滴答放进 RQ_AGING_SLOTS 槽环：一次就绪最多晋升
+ * SF_PRIORITY_MAX 次、相邻期限相差 4 滴答，跨度 ≤12，故每滴答只需处理到期
+ * 槽，摊还 O(1)。count 供唤醒选核与空闲迁移比较负载。
  * 1024 槽不能放在 16 KiB 内核栈上；调度时持内核锁，按 CPU 分开维护。 */
 #define RQ_WORDS (SF_MAX_THREADS/64)
-typedef struct {uint64_t bits[RQ_WORDS];uint32_t count;} RunQueue;
+#define RQ_LEVEL_OFF (SF_PRIORITY_MAX+1)
+#define RQ_LEVELS (SF_PRIORITY_MAX+2)
+#define RQ_AGING_SLOTS 16
+typedef struct {uint64_t level[RQ_LEVELS][RQ_WORDS];uint64_t aging[RQ_AGING_SLOTS][RQ_WORDS];uint32_t count;uint64_t aged;} RunQueue;
 static RunQueue runqueues[SF_MAX_CPUS];
-/* 运行队列锁（等级 3）：每 CPU 队列的位图与计数由它独占，落点是 rq_push/
- * rq_pull 这两个最底层改写入队/出队；上层（sched_enqueue、rq_collect、
- * rq_steal、schedule）只组合它们，不会同级重入。候选扫描是无锁读取，容忍与
- * 他核入队并发——漏掉的任务下一轮会被重新入队。宿主用例单线程，不经锁。 */
+#ifdef SF_HOST_TEST
+/* 选择代价计数：宿主用例用它证明位图选择的字检查次数与就绪线程数无关。 */
+static uint32_t rq_pick_words;
+#define RQ_COUNT(n) (rq_pick_words+=(n))
+#else
+#define RQ_COUNT(n) ((void)0)
+#endif
+/* 运行队列锁（等级 3）：每 CPU 队列的分级位图、老化环与计数由它独占，写入
+ * 落点是 rq_place/rq_bit_clear 这两个最底层原语；上层（rq_push、rq_pull、
+ * rq_age、rq_readmit、schedule）只组合它们，不会同级重入。rq_pick/rq_steal
+ * 是无锁读取，容忍与他核入队并发——漏掉的槽位下一轮会被自愈摘掉。宿主用例
+ * 单线程，不经锁。 */
 #ifndef SF_HOST_TEST
 static KernelLock sched_lock={0,0,LOCK_RANK_SCHED};
 #endif
-/* 候选表：把本核队列的位图压缩成稠密数组交给策略函数；sched_slots 记录
- * 候选下标回任务槽，策略本身仍只看到 0..count-1 的数组。 */
-static SfSchedEntry sched_entries[SF_MAX_CPUS][SF_MAX_THREADS];
-static uint16_t sched_slots[SF_MAX_CPUS][SF_MAX_THREADS];
 static uint32_t next_pid=1;static uint64_t bundle_phys,bundle_bytes,boot_cr3;
 /* 唤醒/创建路径的入队 + 定向踢核；定义在运行队列之后，这里先声明。 */
 static void sched_enqueue_kick(Task*t);
@@ -181,25 +194,98 @@ int task_schedulable(const Task*t){
 void task_kill(uint32_t pid,int status){kill_process(pid,status);}
 void task_wake(Task*t){t->state=T_READY;t->wait_futex=0;t->wait_deadline=0;t->ready_since=ticks;sched_enqueue_kick(t);}
 void cpu_account(void){int c=cpu_currents[cpu_index()];if(c<0)return;Task*m=task_main(&tasks[c]);if(m->cpu_budget&&m->cpu_used<UINT64_MAX)m->cpu_used++;}
-void cpu_window_reset(void){if(ticks<cpu_window_end)return;for(unsigned i=0;i<SF_MAX_THREADS;i++)if(tasks[i].main)tasks[i].cpu_used=0;cpu_window_end=ticks+SF_CPU_WINDOW_TICKS;}
+/* 预算窗口重置：所有主线程已用计数清零后，因预算耗尽落进不可选级的排队线程
+ * 要在本窗口重新可选，因此紧跟着重分级（定义见运行队列一节）。 */
+static void rq_readmit(uint64_t now);
+void cpu_window_reset(void){if(ticks<cpu_window_end)return;for(unsigned i=0;i<SF_MAX_THREADS;i++)if(tasks[i].main)tasks[i].cpu_used=0;cpu_window_end=ticks+SF_CPU_WINDOW_TICKS;rq_readmit(ticks);}
 /* 在线 CPU 掩码：调度入队/迁移只考虑真正上线的核。 */
 static unsigned online_mask(void){return smp_online_mask();}
+/* 有效优先级（与 Rust 参照实现 sf_sched_pick 的 score 逐位一致）：基础优先级
+ * 加每 SF_PRIORITY_AGING_TICKS 滴答一级老化、封顶 SF_PRIORITY_MAX；预算耗尽
+ * 或级别越界的线程落到 RQ_LEVEL_OFF，暂时不参与选择。 */
+static unsigned rq_level_of(const Task*t,uint64_t now){
+ if(t->priority>SF_PRIORITY_MAX||!task_schedulable(t))return RQ_LEVEL_OFF;
+ uint64_t age=now>=t->ready_since?now-t->ready_since:0,boost=age/SF_PRIORITY_AGING_TICKS;
+ return boost>=(SF_PRIORITY_MAX-t->priority)?SF_PRIORITY_MAX:t->priority+(unsigned)boost;
+}
+/* 摘位：一个槽位在五级位图里最多占一个位，写法统一走这里。 */
+static void rq_bit_clear(RunQueue*q,unsigned slot){uint64_t m=1ull<<(slot%64);for(unsigned l=0;l<RQ_LEVELS;l++)q->level[l][slot/64]&=~m;}
+/* 重算级别并放回位图（调用方持 sched_lock）：入队、老化到期、预算窗口重置与
+ * 优先级/预算变更共用。级别低于上限时把下一次晋升的到期滴答挂进老化环。 */
+static void rq_place(unsigned cpu,unsigned slot,uint64_t now){
+ RunQueue*q=&runqueues[cpu];Task*t=&tasks[slot];unsigned l=rq_level_of(t,now);uint64_t m=1ull<<(slot%64);
+ rq_bit_clear(q,slot);q->level[l][slot/64]|=m;
+ if(l<SF_PRIORITY_MAX&&l>=t->priority){uint64_t due=t->ready_since+(uint64_t)(l+1-t->priority)*SF_PRIORITY_AGING_TICKS;if(due>t->ready_since)q->aging[due%RQ_AGING_SLOTS][slot/64]|=m;}
+}
+/* 槽位当前占的级别（0..RQ_LEVEL_OFF）：位图里最多一个位，五字扫描即得。 */
+static unsigned rq_stored_level(unsigned cpu,unsigned slot){
+ uint64_t m=1ull<<(slot%64);unsigned w=slot/64;const RunQueue*q=&runqueues[cpu];
+ for(unsigned l=0;l<RQ_LEVELS;l++)if(q->level[l][w]&m)return l;
+ return RQ_LEVELS;
+}
+/* 老化到期槽：桶按到期滴答的低位编号，同一个桶会被相差 16 的滴答各看一次，
+ * 因此逐位比对"位图里的级别"与"按当前滴答算出的级别"——相等说明期限还没到
+ * （或提前命中），保留这一位等下一次；不等就按当前滴答重放（晋升，或字段被
+ * 绕过调度接口改动后的纠正）。已封顶的线程不该再占位，残留位直接丢弃。 */
+static void rq_expire(unsigned cpu,uint64_t*bucket,uint64_t now){
+ for(unsigned w=0;w<RQ_WORDS;w++){
+  uint64_t bits=bucket[w];
+  while(bits){unsigned b=__builtin_ctzll(bits);bits&=bits-1;unsigned slot=w*64+b;uint64_t m=1ull<<b;Task*t=&tasks[slot];
+   if(t->rq_cpu!=(int32_t)cpu||t->state!=T_READY||t->cpu>=0){bucket[w]&=~m;continue;}
+   unsigned l=rq_stored_level(cpu,slot),want=rq_level_of(t,now);
+   if(l>=SF_PRIORITY_MAX&&l==want){bucket[w]&=~m;continue;}
+   if(l!=want){bucket[w]&=~m;rq_place(cpu,slot,now);}
+  }
+ }
+}
+/* 把本核队列的级别补齐到 now：逐滴答推进，只碰到期槽，因此每滴答工作量与
+ * 线程数无关；落后超过整环（长时间没有调度）时扫一遍全环，里面所有期限
+ * 都已到期。调用方持内核锁。 */
+static void rq_age(unsigned cpu,uint64_t now){
+ RunQueue*q=&runqueues[cpu];sched_lock_acquire();
+ if(now<q->aged)q->aged=now;
+ else if(now-q->aged>(uint64_t)RQ_AGING_SLOTS){for(unsigned k=0;k<RQ_AGING_SLOTS;k++)rq_expire(cpu,q->aging[k],now);q->aged=now;}
+ else while(q->aged<now){q->aged++;rq_expire(cpu,q->aging[q->aged%RQ_AGING_SLOTS],now);}
+ sched_lock_release();
+}
 static void rq_push(Task*t,unsigned cpu){
  if(t->rq_cpu>=0)return;
- unsigned slot=(unsigned)(t-tasks);
+ unsigned slot=(unsigned)(t-tasks);uint64_t now=ticks;
  sched_lock_acquire();
- runqueues[cpu].bits[slot/64]|=1ull<<(slot%64);runqueues[cpu].count++;t->rq_cpu=(int32_t)cpu;
+ rq_place(cpu,slot,now);runqueues[cpu].count++;t->rq_cpu=(int32_t)cpu;
+ sched_lock_release();
+}
+/* 从某核位图摘掉槽位：出队与陈旧位自愈共用，必要时同步修正 rq_cpu 记账。 */
+static void rq_take(unsigned cpu,unsigned slot,Task*t){
+ RunQueue*q=&runqueues[cpu];uint64_t m=1ull<<(slot%64);int queued=0;
+ sched_lock_acquire();
+ for(unsigned l=0;l<RQ_LEVELS&&!queued;l++)if(q->level[l][slot/64]&m)queued=1;
+ rq_bit_clear(q,slot);
+ if(queued){if(q->count)q->count--;if(t->rq_cpu==(int32_t)cpu)t->rq_cpu=-1;}
  sched_lock_release();
 }
 static void rq_pull(Task*t){
  int cpu=t->rq_cpu;t->rq_cpu=-1;
  if(cpu<0||cpu>=SF_MAX_CPUS)return;
- unsigned slot=(unsigned)(t-tasks);uint64_t mask=1ull<<(slot%64);
- sched_lock_acquire();
- if(runqueues[cpu].bits[slot/64]&mask){runqueues[cpu].bits[slot/64]&=~mask;if(runqueues[cpu].count)runqueues[cpu].count--;}
- sched_lock_release();
+ rq_take((unsigned)cpu,(unsigned)(t-tasks),t);
 }
 void sched_dequeue(Task*t){rq_pull(t);}
+/* 优先级/CPU 预算变更后，排队中的线程要按新配置重新分级——级别是入队时算好
+ * 存进位图的，只改任务字段会让位图与实际策略脱节。 */
+static void sched_relevel(Task*t){if(t->rq_cpu<0)return;unsigned cpu=(unsigned)t->rq_cpu;sched_lock_acquire();rq_place(cpu,(unsigned)(t-tasks),ticks);sched_lock_release();}
+/* 预算窗口重置后的重新准入：把各核不可选级里的槽位就地重算级别，仍不可选
+ * （级别越界或窗口内又耗尽）的会原样落回同一级。 */
+static void rq_readmit(uint64_t now){
+ sched_lock_acquire();
+ for(unsigned cpu=0;cpu<SF_MAX_CPUS;cpu++){
+  RunQueue*q=&runqueues[cpu];
+  for(unsigned w=0;w<RQ_WORDS;w++){
+   uint64_t bits=q->level[RQ_LEVEL_OFF][w];if(!bits)continue;q->level[RQ_LEVEL_OFF][w]=0;
+   while(bits){unsigned b=__builtin_ctzll(bits);bits&=bits-1;Task*t=&tasks[w*64+b];if(t->rq_cpu!=(int32_t)cpu||t->state!=T_READY||t->cpu>=0)continue;rq_place(cpu,w*64+b,now);}
+  }
+ }
+ sched_lock_release();
+}
 /* 唤醒/创建时选核：亲和掩码内在线队列最短的 CPU；无可用核则暂不排队。 */
 static unsigned rq_target_cpu(const Task*t){
  unsigned mask=t->affinity&online_mask();if(!mask)return SF_MAX_CPUS;
@@ -216,39 +302,48 @@ void sched_enqueue(Task*t){
 }
 /* 唤醒/创建路径：入队后定向踢一下任务落到的核；落回本核则不必自投。 */
 static void sched_enqueue_kick(Task*t){sched_enqueue(t);if(t->rq_cpu>=0)smp_preempt_cpu((unsigned)t->rq_cpu);}
-/* 启动期清空：所有任务槽未排队、所有 CPU 队列为空。 */
+/* 启动期清空：所有任务槽未排队、所有 CPU 队列为空、老化游标归零。 */
 void sched_reset(void){
  for(unsigned i=0;i<SF_MAX_CPUS;i++)memset(&runqueues[i],0,sizeof(runqueues[i]));
  for(unsigned i=0;i<SF_MAX_THREADS;i++)tasks[i].rq_cpu=-1;
 }
-/* 把本核队列压缩成候选数组；prev 在候选中的位置是策略的环形起点。
- * 状态已不是 READY/已在别核运行/亲和不含本核的槽位顺手出队自愈。 */
-static unsigned rq_collect(unsigned cpu,int*prev_pos,int prev){
- SfSchedEntry*e=sched_entries[cpu];uint16_t*s=sched_slots[cpu];unsigned n=0;*prev_pos=-1;
- for(unsigned w=0;w<RQ_WORDS;w++){
-  uint64_t bits=runqueues[cpu].bits[w];
-  while(bits){
-   unsigned b=__builtin_ctzll(bits);bits&=bits-1;unsigned slot=w*64+b;Task*t=&tasks[slot];
-   if(t->state!=T_READY||t->cpu>=0||!(t->affinity&(1u<<cpu))){
-    rq_pull(t);if(t->state==T_READY&&t->cpu<0)sched_enqueue(t);continue;
-   }
-   if(n>=SF_MAX_THREADS)break;
-   e[n]=(SfSchedEntry){t->ready_since,t->priority,(uint32_t)task_schedulable(t)};
-   s[n]=(uint16_t)slot;if((int)slot==prev)*prev_pos=(int)n;n++;
-  }
- }
- return n;
+/* 从位图里找 start 之后的第一个置位槽（含回卷），最多扫 2×RQ_WORDS 个字。 */
+static int rq_first(const uint64_t*lv,unsigned start){
+ unsigned w0=start/64,b0=start%64;int slot=-1;
+ for(unsigned w=w0;w<RQ_WORDS;w++){uint64_t bits=lv[w];if(w==w0)bits&=~((1ull<<b0)-1);RQ_COUNT(1);if(bits){slot=(int)(w*64+__builtin_ctzll(bits));break;}}
+ if(slot<0)for(unsigned w=0;w<w0;w++){uint64_t bits=lv[w];RQ_COUNT(1);if(bits){slot=(int)(w*64+__builtin_ctzll(bits));break;}}
+ if(slot<0&&b0){uint64_t bits=lv[w0]&((1ull<<b0)-1);RQ_COUNT(1);if(bits)slot=(int)(w0*64+__builtin_ctzll(bits));}
+ return slot;
 }
-/* 本核空闲时从最长的其他在线队列迁移一个亲和允许本核的就绪任务。 */
+/* prev 是否真的排在本核队列位图里（含不可选级，旧候选表把 ready==0 的槽位
+ * 也算位置）；不在时轮转起点回到最低槽位，与旧 prev_pos=-1 的口径一致。 */
+static int rq_queued_here(unsigned cpu,unsigned slot){
+ uint64_t m=1ull<<(slot%64);
+ for(unsigned l=0;l<RQ_LEVELS;l++)if(runqueues[cpu].level[l][slot/64]&m)return 1;
+ return 0;
+}
+/* 选本核下一个线程：从最高有效级往下取第一个非空位图，级内按槽位环顺序轮转
+ * （起点是上一次运行的任务，同级线程因此天然轮转）。代价只看位图与级数；
+ * 返回选中的槽位，*level 报告它来自哪一级，供调用方核对位图是否仍然成立。 */
+static int rq_pick(unsigned cpu,int prev,int*level){
+ unsigned start=0;*level=-1;
+ if(prev>=0&&prev<SF_MAX_THREADS&&rq_queued_here(cpu,(unsigned)prev))start=((unsigned)prev+1)%SF_MAX_THREADS;
+ for(int l=(int)SF_PRIORITY_MAX;l>=0;l--){RQ_COUNT(1);int slot=rq_first(runqueues[cpu].level[l],start);if(slot>=0){*level=l;return slot;}}
+ return -1;
+}
+/* 本核空闲时从最长的其他在线队列迁移一个亲和允许本核的就绪任务；只看可选级
+ * 位图，预算耗尽或级别越界的槽位不参与迁移。 */
 static int rq_steal(unsigned cpu){
  unsigned online=online_mask(),best=SF_MAX_CPUS;uint32_t load=0;
  for(unsigned i=0;i<SF_MAX_CPUS;i++)if(i!=cpu&&(online&(1u<<i))&&runqueues[i].count>load){load=runqueues[i].count;best=i;}
  if(best==SF_MAX_CPUS)return 0;
- for(unsigned w=0;w<RQ_WORDS;w++){
-  uint64_t bits=runqueues[best].bits[w];
+ RunQueue*q=&runqueues[best];
+ for(int l=(int)SF_PRIORITY_MAX;l>=0;l--)for(unsigned w=0;w<RQ_WORDS;w++){
+  uint64_t bits=q->level[l][w];
   while(bits){
-   unsigned b=__builtin_ctzll(bits);bits&=bits-1;Task*t=&tasks[w*64+b];
+   unsigned b=__builtin_ctzll(bits);bits&=bits-1;unsigned slot=w*64+b;Task*t=&tasks[slot];
    if(t->state!=T_READY||t->cpu>=0||!(t->affinity&(1u<<cpu))||!task_schedulable(t))continue;
+   if(t->rq_cpu!=(int32_t)best)continue;
    rq_pull(t);rq_push(t,cpu);return 1;
   }
  }
@@ -266,21 +361,36 @@ void idle_loop(void){
 void idle_entry(void) __attribute__((noreturn));
 void idle_entry(void){kernel_lock_release();idle_loop();}
 #endif
-/* 调度入口：从本 CPU 运行队列取候选（必要时从其他核迁移），调用
- * sf_sched_pick（Rust 实现）挑选下一任务，校验返回栈指针规范后经 arch_task
- * 切换上下文。被换出的就绪任务重新入队并重置等待起点；本核无候选时切到
- * 空闲栈后释放全局锁。 */
+/* 调度入口：先把本核队列的老化补齐，再从最高有效级位图取一个槽位（必要时
+ * 从其他核迁移），校验返回栈指针规范后经 arch_task 切换上下文。级内环顺序
+ * 从上次运行的任务之后开始，因此同级线程轮转。被换出的就绪任务重新入队并
+ * 重置等待起点；本核无候选时切到空闲栈后释放全局锁。 */
 Frame *schedule(void){
  int ci=(int)cpu_index(),prev=cpu_currents[ci];
  if(prev>=0){
   Task*cur=&tasks[prev];
-  if(cur->state==T_READY){cur->ready_since=ticks;cur->cpu=-1;sched_enqueue(cur);}
+  /* 被换出的任务重新开始等待：已在队列里就原地重分级（等待起点变了，老化
+   * 期限也必须跟着重算），否则按新起点重新入队。 */
+  if(cur->state==T_READY){cur->ready_since=ticks;cur->cpu=-1;if(cur->rq_cpu>=0)sched_relevel(cur);else sched_enqueue(cur);}
   else cur->cpu=-1;
  }
- for(;;){int prev_pos=-1;unsigned n=rq_collect((unsigned)ci,&prev_pos,prev);
-  if(!n&&rq_steal((unsigned)ci)){prev_pos=-1;n=rq_collect((unsigned)ci,&prev_pos,-1);}
-  if(n){int k=sf_sched_pick(sched_entries[ci],n,prev_pos,ticks);if(k>=0){
-   unsigned i=sched_slots[ci][k];Task*t=&tasks[i];uint64_t rsp=t->frame->rsp;
+ for(;;){
+  rq_age((unsigned)ci,ticks);
+  int level=-1,slot=rq_pick((unsigned)ci,prev,&level);
+  if(slot<0&&rq_steal((unsigned)ci))slot=rq_pick((unsigned)ci,prev,&level);
+  if(slot>=0){
+   Task*t=&tasks[slot];
+   /* 已不是 READY/已在别核运行/亲和不含本核：位图位是陈旧的，摘掉后重选。 */
+   if(t->state!=T_READY||t->cpu>=0||!(t->affinity&(1u<<ci))){
+    rq_take((unsigned)ci,(unsigned)slot,t);
+    if(t->state==T_READY&&t->cpu<0&&t->rq_cpu<0)sched_enqueue(t);
+    continue;
+   }
+   /* 位图里的级别必须与当前字段一致：优先级/预算/等待起点被绕过调度接口改动
+    * 时按真值重放一次再重选，避免选中一个级别不符的线程。 */
+   unsigned want=rq_level_of(t,ticks);
+   if(want!=(unsigned)level){sched_lock_acquire();rq_place((unsigned)ci,(unsigned)slot,ticks);sched_lock_release();continue;}
+   uint64_t rsp=t->frame->rsp;
    /* An arbitrary ring-3 RSP can make IRET fault in ring 0. Validate before
     * returning, independently of the emulator's IRET canonicality checks. */
    if(rsp>=0x0000800000000000ull&&rsp<0xffff800000000000ull){
@@ -289,7 +399,8 @@ Frame *schedule(void){
     if(t->main)kill_process(t->pid,-113);else thread_exit(t,-113);
     cpu_currents[ci]=-1;prev=-1;continue;
    }
-   rq_pull(t);cpu_currents[ci]=i;t->cpu=ci;t->ready_since=ticks;arch_task(t);return t->frame;}}
+   rq_pull(t);cpu_currents[ci]=slot;t->cpu=ci;t->ready_since=ticks;arch_task(t);return t->frame;
+  }
   cpu_currents[ci]=-1;
 #ifndef SF_HOST_TEST
   /* prev 的 cpu 归属已在换出时清空并入队；这里不能再传指针，否则可能把
@@ -398,7 +509,7 @@ static long syscall(Frame*f){Task*t=&tasks[current];uint64_t a=f->rdi,b=f->rsi,c
   if(t->pid!=1)return SF_DENIED;
   if(!a||a>INT32_MAX||(c!=SF_PRIORITY_QUERY&&c!=SF_PRIORITY_SET)||b>SF_PRIORITY_MAX||(c==SF_PRIORITY_QUERY&&b))return SF_INVALID;
   Task*x=pid_main(a,1);if(!x)return SF_NOT_FOUND;
-  if(c==SF_PRIORITY_SET)for(unsigned i=0;i<SF_MAX_THREADS;i++)if(tasks[i].pid==a&&tasks[i].state!=T_EMPTY&&tasks[i].state!=T_DEAD)tasks[i].priority=(uint32_t)b;
+  if(c==SF_PRIORITY_SET)for(unsigned i=0;i<SF_MAX_THREADS;i++){Task*y=&tasks[i];if(y->pid!=a||y->state==T_EMPTY||y->state==T_DEAD)continue;y->priority=(uint32_t)b;sched_relevel(y);}
   return x->priority;
  }
  case SYS_THREAD_LIMIT:{
@@ -414,7 +525,9 @@ static long syscall(Frame*f){Task*t=&tasks[current];uint64_t a=f->rdi,b=f->rsi,c
   if(!a||a>INT32_MAX||(c!=SF_LIMIT_QUERY&&c!=SF_LIMIT_SET&&c!=SF_LIMIT_USED)||b>SF_CPU_WINDOW_TICKS||(c!=SF_LIMIT_SET&&b))return SF_INVALID;
   Task*x=pid_main(a,1);if(!x)return SF_NOT_FOUND;
   if(c==SF_LIMIT_USED)return (long)x->cpu_used;
-  if(c==SF_LIMIT_SET){/* 0 表示不限，等价于抬高上限，不因已用大于 0 而拒绝。 */if(b&&x->cpu_used>b)return SF_BUSY;x->cpu_budget=(uint32_t)b;}
+  if(c==SF_LIMIT_SET){/* 0 表示不限，等价于抬高上限，不因已用大于 0 而拒绝。 */if(b&&x->cpu_used>b)return SF_BUSY;x->cpu_budget=(uint32_t)b;
+   /* 抬高或取消上限要让本窗口内被预算挡在不可选级的线程立刻回到可选级。 */
+   for(unsigned i=0;i<SF_MAX_THREADS;i++)if(tasks[i].pid==a&&tasks[i].state!=T_EMPTY&&tasks[i].state!=T_DEAD)sched_relevel(&tasks[i]);}
   return x->cpu_budget;
  }
  case SYS_TASK_AFFINITY:{
