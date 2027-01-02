@@ -63,7 +63,22 @@ IPC 锁（等级 2）独占端点环、随附能力的锚点与累计字节数�
 - **计时归属**：本地定时器中断在 CPU0 上推进全局 `ticks`、预算窗口与 IPC 截止时间；在所有核上只累加本核计数并触发本核抢占。抢占 IPI 走独立向量，不产生滴答，也不重复记账。
 - **证据**：串口在 BSP 上打印 `[TIME] lapic timer count=<周期计数> hz=100`，每个核在第一次本地定时器中断时打印 `[TIME] cpu=0x<索引> local tick`；`qemu_smp_test.py` 要求 `--cpus` 指定的每个核都出现该行，证明定时器真的在投递而不只是被编程过。
 
-TSC-deadline 模式（`IA32_TSC_DEADLINE`）尚未启用：它需要 TSC 频率标定与迁移语义，留到 x2APIC/IRQ 亲和（K1.5）一并处理。
+TSC-deadline 模式（`IA32_TSC_DEADLINE`）尚未启用：它需要 TSC 频率标定与迁移语义，K1.5 只做 x2APIC 与中断亲和，不包含这项。
+
+### x2APIC 与中断亲和
+
+**探测与启用**：BSP 在 `lapic_init` 之前读 CPUID.01H:ECX[21]；置 `IA32_APIC_BASE`（MSR `0x1B`）的 bit 11（全局使能）与 bit 10（x2APIC 模式）后回读确认，硬件不接受 bit 10 时立刻回退 xAPIC MMIO，两条路径都可用，不会因此停机。每个 AP 在自己的 `ap_entry_c` 里独立做同一步，x2APIC 是每 CPU 状态。
+
+**寄存器访问**：x2APIC 下 `0xFEE00000` 的 MMIO 不再响应，`lapic_read`/`lapic_write` 整体改走 MSR `0x800+reg/16`（映射与段边界由宿主用例 `test_apic` 固定），涵盖 TPR、SVR、EOI、ESR、全部 LVT、TMICT/TMCCT/TDCR；APIC ID 从只读 MSR `0x802` 读完整 32 位，而 xAPIC 只能取 MMIO ID 寄存器的 `[31:24]`。IPI 的 ICR 在 x2APIC 下是一个 64 位 MSR `0x830`：低字保持 xAPIC 的向量/交付模式/电平/断言位布局，目的 APIC ID 搬到高 32 位，写入即投递，不再轮询交付状态位。xAPIC 路径保留原有的高/低字写入与忙等待。
+
+**MADT**：x2APIC 模式下优先使用 type 9 条目的 32 位 APIC ID 拉起 AP；没有 type 9 时退回 type 0 的 8 位 ID（两者在小规模系统上一致）。
+
+**证据与限制**：串口打印 `[APIC] x2apic=on|off`。本机 QEMU 8.2 是 TCG，`-cpu max,+x2apic` 只给出 `TCG doesn't support requested feature: CPUID.01H:ECX.x2apic [bit 21]`，且容器内无 `/dev/kvm`，因此这里实测到的是 `off` 的回退路径；MSR 路径的编码由 `test_apic` 在宿主验证，真实启用需在 KVM 或真机复测。
+
+**中断亲和**：IOAPIC 重定向项的目的字段是物理 APIC ID。启动时把 PCI PIRQ 段（GSI 9..23）在在线核之间轮转，且全部指向 AP——BSP 继续承担 PIT 兜底时钟、串口输入与 8259 级联（这些通道的语义不能跟着中断跑）；GSI12 是 ISA 的 PS/2 鼠标，也留在 BSP。单核、APIC ID 超过 8 位（RTE 目的字段只有 8 位）或目标核离线时退回落 BSP。设备取得中断线时会按同一张表重写自己的 RTE，因此固件写入的 line 与实际 PIRQ 不一致也不会把中断送回 BSP。
+
+**亲和的证据**：`[IRQ] affinity gsi=… cpu=…` 只打印非 BSP 目标；关机前 `[IRQ] ioapic irq cpu=… count=…` 只统计向量 `0x50`（IOAPIC 固定投递）的投递，8259 级联/虚拟线路径不计入，避免把 PIC 的重复投递算成亲和生效。`qemu_net_test --cpus 2` 在 GSI 11 上验证：21 次设备中断全部计在 `cpu=0x1`，BSP 计数为 0。
+
 
 ### 选择与唤醒
 
@@ -132,13 +147,13 @@ python tests/qemu/qemu_net_test.py --disk --cpus 8
 
 本次 QEMU 的 max CPU 对象报告 `x2apic=true`。MADT 解析保留 type 9 的完整 32 位 APIC ID，
 并在串口报告有效记录数。宿主 11 项断言覆盖 RSDT、XSDT、重复和禁用记录、表长度与校验和。
-启动路径使用 MADT type 0，通过 xAPIC MMIO 访问 LAPIC 和发送 IPI。
-2 核与 8 核启动回归通过，IOAPIC 的 PCI INTx 以向量 `0x50` 投递到 BSP。
-调度器按核从本核运行队列选任务，空闲核可迁移其他核的就绪任务。x2APIC 后端仍需 MSR 访问与高位中断目标验证。
+启动路径按 CPUID 选择后端：有 x2APIC 位就用 MSR 访问 LAPIC 与发 IPI，否则退回 xAPIC MMIO（本机 TCG 属后者，见"x2APIC 与中断亲和"）。MADT 解析保留 type 9 的完整 32 位 APIC ID，并在串口报告有效记录数。宿主用例固定了 MSR 映射与 ICR 打包。
+2 核与 8 核启动回归通过，IOAPIC 的 PCI INTx 以向量 `0x50` 投递到 BSP（当时还没有中断亲和，K1.5 起改为按 GSI 亲和到 AP）。
+调度器按核从本核运行队列选任务，空闲核可迁移其他核的就绪任务。x2APIC 后端仍需在支持它的机器（KVM 或真机）上复测启用路径。
 [Intel SDM](https://cdrdv2-public.intel.com/874240/325462-090-sdm-vol-1-2abcd-3abcd-4.pdf#page=3589)
 [ACPI MADT 记录定义](https://github.com/torvalds/linux/blob/master/include/acpi/actbl2.h)
 
-尚未实现：线程 join/等待返回值、x2APIC、CPU 热插拔；每 CPU 预算窗口只在 BSP 推进，严格硬实时与优先级继承不在当前范围。原有固定期限 RPC 的等待会受新调度影响，协议没有自动延长期限。
+尚未实现：线程 join/等待返回值、CPU 热插拔、TSC-deadline 定时器；每 CPU 预算窗口只在 BSP 推进，严格硬实时与优先级继承不在当前范围。原有固定期限 RPC 的等待会受新调度影响，协议没有自动延长期限。
 
 ## CPU 上下文边界
 
@@ -162,7 +177,7 @@ BSP 在 `smp_init` 中先建立 `cpus[0]` 记录、启用 LAPIC 并把 `GS_BASE`
 
 切换上下文时 `arch_task` 更新 `rsp0`、CR3、FNINIT/FLDENV/FXRSTOR，再 `iretq` 进入用户帧。空闲等待不继续使用刚换出任务的内核栈：每 CPU 有独立 16 KiB 空闲栈，进入前先切到内核地址空间，因此 LAPIC MMIO 页始终可写，进程页表回收不会影响空闲核。LAPIC 基址固定为 `0xFEE00000`，在启动页表、AP 页表和每个任务空间的 3–4 GiB MMIO 窗口中都建立映射；AP 的 LINT0 屏蔽，BSP 保持 ExtINT。
 
-SMP 机制的验证范围为 QEMU q35 TCG 的 1、2、4 核（完整回归）；8 vCPU 在只有 2 个宿主核的构建机上无法稳定跑完启动自检，`HEAD` 基线同样失败，因此 8 核可用性仍是 K1 退出条件而非已证能力。x2APIC、CPU 热插拔、中断亲和性、TSC-deadline 与跨核实时保证待补。
+SMP 机制的验证范围为 QEMU q35 TCG 的 1、2、4 核（完整回归）；8 vCPU 在只有 2 个宿主核的构建机上无法稳定跑完启动自检，`HEAD` 基线同样失败，因此 8 核可用性仍是 K1 退出条件而非已证能力。CPU 热插拔、TSC-deadline 与跨核实时保证待补；x2APIC 的启用路径需在 KVM/真机复测，本机 TCG 只能验证回退与编码。
 
 ### 验证范围
 
