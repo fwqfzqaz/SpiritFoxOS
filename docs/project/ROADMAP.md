@@ -404,6 +404,7 @@ K1.1 → K2.1 → K2.2 → [新任务：按 CPU 页错误统计] → K2.3
 
 ## 9. 变更记录
 
+- **2027-01-02（K1.4 IPC 锁）**：新增等级 2 的 `ipc_lock`，端点环、随附能力锚点与累计字节数由它独占；`ipc_syscall`/`ipc_cleanup`/`ipc_deadlines`/`ipc_grant`/`ipc_stats_snapshot` 在入口统一取放锁，静态辅助函数假定已在锁内。持锁期间允许调调度（3，阻塞/唤醒）与输出（5）。
 - **2027-01-02（K1.4 设备锁）**：新增等级 2 的 `device_lock`，设备槽位属主/BDF、IRQ 置位与 pending、DMA 金丝雀、隔离标志与状态快照由它独占；`pci_read`/`device_status`/`device_release`/`device_forget`/`device_poll`/`device_grant`/`device_io`/`device_irq_*` 在入口统一取放锁，实现函数改名 `*_locked` 供组合调用（不会同级重入）。PCI 配置空间的 CF8/CFC 端口对与 IOAPIC 间接寄存器是共享硬件状态，一并串行化；VT-d 授权/撤销也在这把锁下。
 - **2027-01-02（K1.4 时钟锁）**：新增等级 2 的 `clock_lock`，墙钟锚点、锚点滴答、时区与 FADT 世纪/复位事实由它独占；`clock_get`/`clock_anchor`/`clock_platform`/`platform_port` 在入口统一取放锁。CMOS 索引/数据端口是两个寄存器，多核并发会写坏读回值，平台端口准入一并串行化——拆锁顺带修掉一处真实竞态。
 - **2027-01-02（K1.4 共享内存锁）**：新增等级 2 的 `shm_lock`，把 `shms[]` 槽位、授权表与映射表从全局锁里摘出来；`shm_syscall`/`shm_release_pid` 统一在入口取放锁，内部实现保持"每条 return 都在锁内"以免漏放。锁序表重排为 内核锁(1) → 子系统锁(2) → 调度锁(3) → 页池锁(4) → 控制台锁(5)：子系统可以在持锁期间调页池、调度与输出，反向被断言禁止；`test_lock_order` 改为验证五级全序，并新增"两个子系统锁互套""页池锁之内取子系统锁"的拒绝用例。

@@ -16,10 +16,16 @@ typedef struct {
 } Endpoint;
 static Endpoint endpoints[ENDPOINTS];
 static uint64_t send_bytes,receive_bytes;
+/* IPC 表锁（等级 2，子系统锁）：端点环、随附能力锚点与字节计数由它独占。
+ * 持锁期间允许调调度（3，唤醒/阻塞）与输出（5）；宿主用例单线程直接读写
+ * 表，只有真机构建需要这个实例。 */
+#ifndef SF_HOST_TEST
+static KernelLock ipc_lock={0,0,LOCK_RANK_SUBSYSTEM};
+#endif
 /* 累计 IPC 字节数（饱和至 UINT64_MAX，不回绕）。 */
 static void copied(uint64_t*count,size_t bytes){*count=bytes>UINT64_MAX-*count?UINT64_MAX:*count+bytes;}
 /* IPC 统计快照（根任务专用系统调用的数据出口）。 */
-void ipc_stats_snapshot(SfIpcStats*out){*out=(SfIpcStats){sizeof(*out),SF_IPC_STATS_VERSION,send_bytes,receive_bytes};}
+static void ipc_stats_snapshot_locked(SfIpcStats*out){*out=(SfIpcStats){sizeof(*out),SF_IPC_STATS_VERSION,send_bytes,receive_bytes};}
 /* 句柄校验：槽位合法、代数匹配、权限位覆盖、端点存活且 epoch 未过期。 */
 static Cap *cap(Task*t,uint64_t h,uint32_t rights){if(h>UINT32_MAX)return 0;unsigned i=(h&255);if(!i||i>32)return 0;Cap*c=&task_main(t)->caps[i-1];if(!c->endpoint||c->generation!=(h>>8)||(c->rights&rights)!=rights)return 0;Endpoint*e=&endpoints[c->endpoint-1];return e->owner&&c->epoch==e->epoch?c:0;}
 /* 选取空闲能力槽：优先复用 generation 较小的槽（低于回收阈值），
@@ -38,7 +44,7 @@ static int install(Task*t,unsigned ep,unsigned rights,uint32_t parent_pid,unsign
  return(int)((c->generation<<8)|(slot+1));
 }
 /* 委派能力：要求发送方持有 RIGHT_DELEGATE 且新权限是原权限子集。 */
-int ipc_grant(Task*from,Task*to,uint32_t handle,uint32_t rights){Cap*c=cap(from,handle,RIGHT_DELEGATE);if(!c||(rights&c->rights)!=rights)return SF_DENIED;return install(to,c->endpoint-1,rights,from->pid,(unsigned)(handle&255)-1,c->generation);}
+static int ipc_grant_locked(Task*from,Task*to,uint32_t handle,uint32_t rights){Cap*c=cap(from,handle,RIGHT_DELEGATE);if(!c||(rights&c->rights)!=rights)return SF_DENIED;return install(to,c->endpoint-1,rights,from->pid,(unsigned)(handle&255)-1,c->generation);}
 /* 端点失效：epoch 递增吊销全部旧句柄，唤醒阻塞在端点上的任务（返回
  * SF_REVOKED），并清空所有任务对该端点的能力引用。 */
 static void invalidate(unsigned i){Endpoint*e=&endpoints[i];e->owner=0;e->count=0;e->epoch++;for(unsigned j=0;j<SF_MAX_THREADS;j++){Task*t=&tasks[j];if(t->state==T_BLOCKED&&t->wait_endpoint==i+1){t->frame->rax=SF_REVOKED;task_wake(t);}Cap*caps=task_main(t)->caps;for(unsigned k=0;k<32;k++)if(caps[k].endpoint==i+1)caps[k].endpoint=0;}}
@@ -111,18 +117,18 @@ static void revoke_cap(Task*t,unsigned slot){
  revoke_descendants(m->pid,slot,generation);
  if(!has_refs(ep))invalidate(ep);
 }
-void ipc_cleanup(Task*t){
+static void ipc_cleanup_locked(Task*t){
  Task*m=task_main(t);
  for(unsigned i=0;i<ENDPOINTS;i++)if(endpoints[i].owner==t->pid)invalidate(i);
  for(unsigned i=0;i<32;i++)if(m->caps[i].endpoint)close_cap(t,i);
 }
 /* IPC 截止时间：时钟滴答推进后唤醒已过期的阻塞任务（返回 SF_TIMEOUT）。
  * futex 等待复用同一字段，超时同样在这里结束。 */
-void ipc_deadlines(void){for(unsigned i=0;i<SF_MAX_THREADS;i++){Task*t=&tasks[i];if(t->state==T_BLOCKED&&t->wait_deadline&&ticks*10000000ull>=t->wait_deadline){t->frame->rax=SF_TIMEOUT;t->irq_waiting=0;t->wait_futex=0;task_wake(t);}}}
+static void ipc_deadlines_locked(void){for(unsigned i=0;i<SF_MAX_THREADS;i++){Task*t=&tasks[i];if(t->state==T_BLOCKED&&t->wait_deadline&&ticks*10000000ull>=t->wait_deadline){t->frame->rax=SF_TIMEOUT;t->irq_waiting=0;t->wait_futex=0;task_wake(t);}}}
 /* IPC 系统调用：EP_CREATE/CAP_CLOSE/CAP_DERIVE/CAP_REVOKE/SEND_CANCEL/SEND/RECV。
  * 消息头校验（尺寸、协议版本 1.0、载荷上界、至多一条随附能力）在内核完成；
  * 队列满返回 SF_WOULD_BLOCK，deadline 过期返回 SF_TIMEOUT。 */
-long ipc_syscall(uint64_t call,uint64_t a,uint64_t b,uint64_t c){
+static long ipc_syscall_locked(uint64_t call,uint64_t a,uint64_t b,uint64_t c){
  Task*t=&tasks[current];
  if(call==SYS_EP_CREATE){if(cap_slot(t)<0)return SF_NO_SPACE;for(unsigned i=0;i<ENDPOINTS;i++)if(!endpoints[i].owner){Endpoint*e=&endpoints[i];e->owner=t->pid;e->epoch++;e->head=e->count=0;int h=install(t,i,7,0,0,0);if(h<0)e->owner=0;return h;}return SF_NO_SPACE;}
  if(call==SYS_CAP_CLOSE){Cap*x=cap(t,a,0);if(!x)return SF_STALE_HANDLE;close_cap(t,(unsigned)(a&255)-1);return 0;}
@@ -199,3 +205,10 @@ long ipc_syscall(uint64_t call,uint64_t a,uint64_t b,uint64_t c){
  }
  return SF_INVALID;
 }
+
+/* IPC 入口统一取放锁：上面每个 *_locked 实现的所有 return 都在锁内。 */
+void ipc_stats_snapshot(SfIpcStats*out){subsys_lock_acquire(ipc_lock);ipc_stats_snapshot_locked(out);subsys_lock_release(ipc_lock);}
+int ipc_grant(Task*from,Task*to,uint32_t handle,uint32_t rights){subsys_lock_acquire(ipc_lock);int r=ipc_grant_locked(from,to,handle,rights);subsys_lock_release(ipc_lock);return r;}
+void ipc_cleanup(Task*t){subsys_lock_acquire(ipc_lock);ipc_cleanup_locked(t);subsys_lock_release(ipc_lock);}
+void ipc_deadlines(void){subsys_lock_acquire(ipc_lock);ipc_deadlines_locked();subsys_lock_release(ipc_lock);}
+long ipc_syscall(uint64_t call,uint64_t a,uint64_t b,uint64_t c){subsys_lock_acquire(ipc_lock);long r=ipc_syscall_locked(call,a,b,c);subsys_lock_release(ipc_lock);return r;}
