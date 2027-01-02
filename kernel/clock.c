@@ -6,6 +6,12 @@
 static uint64_t boot_epoch,rtc_epoch,rtc_tick;
 static uint32_t boot_valid,rtc_valid;static int32_t rtc_timezone;
 static SfFadtInfo fadt;
+/* 时钟状态锁（等级 2，子系统锁）：墙钟锚点、锚点滴答、时区与 FADT 复位/世纪
+ * 事实由它独占。CMOS 的索引/数据是两个端口，多核并发会写坏读回值，平台端口
+ * 准入同样在这把锁内串行化；锁内不再调任何会取锁的函数。 */
+#ifndef SF_HOST_TEST
+static KernelLock clock_lock={0,0,LOCK_RANK_SUBSYSTEM};
+#endif
 static int firmware_read(void*c,uint64_t address,void*dst,size_t bytes){
  SfBootInfo*b=c;if(address<4096||address>=0x100000000ull||bytes>0x100000000ull-address)return 1;
  BootMemory*map=(void*)b->memory_map;
@@ -21,7 +27,7 @@ void clock_init(SfBootInfo*b){
  serial("[TIME] baseline=");serial(boot_valid?"yes":"no");
  serial(" acpi_reset=");serial(fadt.reset_supported?"yes":"no");serial("\n");
 }
-int clock_get(uint32_t domain,SfClockTime*out){
+static int clock_get_locked(uint32_t domain,SfClockTime*out){
  if(domain>SF_CLOCK_REALTIME)return SF_INVALID;
  memset(out,0,sizeof(*out));out->size=sizeof(*out);out->domain=domain;
  out->seconds=ticks/100;out->nanoseconds=(uint32_t)(ticks%100)*10000000u;
@@ -37,11 +43,17 @@ int clock_get(uint32_t domain,SfClockTime*out){
  }
  return SF_OK;
 }
-int clock_anchor(uint64_t seconds,int32_t timezone){
+int clock_get(uint32_t domain,SfClockTime*out){
+ subsys_lock_acquire(clock_lock);int r=clock_get_locked(domain,out);subsys_lock_release(clock_lock);return r;
+}
+static int clock_anchor_locked(uint64_t seconds,int32_t timezone){
  /* 2000-01-01..9999-12-31：拒绝全零/固件占位值，避免把垃圾寄存器当成墙钟。 */
  if(seconds<946684800ull||seconds>253402300799ull||timezone< -1440||timezone>1440)return SF_INVALID;
  rtc_epoch=seconds;rtc_tick=ticks;rtc_timezone=timezone;rtc_valid=1;
  return SF_OK;
+}
+int clock_anchor(uint64_t seconds,int32_t timezone){
+ subsys_lock_acquire(clock_lock);int r=clock_anchor_locked(seconds,timezone);subsys_lock_release(clock_lock);return r;
 }
 static int rtc_index_allowed(uint8_t index){
  switch(index){
@@ -52,7 +64,7 @@ static int rtc_index_allowed(uint8_t index){
 /* 平台端口准入：仅 platform.rtc 持有者可访问 CMOS 索引/数据端口。
  * 数据端口只读；索引端口只允许时间字段与固件报告的世纪寄存器，
  * 并强制屏蔽 NMI（与固件交接后的访问约定一致）。 */
-long platform_port(Task*t,uint64_t port,uint64_t operation,uint64_t value){
+static long platform_port_locked(Task*t,uint64_t port,uint64_t operation,uint64_t value){
  unsigned width=(unsigned)(operation&255u);int write=(operation&256u)!=0;
  if((operation&~0x1ffull)||width!=1)return SF_INVALID;
  if(!clock_allowed(t))return SF_DENIED;
@@ -69,12 +81,18 @@ long platform_port(Task*t,uint64_t port,uint64_t operation,uint64_t value){
  }
  return SF_DENIED;
 }
-int clock_platform(SfPlatformInfo*out){
+long platform_port(Task*t,uint64_t port,uint64_t operation,uint64_t value){
+ subsys_lock_acquire(clock_lock);long r=platform_port_locked(t,port,operation,value);subsys_lock_release(clock_lock);return r;
+}
+static int clock_platform_locked(SfPlatformInfo*out){
  if(!out)return SF_INVALID;
  out->size=sizeof(*out);out->flags=0;out->rtc_century=fadt.rtc_century;out->reserved=0;
  if(fadt.rtc_century)out->flags|=SF_PLATFORM_F_RTC_CENTURY;
  if(fadt.reset_supported)out->flags|=SF_PLATFORM_F_ACPI_RESET;
  return SF_OK;
+}
+int clock_platform(SfPlatformInfo*out){
+ subsys_lock_acquire(clock_lock);int r=clock_platform_locked(out);subsys_lock_release(clock_lock);return r;
 }
 int clock_allowed(const Task*t){
  return t->pid==1||task_main_c(t)->platform_rtc;
