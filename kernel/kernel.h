@@ -38,6 +38,8 @@ typedef struct {uint32_t index,apic_id,online,bsp;uint64_t boot_stack;uint32_t t
 enum { VEC_PREEMPT_IPI=0x70, VEC_TLB_IPI=0x71, VEC_LAPIC_TIMER=0x72 };
 extern uint32_t lapic_period; /* 0 仅在启动探测失败时使用 PIT */
 typedef struct {uint32_t ticket,serving;} KernelLock;
+_Static_assert(sizeof(KernelLock)==8&&offsetof(KernelLock,serving)==4,
+               "enter_idle releases kernel_lock+4");
 /* UEFI 传递的内存描述符（与 boot/efi_stub 的 SfBootInfo.memory_map 对齐）。 */
 typedef struct {uint64_t physical,virtual_address,pages,attribute;uint32_t type,reserved;} BootMemory;
 /* 启动期可用内存规划：只统计身份映射窗口 (<1 GiB) 内、低 1 MiB 以上的
@@ -66,11 +68,36 @@ void smp_init(SfBootInfo*);void apic_eoi(void);unsigned smp_online(void);unsigne
 static inline Task *task_main(Task*t){return &tasks[t->main_slot];}
 static inline const Task *task_main_c(const Task*t){return &tasks[t->main_slot];}
 #define current (cpu_currents[cpu_index()])
+/* 空闲时才抢票，避免每次计时中断都排在被宿主停调的 vCPU 后面。
+ * 观察到一轮交接后直接取尾票。已经发出的票始终按顺序服务。
+ * 这里只分配号码，进入临界区前仍须以 acquire 读取 serving。 */
+static inline int kernel_lock_reserve(KernelLock *lock, uint32_t first, uint32_t *ticket){
+ uint32_t serving=__atomic_load_n(&lock->serving,__ATOMIC_RELAXED);
+ if((uint32_t)(serving-first)>=SF_MAX_CPUS){
+  *ticket=__atomic_fetch_add(&lock->ticket,1u,__ATOMIC_RELAXED);
+  return 1;
+ }
+ if(__atomic_load_n(&lock->ticket,__ATOMIC_RELAXED)!=serving)return 0;
+ if(!__atomic_compare_exchange_n(&lock->ticket,&serving,serving+1u,0,
+                                 __ATOMIC_RELAXED,__ATOMIC_RELAXED))return 0;
+ *ticket=serving;
+ return 1;
+}
 #ifdef SF_HOST_TEST
 static inline void kernel_lock_acquire(void){}
 static inline void kernel_lock_release(void){}
 #else
-static inline void kernel_lock_acquire(void){__asm__ volatile("cli" ::: "memory");uint32_t t=__atomic_fetch_add(&kernel_lock.ticket,1,__ATOMIC_ACQUIRE);while(__atomic_load_n(&kernel_lock.serving,__ATOMIC_ACQUIRE)!=t)__asm__ volatile("pause");}
+static inline void kernel_lock_acquire(void){
+ __asm__ volatile("cli" ::: "memory");
+ uint32_t first=__atomic_load_n(&kernel_lock.serving,__ATOMIC_RELAXED),t;
+ /* 极端停调可能使 32 位交接差值整圈回绕。即便看不到进展，
+  * 也只作有限次尝试。出票之后仍要等持锁者实际释放。 */
+ for(uint32_t spins=0;!kernel_lock_reserve(&kernel_lock,first,&t);spins++){
+  if(spins==(1u<<20)-1u){t=__atomic_fetch_add(&kernel_lock.ticket,1u,__ATOMIC_RELAXED);break;}
+  __asm__ volatile("pause");
+ }
+ while(__atomic_load_n(&kernel_lock.serving,__ATOMIC_ACQUIRE)!=t)__asm__ volatile("pause");
+}
 static inline void kernel_lock_release(void){__atomic_fetch_add(&kernel_lock.serving,1,__ATOMIC_RELEASE);}
 #endif
 static inline unsigned task_caps_used(const Task*t){const Task*m=task_main_c(t);unsigned count=0;for(unsigned i=0;i<SF_CAP_LIMIT_MAX;i++)if(m->caps[i].endpoint)count++;return count;}

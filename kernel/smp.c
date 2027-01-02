@@ -99,7 +99,7 @@ void smp_tlb_flush_all(void){if(smp_online()>1)lapic_broadcast(VEC_TLB_IPI);}
 
 /* PIT 通道 2 单次计数约 10 ms。只用 OUT2 的低到高跳变，不开 IRQ0。
  * 无 PIT2、输出卡住、LAPIC 停摆或测量溢出时返回 0。 */
-static uint32_t lapic_calibrate(void){
+static uint32_t lapic_sample(void){
  const unsigned count=11932;
  uint8_t saved=inb(0x61),gate=(uint8_t)(saved&~3u);
  outb(0x61,gate);
@@ -117,6 +117,17 @@ static uint32_t lapic_calibrate(void){
  lapic_write(LAPIC_TIMER_INITIAL,0);
  outb(0x61,saved);
  return period;
+}
+/* OUT2 翻转后才会读结束值。若 BSP 被宿主停调，观测区间会被拉长。
+ * 取最短的完整区间；任一计数器失效仍退回 PIT。 */
+static uint32_t lapic_calibrate(void){
+ uint32_t best=UINT32_MAX;
+ for(unsigned i=0;i<5;i++){
+  uint32_t sample=lapic_sample();
+  if(!sample)return 0;
+  if(sample<best)best=sample;
+ }
+ return best;
 }
 static int lapic_counter_runs(void){
  lapic_write(LAPIC_TIMER_INITIAL,UINT32_MAX);

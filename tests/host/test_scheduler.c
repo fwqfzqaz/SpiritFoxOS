@@ -42,7 +42,45 @@ static int clock_cases(void){
  sf_host_cpu_index=0;cpu_currents[1]=cpu_currents[2]=-1;cpu_window_end=0;
  return 0;
 }
+static int ticket_cases(void){
+ const uint32_t start=17u, bound=start+SF_MAX_CPUS, wrapped_first=1u-SF_MAX_CPUS;
+ const uint32_t poison=0xfacefeedu;
+ const struct {
+  uint32_t first,serving,tail; int ok; uint32_t out,next;
+ } cases[]={
+  /* first, serving, tail; expected reservation, out parameter, new tail */
+  {start,start,start,1,start,start+1u},                       /* idle */
+  {start,start,start+1u,0,poison,start+1u},                   /* owner */
+  {start,start,start+3u,0,poison,start+3u},                   /* older waiters */
+  {start,bound-1u,bound+2u,0,poison,bound+2u},                /* N-1 */
+  {start,bound,bound+2u,1,bound+2u,bound+3u},                 /* N */
+  {start,bound+1u,bound+2u,1,bound+2u,bound+3u},              /* N+1 */
+  {wrapped_first,0u,3u,0,poison,3u},                          /* wrapped N-1 */
+  {wrapped_first,1u,3u,1,3u,4u},                              /* wrapped N */
+  {0u,0x80000000u,0x80000001u,1,0x80000001u,0x80000002u},    /* unsigned gap */
+  {UINT32_MAX,UINT32_MAX,UINT32_MAX,1,UINT32_MAX,0u},          /* idle tail wraps */
+ };
+ for(unsigned i=0;i<sizeof(cases)/sizeof(*cases);i++){
+  KernelLock lock={.ticket=cases[i].tail,.serving=cases[i].serving};
+  uint32_t mine=poison;
+  CHECK(kernel_lock_reserve(&lock,cases[i].first,&mine)==cases[i].ok);
+  CHECK(mine==cases[i].out&&lock.ticket==cases[i].next&&lock.serving==cases[i].serving);
+ }
+ /* Older tickets keep their places. The next two issued tickets straddle zero;
+  * a fresh caller between them must leave the saved ticket and both counters alone. */
+ KernelLock lock={.ticket=UINT32_MAX,.serving=UINT32_MAX-2u};
+ const uint32_t head=lock.serving, first=head-SF_MAX_CPUS;
+ uint32_t old=poison,next=poison;
+ CHECK(kernel_lock_reserve(&lock,first,&old)==1);
+ CHECK(old==UINT32_MAX&&lock.ticket==0u&&lock.serving==head);
+ CHECK(kernel_lock_reserve(&lock,head,&old)==0);
+ CHECK(old==UINT32_MAX&&lock.ticket==0u&&lock.serving==head);
+ CHECK(kernel_lock_reserve(&lock,first,&next)==1);
+ CHECK(old==UINT32_MAX&&next==0u&&lock.ticket==1u&&lock.serving==head);
+ return 0;
+}
 int main(void){
+ if(ticket_cases())return 1;
  if(clock_cases())return 1;
  SfSchedEntry entries[SF_MAX_THREADS+1]={0},copy[SF_MAX_THREADS+1];
  CHECK(sf_sched_pick(0,1,-1,0)==-1&&sf_sched_pick(entries,0,-1,0)==-1);

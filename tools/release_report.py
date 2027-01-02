@@ -90,7 +90,7 @@ def scheduler_fields(results, started):
             ('test_scheduler', 'scheduler_host_checks', 'SCHEDULER',
              r'actual selection/configuration, per-CPU runqueues [1-9][0-9]{0,9} words, affinity/migration, '
              r'1000 ready-set traces, maximum observed dispatch gap [1-9][0-9]{0,9} ticks, '
-             r'aliases/authority/reuse and bad return frame', 3539898),
+             r'aliases/authority/reuse and bad return frame', 3539924),
             ('test_sched_ipc', 'scheduler_ipc_host_checks', 'SCHED IPC',
              r'1000 actual send/deadline/revocation wakeups start fresh ready intervals '
              r'without changing base priority', 10000)):

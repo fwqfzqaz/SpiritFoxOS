@@ -417,15 +417,15 @@ class CurrentFilesystemReleaseGates(unittest.TestCase):
 
 
 class SchedulerReleaseGates(unittest.TestCase):
-    """Synthetic K1.1 producer transcripts; the dispatch gap is an example measurement."""
+    """Synthetic scheduler producer transcripts; the dispatch gap is an example measurement."""
     logs = {
-        'test_scheduler': ('SCHEDULER PASS: 3539898 checks; actual selection/configuration, per-CPU '
+        'test_scheduler': ('SCHEDULER PASS: 3539924 checks; actual selection/configuration, per-CPU '
                            'runqueues 16 words, affinity/migration, 1000 ready-set traces, maximum observed '
                            'dispatch gap 37 ticks, aliases/authority/reuse and bad return frame'),
         'test_sched_ipc': ('SCHED IPC PASS: 10000 checks; 1000 actual send/deadline/revocation wakeups '
                            'start fresh ready intervals without changing base priority'),
     }
-    expected = {'scheduler_host_checks': 3539898, 'scheduler_ipc_host_checks': 10000}
+    expected = {'scheduler_host_checks': 3539924, 'scheduler_ipc_host_checks': 10000}
     write_case = CurrentFilesystemReleaseGates.write_case  # Reuse the runner fixture, not its suites.
 
     def setUp(self):
@@ -460,7 +460,9 @@ class SchedulerReleaseGates(unittest.TestCase):
 
     def test_both_gates_require_one_complete_matching_marker(self):
         summary = self.summary()  # Capture a passing report before altering either source.
-        for name, count, old in (('test_scheduler', '3539898', '3539882'), ('test_sched_ipc', '10000', '9999')):
+        for name, count, old in (('test_scheduler', '3539924', '3539898'),
+                                 ('test_scheduler', '3539924', '3539882'),
+                                 ('test_sched_ipc', '10000', '9999')):
             line = self.logs[name]
             wrong = line.replace(count + ' checks', old + ' checks')
             other = next(text for key, text in self.logs.items() if key != name)
@@ -469,12 +471,12 @@ class SchedulerReleaseGates(unittest.TestCase):
                                ('duplicate', line + '\n' + line), ('conflict', wrong + '\n' + line),
                                ('incomplete', line.split(';')[0] + ';'), ('prefix', 'copied: ' + line),
                                ('trailing text', line + ' extras')):
-                with self.subTest(name=name, bad=label):
+                with self.subTest(name=name, bad=label, stale=old):
                     self.write_case(name, log=bad)
                     self.assert_source_rejected(summary)
             key = 'scheduler_host_checks' if name == 'test_scheduler' else 'scheduler_ipc_host_checks'
             self.write_case(name, log=wrong)
-            with self.subTest(also_forged=key), self.assertRaises(ValueError):
+            with self.subTest(also_forged=key, stale=old), self.assertRaises(ValueError):
                 self.report.verify_current_scheduler({**summary, key: int(old)}, self.results)
             self.write_case(name)
 
@@ -503,7 +505,7 @@ class SchedulerReleaseGates(unittest.TestCase):
 
     def test_packager_rejects_forged_counts_and_run_start(self):
         summary = self.summary()
-        for key, values in (('scheduler_host_checks', (3539882, True, 3539898.0, '3539898')),
+        for key, values in (('scheduler_host_checks', (3539898, 3539882, True, 3539924.0, '3539924')),
                             ('scheduler_ipc_host_checks', (9999, False, 10000.0, '10000')),
                             ('current_evidence_started', (True, 0, float(self.started)))):
             for value in values:
