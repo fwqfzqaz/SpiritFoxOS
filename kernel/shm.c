@@ -9,6 +9,13 @@ typedef struct {
  uint64_t phys[SF_SHM_SLOT_BYTES/4096];
 } Shm;
 static Shm shms[SF_SHM_SLOTS];
+/* 共享内存表锁（等级 2，子系统锁）：槽位、授权表与映射表由它独占。持锁期间
+ * 允许调页池（等级 4）与调度（等级 3），因此创建/销毁可以直接分配、映射和
+ * 回收页；反向（页池里再取共享内存锁）被锁序断言禁止。宿主用例单线程直接
+ * 读写表，只有真机构建需要这个实例。 */
+#ifndef SF_HOST_TEST
+static KernelLock shm_lock={0,0,LOCK_RANK_SUBSYSTEM};
+#endif
 static uint64_t shm_base(const Shm*s){return SF_SHM+(uint64_t)s->slot*SF_SHM_SLOT_BYTES;}
 /* 按 PID 找存活主任务（含正在终结但尚未归还页表的状态）。 */
 static Task *shm_task(uint32_t pid){
@@ -44,7 +51,7 @@ static long shm_map(Shm*s,Task*t,uint32_t pid){
  }
  shm_mark(s,pid);return(long)base;
 }
-long shm_syscall(uint64_t nr,uint64_t a,uint64_t b,uint64_t c){
+static long shm_syscall_locked(uint64_t nr,uint64_t a,uint64_t b,uint64_t c){
  (void)c;Task*t=task_main(&tasks[current]);if(!t)return SF_INVALID;uint32_t pid=t->pid;
  if(nr==SYS_SHM_CREATE){
   uint64_t bytes=a;
@@ -74,8 +81,12 @@ long shm_syscall(uint64_t nr,uint64_t a,uint64_t b,uint64_t c){
  if(nr==SYS_SHM_CLOSE){if(s->owner!=pid)return SF_DENIED;shm_destroy(s);return SF_OK;}
  return SF_INVALID;
 }
+/* 入口统一取共享内存表锁：上表的每条 return 都在锁内，避免漏放锁。 */
+long shm_syscall(uint64_t nr,uint64_t a,uint64_t b,uint64_t c){
+ subsys_lock_acquire(shm_lock);long r=shm_syscall_locked(nr,a,b,c);subsys_lock_release(shm_lock);return r;
+}
 /* 进程终结：owner 死则销毁全部映射与页；被授权者死则撤销其授权与映射。 */
-void shm_release_pid(uint32_t pid){
+static void shm_release_pid_locked(uint32_t pid){
  if(!pid)return;
  for(unsigned i=0;i<SF_SHM_SLOTS;i++){
   Shm*s=&shms[i];if(!s->used)continue;
@@ -88,4 +99,7 @@ void shm_release_pid(uint32_t pid){
   shm_remove(s->mapped,&s->mapped_count,pid);
   shm_remove(s->grants,&s->grant_count,pid);
  }
+}
+void shm_release_pid(uint32_t pid){
+ subsys_lock_acquire(shm_lock);shm_release_pid_locked(pid);subsys_lock_release(shm_lock);
 }

@@ -36,10 +36,10 @@ _Static_assert(SF_CAP_LIMIT_MAX==sizeof(((Task*)0)->caps)/sizeof(Cap),"capabilit
  * 已经历的滴答数（只用于本核抢占与诊断），全局墙钟仍是 ticks。 */
 typedef struct {uint32_t index,apic_id,online,bsp;uint64_t boot_stack,ticks;} Cpu;
 /* 锁序等级：数值越大越内层。获取时新等级必须严格大于本 CPU 已持有的所有
- * 等级，违反即 panic（见 lock_spin）。内核锁恒为最外层：它独占关中断，其余
- * 锁都在它之下、中断已关的上下文里取用；池锁与输出锁互不嵌套，分列 2/3 是
- * 为了把"谁可以在谁里面"写成唯一的全序。rank 记录在锁上，取用时核对。 */
-enum {LOCK_RANK_KERNEL=1,LOCK_RANK_MEMORY=2,LOCK_RANK_CONSOLE=3};
+ * 等级，违反即 panic（见 lock_spin）。内核锁恒为最外层；子系统锁（IPC/SHM/
+ * 设备/时钟）同为 2 级、彼此不得嵌套；调度、页池、控制台依次更内层，因此
+ * 子系统可以在持锁期间调页池/调度/输出，反向不允许。rank 记录在锁上。 */
+enum {LOCK_RANK_KERNEL=1,LOCK_RANK_SUBSYSTEM=2,LOCK_RANK_SCHED=3,LOCK_RANK_MEMORY=4,LOCK_RANK_CONSOLE=5};
 typedef struct {uint32_t ticket,serving,rank;} KernelLock;
 /* UEFI 传递的内存描述符（与 boot/efi_stub 的 SfBootInfo.memory_map 对齐）。 */
 typedef struct {uint64_t physical,virtual_address,pages,attribute;uint32_t type,reserved;} BootMemory;
@@ -128,9 +128,18 @@ static inline void lock_unspin(KernelLock*l){
 #ifdef SF_HOST_TEST
 #define page_lock_acquire() ((void)0)
 #define page_lock_release() ((void)0)
+/* 子系统锁（IPC/SHM/设备/时钟）与调度锁同理：宿主用例单线程直接读写表。 */
+#define subsys_lock_acquire(l) ((void)0)
+#define subsys_lock_release(l) ((void)0)
+#define sched_lock_acquire() ((void)0)
+#define sched_lock_release() ((void)0)
 #else
 #define page_lock_acquire() lock_spin(&page_lock,LOCK_RANK_MEMORY)
 #define page_lock_release() lock_unspin(&page_lock)
+#define subsys_lock_acquire(l) lock_spin(&(l),LOCK_RANK_SUBSYSTEM)
+#define subsys_lock_release(l) lock_unspin(&(l))
+#define sched_lock_acquire() lock_spin(&sched_lock,LOCK_RANK_SCHED)
+#define sched_lock_release() lock_unspin(&sched_lock)
 #endif
 #ifdef SF_HOST_TEST
 /* 宿主用例单线程跑调度路径，全局锁保持空实现（避免用例里不成对的
