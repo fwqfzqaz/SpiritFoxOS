@@ -34,7 +34,7 @@
 - **K0.2 冻结清单生效**：DONE——第 3 节与 README「已知限制」、STATUS 第 6 节三处冻结范围一致；新需求先按第 3、6 节判定。
 - **K0.3 基线复核**：DONE——第 2 节 16 项生成事实与 `limits_probe` 逐项一致，`./fox lint docs`（23 个文档与事实块）通过，K0 收口（D1）。
 
-K0 已 `DONE`。**K1.1 每 CPU 运行队列**、**K1.2 每 CPU LAPIC 定时器**、**K1.3 定向 IPI** 与 **K1.5 x2APIC/IRQ 亲和**已 `DONE`；**K1.4 拆锁**为 `DOING`（六把独立锁与锁序断言均已落地，仅剩 8 核验收受本机限制，见 4.1），下一步是 K1.6 调度选择改为位图/树。
+K0 已 `DONE`。**K1.1 每 CPU 运行队列**、**K1.2 每 CPU LAPIC 定时器**、**K1.3 定向 IPI**、**K1.5 x2APIC/IRQ 亲和** 与 **K1.6 位图调度选择** 已 `DONE`；**K1.4 拆锁**为 `DOING`（六把独立锁与锁序断言均已落地，仅剩 8 核验收受本机限制，见 4.1），下一步是 K1.7 多核基准。
 
 ## 1. 为什么重构：三条结构性赤字
 
@@ -75,7 +75,7 @@ K0 已 `DONE`。**K1.1 每 CPU 运行队列**、**K1.2 每 CPU LAPIC 定时器**
 | 当前墙 | 目标 | 阶段 |
 | --- | --- | --- |
 | 全局内核锁 | 快路径无全局锁，子系统锁 + 明确锁序 | K1 |
-| 单 runqueue / 全表扫描 | 每 CPU 队列 + 位图或树选择（K1.1 已落地位图队列；策略仍按本核就绪数线性） | K1 |
+| 单 runqueue / 全表扫描 | 每 CPU 队列 + 按有效优先级分级的位图选择（K1.1 每核队列；K1.6 选取不再随就绪线程数线性） | K1 |
 | BSP PIT 100 Hz | 每 CPU 本地 LAPIC 定时器（K1.2 已落地，PIT 仅兜底）+ 高精度超时对象 | K1、K6 |
 | 用户窗口 1–2 GiB | 47 位用户地址空间 | K2 |
 | 页配额 4096 页 | 可配置进程内存预算（≥ 1 GiB） | K2 |
@@ -90,11 +90,11 @@ K0 已 `DONE`。**K1.1 每 CPU 运行队列**、**K1.2 每 CPU LAPIC 定时器**
 <!-- 由 `python3 tools/docs_facts.py --write` 生成；来源：tests/footprint-baseline.json。请勿手改；更新基线需显式提交 `python3 tools/footprint.py --write-baseline` 的产物。 -->
 | 足迹 | 基线值 |
 | --- | --- |
-| 内核 text | 226635 B |
-| 内核 rodata | 62168 B |
-| 内核 data | 6680 B |
-| 内核 BSS | 30729704 B |
-| 内核映射合计 | 31025187 B |
+| 内核 text | 83044 B |
+| 内核 rodata | 6328 B |
+| 内核 data | 108 B |
+| 内核 BSS | 30605204 B |
+| 内核映射合计 | 30694684 B |
 | `sf-init` 映像 / 清单声明 | 1647987 B / 2097152 B |
 
 | 模块 | 代码段 | 常驻页 |
@@ -154,7 +154,7 @@ K0 已 `DONE`。**K1.1 每 CPU 运行队列**、**K1.2 每 CPU LAPIC 定时器**
 - [x] K1.3 定向 IPI：单播重调度、按掩码 TLB shootdown。DONE——只有创建/唤醒/亲和变更这类"变为可运行"的路径才在入队后给任务落到的核发一次单播抢占 IPI（落回本核或不发），`schedule()` 的换下重排队不踢核（否则 2 vCPU 会陷入每 tick 互相迁移的空转）；进程终结与亲和/预算变更用 `task_cpu_mask(pid)` 只踢正在运行该进程线程的核；`space_unmap_range()` 在改动过 PTE 后按同一掩码定向失效（判据从"归还了物理页"改为"改动过 PTE"），不再广播；广播只剩 PIT 兜底路径。E1 `test_scheduler` 覆盖目标掩码边界（排队中/越界核/其他进程都不参与）；E2 `qemu_smp_test --cpus 1 2 4` 断言关机前的 `[SMP] ipi … broadcast=0` 且多核时定向抢占 >0（实测 1/2/4 vCPU 分别为 0/81/102 次抢占、0/55/158 次定向失效、广播恒为 0）。
 - [ ] K1.4 拆锁：调度、内存、IPC、SHM、设备各用独立锁；写入锁序文档并加断言。DOING（实现全部落地，仅剩 8 vCPU 验收受本机限制）——锁序框架与六把独立锁已落地：`KernelLock` 增加 `rank`，`lock_spin/lock_unspin` 用每 CPU 持锁等级位图强制"新等级严格大于已持等级"，乱序或同等级重入在入队前 `panic("lock order violation")`，断言在宿主与真机构建都编译进来；等级 2 的 `page_lock` 独占帧位图、属主、游标、空闲计数与每进程页计数（`page_alloc`/`page_free_phys`/`pages_free`/`space_unmap_range`/`page_pool_free`），是叶子锁、组合路径不嵌套；等级 3 的控制台锁独占串口输入/输出、framebuffer 与启动日志行缓冲，取锁前后保存/恢复 IF，panic 路径置 `console_panic` 跳过加锁以免持锁核失效卡死输出；串口输入中断（`0x24`）与 PID1 的 `SYS_CONSOLE_READ` 改在中断分发入口直接返回，不取全局锁，关机前打印 `[CONS] fast irq=… read=…`；`enter_idle` 改经 `idle_entry` 走 C 路径释放全局锁，保证位图同步清除。锁序表与剩余待拆子系统见 [SCHEDULING.md](../architecture/SCHEDULING.md) 的"锁与锁序"。E1 `test_lock_order` 覆盖判定规则、1→2→3 正常嵌套、乱序/同等级重入/等级不符的拒绝与按 CPU 记账，`./fox test --host-only` 139 项全绿；E2 `qemu_smp_test --cpus 1 2 4` 通过（AP 上线、每核本地定时器、定向 IPI 与 `broadcast=0`、控制台快路径计数非零、线程与 CPU 预算用例、磁盘字节不变）：1/2/4 vCPU 的串口输入中断 562/562/562 次、`SYS_CONSOLE_READ` 694/694/692 次全部走不持全局锁的快路径，同期定向抢占 0/79/104、定向 TLB 失效 0/60/165、广播恒为 0；另跑 `qemu_page_quota_test` 通过（限额回滚、精确降额、子进程回收与页复用）。后续又拆出四把锁：等级 2 的 `ipc_lock`（端点环、随附能力锚点、累计字节数；`ipc_syscall`/`ipc_cleanup`/`ipc_deadlines`/`ipc_grant`/`ipc_stats_snapshot` 入口取放）、`shm_lock`（共享内存槽位/授权/映射）、`device_lock`（设备槽位、IRQ 置位、DMA 金丝雀、隔离标志与 PCI CF8/CFC 端口对，VT-d 授权同锁覆盖）、`clock_lock`（墙钟锚点与 FADT，顺带串行化 CMOS 索引/数据端口对），以及等级 3 的 `sched_lock`（只落在 `rq_push`/`rq_pull` 两个最底层入队/出队写入，上层只组合、不重入）。锁序表最终为 内核锁(1) → 子系统锁(2) → 调度队列锁(3) → 页池锁(4) → 控制台锁(5)，`test_lock_order` 覆盖五级全序与同级重入/互套/回取外层锁的拒绝。E2 逐片实测：`qemu_gui_test`（SHM）、`qemu_platform_test`（时钟）、`qemu_hardware_test` ahci/nvme/nvme4k（设备）、`qemu_echo_channel_test` 与 `qemu_ipc_stats_test`（IPC）、`qemu_smp_test --cpus 1 2 4`（调度队列，每核定时器与定向 IPI 仍全绿）。剩余：任务表状态迁移、PTE 遍历与 `schedule()` 本身仍归内核锁（下一阶段方向），以及 4.1 的 8 核验收条件受本机 2 宿主核限制。
 - [x] K1.5 x2APIC 探测与启用；IRQ 亲和。DONE（x2APIC 的真实启用受本机限制，见下）——启动时用 CPUID.01H:ECX[21] 探测 x2APIC，置 `IA32_APIC_BASE[10]` 后 `lapic_read/lapic_write` 整体改走 MSR `0x800+reg/16`，IPI 改写成单个 64 位 MSR `0x830`（目的 APIC ID 在高 32 位），APIC ID 从只读 MSR `0x802` 取完整 32 位；硬件不接受 bit 10 时立即回退 xAPIC MMIO 并在串口报告 `[APIC] x2apic=on|off`。x2APIC 模式下 MADT 优先使用 type 9 的 32 位 APIC ID 拉起 AP。中断亲和按 IOAPIC RTE 的物理目的字段实现：GSI 9..23（PS/2 的 GSI12 除外）在多核时全部落到 AP 上轮转，BSP 只保留 PIT 兜底时钟、串口输入与 8259 级联；APIC ID 超过 8 位或目标核离线时退回 BSP。关机前打印 `[IRQ] ioapic irq cpu=… count=…`，用于区分"RTE 被写成目标值"和"中断真的投递到该核"。E1 `test_apic` 覆盖全部在用的寄存器 MSR 映射、段边界与 ICR 打包；`./fox test --host-only` 140 项全绿。E2 `qemu_smp_test --cpus 1 2 4` 通过（每核本地定时器、定向 IPI、`broadcast=0`、控制台快路径与线程/预算用例，且 1 核无亲和行、多核每条 PCI PIRQ 都指向 AP）；`qemu_net_test --cpus 2` 通过，GSI 11 亲和到 CPU1 后 21 次 IOAPIC 设备中断全部计在 `cpu=0x1`、BSP 计数为 0。限制：本机 QEMU 8.2 TCG 明确不实现 x2APIC（`-cpu max,+x2apic` 只报 `TCG doesn't support requested feature: CPUID.01H:ECX.x2apic [bit 21]`，无 `/dev/kvm`），因此 MSR 访问路径只完成编码与回退验证，真实启用需在 KVM 或真机上复测。
-- [ ] K1.6 调度选择改为位图/树，去掉全表扫描。
+- [x] K1.6 调度选择改为位图/树，去掉全表扫描。DONE——每 CPU 运行队列改为按有效优先级（0–3）分级的 1024 位位图，外加一级收容"当前不可选择"的线程（CPU 预算耗尽或级别越界）。选下一个线程从最高级往下取第一个非空位图，级内按槽位环从上次运行的任务之后轮转，代价固定为 (SF_PRIORITY_MAX+1)×RQ_WORDS 次字检查，与就绪线程数无关（宿主实测 2 个与 64 个就绪线程都是 33 次字检查）。老化晋升不再每次重算分数：晋升期限按滴答挂进 16 槽环（一次就绪最多 3 次、跨度 ≤12 滴答），每滴答只处理到期槽，摊还 O(1)；到期槽逐位比对"位图里的级别"与"按当前滴答算出的级别"，提前命中的桶因此不会把线程降级，字段被绕过调度接口改动也能自愈。被换出的任务重新入队、优先级/预算变更、预算窗口重置分别走 rq_place/sched_relevel/rq_readmit，保证位图级别与任务字段一致。E1 `test_scheduler` 3,739,900 项断言：其中 200,000 次调度逐步与 Rust 参照实现 sf_sched_pick 的期望选择一致（保留该函数作为对照基准）、2 与 64 个就绪线程的选取代价相同、老化在期限滴答准时晋升、预算耗尽落进不可选级且窗口重置后自动回归、方向/迁移/亲和/坏返回帧等原有用例保持；`./fox test --host-only` 140 项全绿。E2 `qemu_smp_test --cpus 1 2 4` 通过。
 - [ ] K1.7 多核基准：syscall、IPC 往返、context switch、TLB shootdown 延迟。
 
 **完成定义**：8 核 QEMU 下启动、压力与 72 次反复启动无死锁；`qemu_smp_test` 覆盖 8 核；K1.7 的同一基准随核数单调增长；锁序断言在测试构建开启。真机 6× 吞吐是 1.0 发布门，K1/K7 均不要求。
@@ -336,7 +336,7 @@ K0 已 `DONE`。**K1.1 每 CPU 运行队列**、**K1.2 每 CPU LAPIC 定时器**
 | K1.3 定向 IPI | DONE | E1+E2 | 2027-01-01 | `test_scheduler` 目标掩码（E1）；`qemu_smp_test --cpus 1 2 4` 关机前 `[SMP] ipi … broadcast=0` 且多核定向抢占 >0（E2） |
 | K1.4 拆锁与锁序 | DOING | E1+E2 | 2027-01-02 | 五个子系统（调度队列/页池/IPC/SHM/设备）+ 时钟已各用独立锁，锁序断言与 `test_lock_order` 五级全序齐备；仅剩 8 vCPU 验收（本机 2 宿主核跑不完启动自检，HEAD 基线同样失败） |
 | K1.5 x2APIC 与 IRQ 亲和 | DONE | E1+E2 | 2027-01-02 | `test_apic`（E1：MSR 映射与 ICR 打包）；`qemu_smp_test --cpus 1 2 4`（E2：`[APIC] x2apic=off` 回退与多核 PIRQ 亲和）；`qemu_net_test --cpus 2`（E2：IOAPIC 投递落在 AP，本机 TCG 无 x2APIC，MSR 路径待 KVM/真机复测） |
-| K1.6 调度结构 | TODO | — | — | — |
+| K1.6 调度结构 | DONE | E1+E2 | 2027-01-02 | 分级位图选择与老化期限环（E1：`test_scheduler` 200,000 次调度与参照策略一致、选取代价与线程数无关）；`qemu_smp_test --cpus 1 2 4`（E2） |
 | K1.7 多核基准 | TODO | — | — | — |
 | K2.1–K2.7 | TODO | — | — | — |
 | K3.1–K3.8 | TODO | — | — | — |
