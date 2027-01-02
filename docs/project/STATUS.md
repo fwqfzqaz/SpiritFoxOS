@@ -187,6 +187,7 @@ SpiritFoxOS 已经是一个**能启动、能隔离、能运行 ring 3 模块与�
 
 ## 8. 变更记录
 
+- **2027-01-02（K1.4 设备锁）**：新增等级 2 的 `device_lock`，设备槽位属主/BDF、IRQ 置位与 pending、DMA 金丝雀、隔离标志与状态快照由它独占；`pci_read`/`device_status`/`device_release`/`device_forget`/`device_poll`/`device_grant`/`device_io`/`device_irq_*` 在入口取放锁，实现函数改名 `*_locked` 供组合调用；PCI 配置端口对与 IOAPIC 间接寄存器、VT-d 授权/撤销都在这把锁下串行化。
 - **2027-01-02（K1.4 时钟锁）**：新增等级 2 的 `clock_lock`，墙钟锚点、锚点滴答、时区与 FADT 世纪/复位事实由它独占；`clock_get`/`clock_anchor`/`clock_platform`/`platform_port` 在入口取放锁，CMOS 索引/数据两端口的多核并发也在这把锁内串行化。E2 `qemu_platform_test` 通过（两次启动 RTC 基线不同、realtime 走 RTC 锚点、uptime 单调、重启经 ACPI/0xCF9/i8042 回退完成）。
 - **2027-01-02（K1.4 共享内存锁）**：新增等级 2 的 `shm_lock`，共享内存槽位、授权表与映射表由它独占；`shm_syscall`/`shm_release_pid` 在入口统一取放锁，内部实现保持每条 return 都在锁内。锁序重排为内核锁(1) → 子系统锁(2) → 调度锁(3) → 页池锁(4) → 控制台锁(5)，`test_lock_order` 验证五级全序与"子系统锁互套""页池锁内取子系统锁"的拒绝；E1 139 项全绿，E2 `qemu_gui_test` 通过（图形栈实际走 create/map/grant/close 与进程终结回收）。
 - **2027-01-02（K1.4 页池锁）**：新增等级 2 的 `page_lock`，物理页账目（帧位图、属主、分配游标、空闲计数、每进程页计数）从全局锁里摘出来：`page_alloc`/`page_free_phys`/`pages_free`/`space_unmap_range`/`page_pool_free` 都在锁内完成，PTE 清除也在锁内、失效 IPI 移到锁外；锁是叶子锁，`space_new`/`space_map_anon` 只顺序调用叶子。锁序扩充为内核锁(1) → 页池锁(2) → 控制台锁(3)，`test_lock_order` 增加三级全序与"控制台锁之内取页池锁"的拒绝用例。宿主用例单线程直接读写池，真机构建才真正取用；E2 `qemu_page_quota_test` 通过（限额回滚、精确降额、子进程回收与页复用），说明池账目在锁内仍然自洽。

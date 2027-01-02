@@ -13,12 +13,20 @@ static int quarantined;
 static uint8_t guard[4096] __attribute__((aligned(4096)));
 static SfDmaStatus dma_status;
 static const SfBootInfo *firmware;
+/* 设备表锁（等级 2，子系统锁）：槽位属主/BDF、IRQ 置位、DMA 区金丝雀、隔离
+ * 标志与状态快照由它独占，也顺带串行化 PCI 配置空间的 CF8/CFC 端口对与
+ * IOAPIC 间接寄存器——这两处是共享硬件状态，多核并发会写坏读回值。持锁期间
+ * 允许调页池（4）、调度（3）与输出（5）；VT-d 的授权/撤销属于同一模块，由
+ * 这把锁覆盖，不再单独取锁。 */
+#ifndef SF_HOST_TEST
+static KernelLock device_lock={0,0,LOCK_RANK_SUBSYSTEM};
+#endif
 static void outl(uint16_t port,uint32_t value){__asm__ volatile("outl %0,%1"::"a"(value),"Nd"(port));}
 static uint32_t inl(uint16_t port){uint32_t v;__asm__ volatile("inl %1,%0":"=a"(v):"Nd"(port));return v;}
 static uint32_t config_read(uint32_t bdf,uint32_t offset){outl(0xcf8,0x80000000u|(bdf<<8)|offset);return inl(0xcfc);}
 static void config_write32(uint32_t bdf,uint32_t offset,uint32_t value){outl(0xcf8,0x80000000u|(bdf<<8)|offset);outl(0xcfc,value);}
 static void config_write_command(uint32_t bdf,uint16_t command){outl(0xcf8,0x80000004u|(bdf<<8));__asm__ volatile("outw %0,%1"::"a"(command),"Nd"((uint16_t)0xcfc));}
-long pci_read(uint64_t bdf,uint64_t offset){if(bdf>65535||offset>252||(offset&3))return SF_INVALID;return config_read(bdf,offset);}
+static long pci_read_locked(uint64_t bdf,uint64_t offset){if(bdf>65535||offset>252||(offset&3))return SF_INVALID;return config_read(bdf,offset);}
 /* Legacy grants retain their existing device profiles. */
 enum {DK_NONE,DK_VIRTIO_LEGACY_BLK,DK_VIRTIO_LEGACY_NET,DK_VIRTIO_MODERN,DK_AHCI,DK_NVME};
 static int device_kind(uint32_t bdf){
@@ -76,14 +84,14 @@ void device_init(SfBootInfo*b){
  iommu_init(b);
 }
 /* 设备状态快照：IOMMU 模式、当前持有者、金丝雀完整性与活动映射。 */
-int device_status(SfDmaStatus*out){
+static int device_status_locked(SfDmaStatus*out){
  uint32_t owner=0;for(unsigned i=0;i<SF_DEVICE_SLOTS;i++)if(slot_owner[i]){owner=slot_owner[i];break;}
  dma_status.size=sizeof(dma_status);dma_status.mode=iommu_mode();dma_status.owner=owner;dma_status.probe_address=(uint64_t)guard;dma_status.guard_intact=1;dma_status.active_mapping=iommu_active();
  for(unsigned i=0;i<sizeof(guard);i++)if(guard[i]!=0xa5)dma_status.guard_intact=0;*out=dma_status;return 0;
 }
 /* 释放设备：复位设备、撤除总线主控与 IOMMU 授权。复位或撤销失败时进入
  * 隔离区（DMA 区永久保留不复用），返回 SF_DEVICE_GONE。 */
-int device_release(Task*t){
+static int device_release_locked(Task*t){
  if(t->device_slot<SF_DEVICE_SLOTS&&slot_owner[t->device_slot]==t->pid){slot_irq_enabled[t->device_slot]=0;slot_irq_pending[t->device_slot]=0;}
  t->irq_waiting=0;
  if(!t->device_io)return t->device_fault?SF_DEVICE_GONE:0;
@@ -103,23 +111,23 @@ int device_release(Task*t){
 }
 /* A released live driver still maps the pinned DMA arena. Only allow another
  * owner after the old address space has been destroyed, including failure paths. */
-void device_forget(Task*t){
+static void device_forget_locked(Task*t){
  for(unsigned i=0;i<SF_DEVICE_SLOTS;i++)if(slot_owner[i]==t->pid){slot_owner[i]=0;slot_bdf[i]=UINT32_MAX;slot_irq_enabled[i]=slot_irq_pending[i]=0;}
 }
 /* IOMMU 故障处理：逐条消费故障记录，定位到持有者任务时终止任务并隔离。 */
-void device_poll(void){
+static void device_poll_locked(void){
  uint32_t source,reason;uint64_t address;
  for(unsigned fault=0;fault<64&&iommu_fault(&source,&reason,&address);fault++){
   dma_status.faults++;dma_status.source=source;dma_status.reason=reason;dma_status.last_address=address;
   serial("[IOMMU] blocked DMA source=");hex(source);serial(" address=");hex(address);serial(" reason=");hex(reason);serial("\n");
-  for(unsigned i=0;i<SF_MAX_THREADS;i++){Task*t=&tasks[i];if(!t->main||t->state==T_DEAD)continue;unsigned slot=SF_DEVICE_SLOTS;for(unsigned s=0;s<SF_DEVICE_SLOTS;s++)if(slot_owner[s]==t->pid&&slot_bdf[s]==source){slot=s;break;}if(slot==SF_DEVICE_SLOTS)continue;device_release(t);quarantined=1;t->device_fault=1;task_kill(t->pid,SF_DEVICE_GONE);serial("[IOMMU] offending driver terminated and quarantined\n");break;}
+  for(unsigned i=0;i<SF_MAX_THREADS;i++){Task*t=&tasks[i];if(!t->main||t->state==T_DEAD)continue;unsigned slot=SF_DEVICE_SLOTS;for(unsigned s=0;s<SF_DEVICE_SLOTS;s++)if(slot_owner[s]==t->pid&&slot_bdf[s]==source){slot=s;break;}if(slot==SF_DEVICE_SLOTS)continue;device_release_locked(t);quarantined=1;t->device_fault=1;task_kill(t->pid,SF_DEVICE_GONE);serial("[IOMMU] offending driver terminated and quarantined\n");break;}
  }
 }
 /* 设备授予：virtio 按厂商/设备标识校验；真实硬件上的 AHCI/NVMe 按 PCI
  * class code 识别并映射存储控制器 BAR。所有设备均建立私有 DMA 区（SF_DMA），
  * 经 IOMMU（可用时）建立总线地址后开启设备。
  * 成功时把启动参数（DMA 虚拟/物理地址、IO 端口、BDF、权限）写回 args。 */
-int device_grant(Task*t,uint32_t bdf_plus_one,uint32_t rights,SfBootArgs*args){
+static int device_grant_locked(Task*t,uint32_t bdf_plus_one,uint32_t rights,SfBootArgs*args){
  if(!bdf_plus_one||bdf_plus_one>65536)return SF_INVALID;
  if(quarantined)return SF_BUSY;if(iommu_mode()==2)return SF_DEVICE_GONE;
  uint32_t bdf=bdf_plus_one-1;for(unsigned i=0;i<SF_DEVICE_SLOTS;i++)if(slot_bdf[i]==bdf)return SF_BUSY;
@@ -150,21 +158,21 @@ int device_grant(Task*t,uint32_t bdf_plus_one,uint32_t rights,SfBootArgs*args){
   uint32_t bar=config_read(bdf,16);if(!(bar&1)||(bar&~3u)<0x1000||(bar&~3u)>0xffc0)return SF_DENIED;io_port=bar&~3u;t->device_io=io_port;t->device_kind=kind;
  }
  t->device_bdf=bdf;
- if(device_release(t))return SF_DEVICE_GONE;
+ if(device_release_locked(t))return SF_DEVICE_GONE;
  unsigned slot=SF_DEVICE_SLOTS;for(unsigned i=0;i<SF_DEVICE_SLOTS;i++)if(!slot_owner[i]){slot=i;break;}
  if(slot==SF_DEVICE_SLOTS)return SF_BUSY;
  t->device_io=(map_bytes||t->device_modern)?SF_DEVICE_MMIO:io_port;t->device_slot=slot;slot_owner[slot]=t->pid;slot_bdf[slot]=bdf;memset(dma[slot],0,sizeof(dma[slot]));
- if(map_bytes)for(unsigned off=0;off<map_bytes;off+=4096)if(space_map_mmio(t,SF_DEVICE_MMIO+off,physical+off)){device_release(t);return SF_NO_SPACE;}
- for(unsigned off=0;off<sizeof(dma[slot]);off+=4096)if(space_map(t,SF_DMA+off,(uint64_t)(dma[slot]+off),3)){device_release(t);return SF_NO_SPACE;}
- uint64_t bus_address;int mapped=iommu_grant(bdf,(uint64_t)dma[slot],&bus_address);if(mapped){device_release(t);return mapped;}
+ if(map_bytes)for(unsigned off=0;off<map_bytes;off+=4096)if(space_map_mmio(t,SF_DEVICE_MMIO+off,physical+off)){device_release_locked(t);return SF_NO_SPACE;}
+ for(unsigned off=0;off<sizeof(dma[slot]);off+=4096)if(space_map(t,SF_DMA+off,(uint64_t)(dma[slot]+off),3)){device_release_locked(t);return SF_NO_SPACE;}
+ uint64_t bus_address;int mapped=iommu_grant(bdf,(uint64_t)dma[slot],&bus_address);if(mapped){device_release_locked(t);return mapped;}
  uint16_t command=config_read(bdf,4)&0xffff,enable=(kind!=DK_VIRTIO_LEGACY_BLK&&kind!=DK_VIRTIO_LEGACY_NET)?6:5;config_write_command(bdf,command|enable);
- if((config_read(bdf,4)&enable)!=enable){device_release(t);return SF_DEVICE_GONE;}
+ if((config_read(bdf,4)&enable)!=enable){device_release_locked(t);return SF_DEVICE_GONE;}
  args->dma_virtual=SF_DMA;args->dma_physical=bus_address;args->device_io=t->device_io;args->device_bdf=bdf;args->device_rights=rights|(iommu_mode()==1?SF_DEVICE_ISOLATED:0)|(modern?SF_DEVICE_MODERN:0);
  if(generic)args->device_rights|=(map_bytes/SF_FRAME_BYTES)<<SF_DEVICE_BAR_PAGES_SHIFT;
  return 0;
 }
 /* 受限端口 IO：仅设备持有者、legacy 设备的 [io, io+64) 窗口、1/2/4 字节宽度。 */
-long device_io(Task*t,uint64_t port,uint64_t operation,uint64_t value){
+static long device_io_locked(Task*t,uint64_t port,uint64_t operation,uint64_t value){
  unsigned width=operation&255;int write=(operation&256)!=0;
  if(operation&~0x1ffull||(width!=1&&width!=2&&width!=4))return SF_INVALID;
  if(!t->device_io||t->device_io==SF_DEVICE_MMIO||t->device_slot>=SF_DEVICE_SLOTS||slot_owner[t->device_slot]!=t->pid||port<t->device_io||port>t->device_io+64u-width)return SF_DENIED;
@@ -221,7 +229,7 @@ void device_irq_init(void){
 }
 /* 驱动取得当前授权设备的中断：清除 PCIe INTx Disable，按配置 0x3C 补写
  * IOAPIC 重定向项，并解除整段 PCI 中断线的 8259 屏蔽。 */
-int device_irq_acquire(Task*t){
+static int device_irq_acquire_locked(Task*t){
  Task*m=task_main(t);
  if(m->device_slot>=SF_DEVICE_SLOTS||slot_owner[m->device_slot]!=m->pid||slot_bdf[m->device_slot]==UINT32_MAX)return SF_DENIED;
  /* PCIe 设备的 INTx Disable 位置位时先清除，否则电平中断永不投递。 */
@@ -236,14 +244,14 @@ int device_irq_acquire(Task*t){
  slot_irq_pending[m->device_slot]=0;slot_irq_enabled[m->device_slot]=1;t->irq_waiting=0;
  return (line<16||ioapic_ready)?(int)line:SF_DEVICE_GONE;
 }
-int device_irq_release(Task*t){
+static int device_irq_release_locked(Task*t){
  Task*m=task_main(t);
  if(m->device_slot>=SF_DEVICE_SLOTS||slot_owner[m->device_slot]!=m->pid)return SF_DENIED;
  slot_irq_enabled[m->device_slot]=0;slot_irq_pending[m->device_slot]=0;t->irq_waiting=0;return 0;
 }
 /* 等待一次中断：已有 pending 立即消费；否则登记等待并交给调度器阻塞，
  * timeout 为 0 时无限等待，否则由 ipc_deadlines 在超时后唤醒。 */
-int device_irq_wait(Task*t,uint32_t timeout){
+static int device_irq_wait_locked(Task*t,uint32_t timeout){
  Task*m=task_main(t);
  if(m->device_slot>=SF_DEVICE_SLOTS||slot_owner[m->device_slot]!=m->pid||!slot_irq_enabled[m->device_slot])return SF_DENIED;
  if(slot_irq_pending[m->device_slot]){slot_irq_pending[m->device_slot]=0;return 0;}
@@ -252,7 +260,7 @@ int device_irq_wait(Task*t,uint32_t timeout){
 }
 /* 中断处理：置位所有已启用槽并唤醒等待线程。Legacy virtio 的 ISR 读操作
  * 清除电平中断源；modern 设备暂不注册 INTx（保持轮询）。 */
-void device_irq_vector(void){
+static void device_irq_vector_locked(void){
  for(unsigned s=0;s<SF_DEVICE_SLOTS;s++){
   if(!slot_irq_enabled[s])continue;
   slot_irq_pending[s]=1;
@@ -263,3 +271,17 @@ void device_irq_vector(void){
   if(t->state==T_BLOCKED&&t->irq_waiting){t->irq_waiting=0;t->wait_deadline=0;t->frame->rax=0;task_wake(t);}
  }
 }
+/* 设备表入口统一取放锁：上面每个 *_locked 实现的所有 return 都在锁内，不会
+ * 漏放。VT-d 授权/撤销与 PCI 配置访问都在同一把锁下完成，端口对不会被他核
+ * 打断；device_poll 在中断分发里调用，持锁时间是一次故障消费加上必要的唤醒。 */
+long pci_read(uint64_t bdf,uint64_t offset){subsys_lock_acquire(device_lock);long r=pci_read_locked(bdf,offset);subsys_lock_release(device_lock);return r;}
+int device_status(SfDmaStatus*out){subsys_lock_acquire(device_lock);int r=device_status_locked(out);subsys_lock_release(device_lock);return r;}
+int device_release(Task*t){subsys_lock_acquire(device_lock);int r=device_release_locked(t);subsys_lock_release(device_lock);return r;}
+void device_forget(Task*t){subsys_lock_acquire(device_lock);device_forget_locked(t);subsys_lock_release(device_lock);}
+void device_poll(void){subsys_lock_acquire(device_lock);device_poll_locked();subsys_lock_release(device_lock);}
+int device_grant(Task*t,uint32_t bdf_plus_one,uint32_t rights,SfBootArgs*args){subsys_lock_acquire(device_lock);int r=device_grant_locked(t,bdf_plus_one,rights,args);subsys_lock_release(device_lock);return r;}
+long device_io(Task*t,uint64_t port,uint64_t operation,uint64_t value){subsys_lock_acquire(device_lock);long r=device_io_locked(t,port,operation,value);subsys_lock_release(device_lock);return r;}
+int device_irq_acquire(Task*t){subsys_lock_acquire(device_lock);int r=device_irq_acquire_locked(t);subsys_lock_release(device_lock);return r;}
+int device_irq_release(Task*t){subsys_lock_acquire(device_lock);int r=device_irq_release_locked(t);subsys_lock_release(device_lock);return r;}
+int device_irq_wait(Task*t,uint32_t timeout){subsys_lock_acquire(device_lock);int r=device_irq_wait_locked(t,timeout);subsys_lock_release(device_lock);return r;}
+void device_irq_vector(void){subsys_lock_acquire(device_lock);device_irq_vector_locked();subsys_lock_release(device_lock);}
