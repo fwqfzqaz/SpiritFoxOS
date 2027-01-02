@@ -37,8 +37,9 @@ _Static_assert(SF_CAP_LIMIT_MAX==sizeof(((Task*)0)->caps)/sizeof(Cap),"capabilit
 typedef struct {uint32_t index,apic_id,online,bsp;uint64_t boot_stack,ticks;} Cpu;
 /* 锁序等级：数值越大越内层。获取时新等级必须严格大于本 CPU 已持有的所有
  * 等级，违反即 panic（见 lock_spin）。内核锁恒为最外层：它独占关中断，其余
- * 锁都在它之下、中断已关的上下文里取用。rank 记录在锁上，取用时核对。 */
-enum {LOCK_RANK_KERNEL=1,LOCK_RANK_CONSOLE=2};
+ * 锁都在它之下、中断已关的上下文里取用；池锁与输出锁互不嵌套，分列 2/3 是
+ * 为了把"谁可以在谁里面"写成唯一的全序。rank 记录在锁上，取用时核对。 */
+enum {LOCK_RANK_KERNEL=1,LOCK_RANK_MEMORY=2,LOCK_RANK_CONSOLE=3};
 typedef struct {uint32_t ticket,serving,rank;} KernelLock;
 /* UEFI 传递的内存描述符（与 boot/efi_stub 的 SfBootInfo.memory_map 对齐）。 */
 typedef struct {uint64_t physical,virtual_address,pages,attribute;uint32_t type,reserved;} BootMemory;
@@ -48,7 +49,7 @@ typedef struct {uint64_t physical,virtual_address,pages,attribute;uint32_t type,
 typedef struct {uint64_t bytes;uint32_t frames,reserved;} SfMemoryPlan;
 extern uint8_t kernel_end[];
 extern Task tasks[SF_MAX_THREADS];extern int cpu_currents[SF_MAX_CPUS];extern uint64_t ticks;
-extern KernelLock kernel_lock,console_lock;extern Cpu cpus[SF_MAX_CPUS];
+extern KernelLock kernel_lock,console_lock,page_lock;extern Cpu cpus[SF_MAX_CPUS];
 /* 每 CPU 已持锁等级位图：lock_spin/lock_unspin 维护，enter_idle 经 C 路径
  * 释放内核锁时同步清除。 */
 extern uint32_t lock_held[SF_MAX_CPUS];
@@ -120,6 +121,17 @@ static inline void lock_unspin(KernelLock*l){
  lock_held[c]&=~(1u<<l->rank);
  __atomic_fetch_add(&l->serving,1,__ATOMIC_RELEASE);
 }
+/* 页池锁：帧位图、属主表、分配游标与空闲计数的唯一写者。宿主用例单线程直接
+ * 读写池（与 kernel_lock 的空实现一致），真机构建才真正取用；调用方仍持内核
+ * 锁，这一步只把池元数据从全局锁的职责里摘出来，也是后续让分配路径脱离全局
+ * 锁的前提。 */
+#ifdef SF_HOST_TEST
+#define page_lock_acquire() ((void)0)
+#define page_lock_release() ((void)0)
+#else
+#define page_lock_acquire() lock_spin(&page_lock,LOCK_RANK_MEMORY)
+#define page_lock_release() lock_unspin(&page_lock)
+#endif
 #ifdef SF_HOST_TEST
 /* 宿主用例单线程跑调度路径，全局锁保持空实现（避免用例里不成对的
  * acquire/release 造成假自旋）；锁序规则本身由 test_lock_order 直接驱动

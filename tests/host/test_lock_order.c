@@ -8,7 +8,7 @@
 #include "../../kernel/kernel.h"
 unsigned sf_host_online_cpus=1;unsigned sf_host_current_cpu=0;
 uint32_t lock_held[SF_MAX_CPUS];
-static KernelLock kernel={0,0,LOCK_RANK_KERNEL},console={0,0,LOCK_RANK_CONSOLE};
+static KernelLock kernel={0,0,LOCK_RANK_KERNEL},memory={0,0,LOCK_RANK_MEMORY},console={0,0,LOCK_RANK_CONSOLE};
 static jmp_buf panic_jump;static unsigned panicked,failures;
 void panic(const char*s){(void)s;panicked++;longjmp(panic_jump,1);}
 static void expect(int cond,const char*what){if(!cond){printf("FAIL %s\n",what);failures++;}}
@@ -23,6 +23,8 @@ int main(void){
  expect(!lock_order_ok(BIT(LOCK_RANK_CONSOLE),LOCK_RANK_KERNEL),"控制台锁之内不能取内核锁");
  expect(!lock_order_ok(BIT(LOCK_RANK_KERNEL),LOCK_RANK_KERNEL),"同等级重入被判为乱序");
  expect(!lock_order_ok(BIT(LOCK_RANK_KERNEL)|BIT(LOCK_RANK_CONSOLE),LOCK_RANK_CONSOLE),"更内层锁不能再取同级锁");
+ expect(lock_order_ok(BIT(LOCK_RANK_KERNEL)|BIT(LOCK_RANK_MEMORY),LOCK_RANK_CONSOLE),"内核锁与页池锁之内可以取控制台锁");
+ expect(!lock_order_ok(BIT(LOCK_RANK_CONSOLE),LOCK_RANK_MEMORY),"控制台锁之内不能取页池锁");
  expect(!lock_order_ok(0,0),"等级 0 不合法");
  expect(!lock_order_ok(0,32),"等级 32 越界");
  /* 正常顺序：取锁记位、放锁清位，ticket/serving 成对推进。 */
@@ -45,6 +47,16 @@ int main(void){
  uint32_t mismatched=console.ticket;
  EXPECT_PANIC(lock_spin(&kernel,LOCK_RANK_CONSOLE),"等级与锁登记不符触发断言");
  expect(kernel.ticket==queued&&console.ticket==mismatched,"等级不符同样在入队前拒绝");
+ /* 三级全序：内核锁 → 页池锁 → 控制台锁，逐级取用全部记账；反向取用拒绝。 */
+ lock_spin(&kernel,LOCK_RANK_KERNEL);
+ lock_spin(&memory,LOCK_RANK_MEMORY);
+ lock_spin(&console,LOCK_RANK_CONSOLE);
+ expect(lock_held[0]==(BIT(LOCK_RANK_KERNEL)|BIT(LOCK_RANK_MEMORY)|BIT(LOCK_RANK_CONSOLE)),"三级嵌套按 1→2→3 全部记账");
+ EXPECT_PANIC(lock_spin(&memory,LOCK_RANK_MEMORY),"控制台锁之内取页池锁触发断言");
+ lock_unspin(&console);
+ lock_unspin(&memory);
+ lock_unspin(&kernel);
+ expect(lock_held[0]==0,"三级嵌套全部释放后位图清零");
  /* 每 CPU 位图独立：另一个核没有持锁记录，可以单独取控制台锁。 */
  sf_host_current_cpu=1;
  lock_spin(&console,LOCK_RANK_CONSOLE);

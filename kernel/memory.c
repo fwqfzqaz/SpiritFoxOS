@@ -312,7 +312,7 @@ uint32_t page_pool_free(void){
  if(host_plan_frames){uint32_t used=POOL_PAGES-frame_free;return host_plan_frames>used?host_plan_frames-used:0;}
  uint32_t n=0;for(uint32_t i=0;i<FRAME_SCAN;i++)if(!host_owner[i])n++;return n;
 #else
- return frame_free;
+ page_lock_acquire();uint32_t n=frame_free;page_lock_release();return n;
 #endif
 }
 uint32_t page_pool_used(void){uint32_t total=page_pool_total(),free=page_pool_free();return total>free?total-free:0;}
@@ -328,34 +328,39 @@ static Task *page_owner(uint32_t pid){
  for(unsigned i=0;i<SF_MAX_THREADS;i++){Task*t=&tasks[i];if(t->main&&t->pid==pid&&(t->state==T_EMPTY||t->state==T_READY||t->state==T_BLOCKED))return t;}
  return 0;
 }
-/* 分配一页：计入任务页配额（超限返回 0），清零后返回内核虚拟地址。 */
+/* 分配一页：计入任务页配额（超限返回 0），清零后返回内核虚拟地址。帧位图、
+ * 游标与配额计数都在页池锁内改动，锁序为 内核锁(1) → 页池锁(2)。 */
 void *page_alloc(uint32_t pid){
  Task*t=page_owner(pid);if(!t||t->page_count>=t->page_limit)return 0;
 #ifndef SF_HOST_TEST
  if(!frame_ready)return 0;
 #endif
+ page_lock_acquire();
  uint32_t start=frame_cursor,total=FRAME_SCAN;
  for(uint32_t n=0;n<total;n++){
   uint32_t i=start+n;if(i>=total)i-=total;
   if(frame_is_used(i))continue;
   frame_claim(i,pid);frame_cursor=(i+1>=total)?0:i+1;
-  t->page_count++;memset(frame_ptr(i),0,SF_FRAME_BYTES);return frame_ptr(i);
+  t->page_count++;memset(frame_ptr(i),0,SF_FRAME_BYTES);page_lock_release();return frame_ptr(i);
  }
+ page_lock_release();
  return 0;
 }
 /* 归还单个已分配但尚未映射的页（线程创建失败路径）。 */
 void page_free_phys(uint32_t pid,uint64_t physical){
  uint32_t i;if(!pid||!frame_index(physical,&i))return;
- if(frame_owner_get(i)!=pid)return;
- memset(frame_ptr(i),0,SF_FRAME_BYTES);frame_release(i);
- Task*m=page_owner(pid);if(m&&m->page_count)m->page_count--;
+ page_lock_acquire();
+ if(frame_owner_get(i)==pid){memset(frame_ptr(i),0,SF_FRAME_BYTES);frame_release(i);Task*m=page_owner(pid);if(m&&m->page_count)m->page_count--;}
+ page_lock_release();
 }
 /* 归还任务全部页：逐页清零防泄漏；同时把该 PID 任务页计数归零。 */
 void pages_free(uint32_t pid){
  if(!pid||pid>INT32_MAX)return;
+ page_lock_acquire();
  for(uint32_t i=0;i<FRAME_SCAN;i++)if(frame_owner_get(i)==pid){memset(frame_ptr(i),0,SF_FRAME_BYTES);frame_release(i);}
  /* task_dead marks DEAD before freeing; construction rollback is EMPTY. */
  for(unsigned i=0;i<SF_MAX_THREADS;i++)if(tasks[i].pid==pid)tasks[i].page_count=0;
+ page_lock_release();
 }
 /* 新建地址空间：P4/P3 两级新建，P3 低 1 GiB 复用内核直映 PD（共享内核镜像），
  * MMIO 就绪后共享 mmio_pd。返回 P4 物理地址作为 CR3。 */
@@ -424,10 +429,12 @@ static void *user_address(Task*t,uint64_t v){
 }
 /* 入口点校验：必须落在用户窗口内、存在、用户可访问、非 NX。 */
 int user_exec(Task*t,uint64_t v){uint64_t*p=pte(t,v,0);return p&&(*p&1)&&(*p&4)&&!(*p&NX);}
-/* 解除一段用户映射并归还页池物理页；线程栈退出使用。 */
+/* 解除一段用户映射并归还页池物理页；线程栈退出使用。PTE 清除与帧归还都在
+ * 页池锁内完成，失效 IPI 放到锁外再发。 */
 int space_unmap_range(Task*t,uint64_t v,uint64_t bytes){
  if((v&4095)||(bytes&4095)||!bytes||v<SF_BASE||v>=0x80000000ull||bytes>0x80000000ull-v)return SF_INVALID;
  Task*m=task_main(t);int changed=0;
+ page_lock_acquire();
  for(uint64_t a=v;a<v+bytes;a+=4096){uint64_t*p=pte(t,a,0);if(!p||!(*p&1))continue;
   uint64_t physical=*p&0x000ffffffffff000ull;uint32_t fi;
   if(frame_index(physical,&fi)&&frame_owner_get(fi)==t->pid){
@@ -437,6 +444,7 @@ int space_unmap_range(Task*t,uint64_t v,uint64_t bytes){
   __asm__ volatile("invlpg (%0)"::"r"(a):"memory");
 #endif
  }
+ page_lock_release();
  /* 只有本进程的线程共享这张页表：按"正在跑该 pid 任一线程的核"定向失效。
   * 只要清掉过 PTE 就必须失效（与是否归还物理页无关），否则他核可能拿着旧
   * 翻译继续写已经回收的页。 */

@@ -6,7 +6,7 @@
 Task tasks[SF_MAX_THREADS];int cpu_currents[SF_MAX_CPUS];uint64_t ticks;
 /* 锁实例与每 CPU 持锁等级位图：kernel_lock 恒在最外层（等级 1），控制台锁
  * 只在它之下获取（等级 2，见 arch.c serial()）。 */
-KernelLock kernel_lock={0,0,LOCK_RANK_KERNEL},console_lock={0,0,LOCK_RANK_CONSOLE};
+KernelLock kernel_lock={0,0,LOCK_RANK_KERNEL},console_lock={0,0,LOCK_RANK_CONSOLE},page_lock={0,0,LOCK_RANK_MEMORY};
 uint32_t lock_held[SF_MAX_CPUS];
 /* 控制台快路径计数：串口输入中断与 PID1 的 SYS_CONSOLE_READ 各走了多少次
  * 不持全局锁的入口；关机前随 IPI 构成一起打印，供 E2 断言快路径真的在用。 */
