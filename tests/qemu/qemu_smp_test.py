@@ -26,6 +26,11 @@ CONSOLE_STATS = re.compile(rb'^\[CONS\] fast irq=0x([0-9a-f]{16}) read=0x([0-9a-
 # 自检里的 FPU 用例会真的用 x87，因此两项计数都必须大于 0——否则说明 #NM
 # 路径是死代码，"惰性"只是把状态搬丢了。
 FPU_STATS = re.compile(rb'^\[FPU\] lazy loads=0x([0-9a-f]{16}) saves=0x([0-9a-f]{16})\r?$', re.M)
+# 地址空间/TLS 装载统计（K1.8 第五片）：同进程线程共享 cr3，切换时先比对是否
+# 已装载，相同就跳过一次会清空 TLB 的写。线程探针在 PID1 内创建 31 个线程，
+# 因此两类计数都必须大于 0：写过（首装与跨进程切换）与跳过（同进程线程切换）。
+MM_STATS = re.compile(rb'^\[MM\] cr3 writes=0x([0-9a-f]{16}) skips=0x([0-9a-f]{16}) '
+                      rb'fs writes=0x([0-9a-f]{16}) skips=0x([0-9a-f]{16})\r?$', re.M)
 # x2APIC 探测结果：QEMU TCG 不暴露 CPUID.01H:ECX[21]，因此这里是 off；有
 # x2APIC 的机器（KVM/真机）会是 on。测试只要求这一行存在，两种模式都必须
 # 完成整轮 SMP 用例。
@@ -129,6 +134,12 @@ def run(cpu_counts=(1,2)):
             assert fpu,('lazy FPU counter line',smp)
             fpu_loads,fpu_saves=map(lambda v:int(v,16),fpu.groups())
             assert fpu_loads>0 and fpu_saves>0,('lazy FPU path never exercised',smp,fpu_loads,fpu_saves,fpu.group(0))
+            mm=drain_until(vm,MM_STATS)
+            assert mm,('address space load counter line',smp)
+            cr3_writes,cr3_skips,fs_writes,fs_skips=map(lambda v:int(v,16),mm.groups())
+            assert cr3_writes>0,('no CR3 load at all',smp,cr3_writes,mm.group(0))
+            assert cr3_skips>0,('same-address-space thread switch never skipped the CR3 write',smp,cr3_writes,cr3_skips,mm.group(0))
+            assert fs_writes+fs_skips>0,('no FS base load attempt',smp,mm.group(0))
             clean=False
         finally:vm.close(clean)
         boots.append({'requested_vcpus':smp,'online_cpus':int(count[1]),'online_aps':aps,
@@ -137,12 +148,15 @@ def run(cpu_counts=(1,2)):
                       'local_timer_ticks':local,
                       'ipi_preempt':preempt,'ipi_tlb':tlb,'ipi_broadcast':broadcast,
                       'console_fast_irq':fast_irq,'console_fast_read':fast_read,
+                      'cr3_writes':cr3_writes,'cr3_skips':cr3_skips,
+                      'fs_writes':fs_writes,'fs_skips':fs_skips,
                       'thread_probe_rounds':2,'disk_unchanged':True})
     assert (ROOT/'build/persistent.img').read_bytes()==source
     counts = ', '.join(map(str,cpu_counts))
     print(f'SMP THREAD QEMU PASS: {len(boots)} boots ({counts} vCPUs); APs online, '
           'per-CPU LAPIC timers firing on every CPU, directed preempt/TLB IPIs with zero '
           'broadcast, console input IRQ and SYS_CONSOLE_READ on the lock-free fast path, '
+          'same-address-space switches skipping the CR3 reload, '
           'thread and CPU budget controls passed, disk bytes unchanged',flush=True)
     return {'boots':boots}
 

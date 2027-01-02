@@ -10,10 +10,14 @@ guest 侧 `smpbench <level>` 在 PID1 内起工作线程，依次测量：
 判定口径：
   * 对照行随核数增长，否则说明本机没有并行度：TCG 每个 vCPU 占一个宿主线程，
     还要留出主线程，因此"对照行"与"TLB 随目标核数不减"这两条只在 >=3 个宿主核
-    时才断言，2 核及以下只记录；绝对下限（系统调用吞吐、各项不塌陷）始终断言；
+    时才断言，2 核及以下只记录；绝对下限（系统调用吞吐、IPC/切换不塌陷）始终断言；
+  * 系统调用 >= 50 万次/s，IPC >= 200 轮/s，上下文切换 >= 800 次/s：这三条是
+    绝对下限而不是倍数——1 vCPU 是同核切换（线程共享 cr3，CR3/FS 相同即跳过、
+    TLB 不失效），多 vCPU 是跨核交接（阻塞 → 定向 IPI → 空闲核重新调度），
+    两者不在同一量级，用 1 vCPU 的倍数当门槛会把"同核变快"误判成"跨核塌陷"；
   * TLB 单次代价随目标核数单调不减（每多一个核多一次定向 IPI）；
-  * 系统调用/ IPC / 上下文切换只设下限——它们当前仍被内核入口的全局锁串行化，
-    这条上限是 K1 的退出条件（见 docs/project/ROADMAP.md 4.1），不是本用例的通过条件。
+  * IPC / 上下文切换仍受内核入口全局锁与跨核交接延迟约束，1→2 的倍数不作通过
+    条件（K1 的退出条件见 docs/project/ROADMAP.md 4.1）。
 `--write-baseline` 把本次实测写进 tests/limits-baseline.json 的 smp 段（K1.7 证据）。
 """
 import argparse
@@ -134,19 +138,20 @@ def run(cpu_counts=(1, 2)):
     trend = len(boots) > 1 and hosts >= 2
     parallel = len(boots) > 1 and hosts >= 3
     if trend:
-        first = boots[0]
         # 系统调用行走免锁快路径：断言绝对吞吐下限（持全局锁时是 8.8 万次/s）。
         # 不用 1->2 的倍数做断言——宿主机只有 2 个核且与构建共享，同一镜像多次
         # 运行的倍数在 0.99x - 1.46x 之间跳，倍数本身不是稳定信号。
         assert min(b['syscall_ops_per_s'] for b in boots) >= 500000, (
             'lock-free syscall fast path regressed', boots)
-        for prev, cur in zip(boots, boots[1:]):
-            # 超配档位（vCPU 数 > 宿主核数）测出来的是宿主排队时间，不是内核路径：
-            # 这一档只记录，不设下限。4 vCPU 在 2 核宿主上就是这种情况。
-            if hosts < cur['requested_vcpus']:
-                continue
-            for name in ('syscall_ops_per_s', 'ipc_rounds_per_s', 'cswitch_per_s'):  # yield 只作诊断行
-                assert cur[name] >= first[name] * 0.15, ('kernel-entry throughput collapsed', name, boots)
+        # IPC 与上下文切换的下限也按绝对值给：1 vCPU 是同核切换（线程共享 cr3，
+        # K1.8 第五片起 CR3/FS 相同即跳过，TLB 不失效），多 vCPU 是跨核交接
+        # （阻塞 -> 定向 IPI -> 空闲核重新调度），两者本来就不在一个量级；拿
+        # 1 vCPU 的倍数当门槛会把"同核变快"误判成"跨核塌陷"。跨档只守绝对下限，
+        # 倍数留给宿主核数 >=3 的机器再谈。
+        floors = (('ipc_rounds_per_s', 200), ('cswitch_per_s', 800))
+        for name, floor in floors:
+            assert min(b[name] for b in boots) >= floor, (
+                'kernel-entry throughput collapsed', name, floor, boots)
     if parallel:
         first = boots[0]
         assert boots[1]['spin_ops_per_s'] >= first['spin_ops_per_s'] * 1.5, (

@@ -127,7 +127,7 @@ static int task_new_validated(const SfLoadPlan*p,Task*parent,int bootstrap,uint3
  /* sched_enqueue 已对新任务落到的核发出定向抢占 IPI，这里不再广播。 */
  if(bootstrap){serial("[CAP] bootstrap CR3=");hex(t->cr3);serial("\n");}
  return t->pid;
-fail: device_release(t);ipc_cleanup(t);pages_free(t->pid);device_forget(t);t->state=T_DEAD;t->exit_status=result;return result;
+fail: device_release(t);ipc_cleanup(t);arch_cr3_forget_all();pages_free(t->pid);device_forget(t);t->state=T_DEAD;t->exit_status=result;return result;
 }
 int task_new_limited(const SfLoadPlan*p,int bootstrap,uint32_t pages){
  if(pages>SF_PAGE_LIMIT_MAX)return SF_INVALID;
@@ -147,9 +147,11 @@ void task_dead(Task*t,int status){/* 先撤销共享内存引用，再归还页�
  if(spawn_grant.target==t->pid)spawn_grant_clear();
  shm_release_pid(t->pid);device_release(t);ipc_cleanup(t);sched_dequeue(t);t->state=T_DEAD;t->exit_status=status;t->cpu=-1;arch_fpu_detach(t);
 #ifndef SF_HOST_TEST
- int ci=(int)cpu_index();if(cpu_currents[ci]>=0&&tasks[cpu_currents[ci]].pid==t->pid)__asm__ volatile("mov %0,%%cr3"::"r"(boot_cr3):"memory");
+ int ci=(int)cpu_index();if(cpu_currents[ci]>=0&&tasks[cpu_currents[ci]].pid==t->pid)arch_cr3_load(boot_cr3);
 #endif
- pages_free(t->pid);device_forget(t);}
+ /* 页表页即将归还页池：同一物理页可能被下一个进程当成新 PML4 复用，所有核
+  * 的"已装载 CR3"缓存必须先作废，否则新地址空间会带着旧 TLB 项运行。 */
+ arch_cr3_forget_all();pages_free(t->pid);device_forget(t);}
 static uint64_t thread_stack(const Task*t){return SF_THREAD_STACK_BASE+(uint64_t)t->thread_slot*SF_THREAD_STACK_BYTES;}
 /* 同级线程退出：按 clear_tid 清零并唤醒等待者，再释放自己的栈、兼容帧页
  * 与线程槽，主线程/其他线程继续运行。 */
@@ -170,7 +172,7 @@ static void kill_process(uint32_t pid,int status){
  Task*m=0;for(unsigned i=0;i<SF_MAX_THREADS;i++)if(tasks[i].main&&tasks[i].pid==pid&&tasks[i].state!=T_EMPTY){m=&tasks[i];break;}
  if(!m||m->state==T_DEAD)return;int ci=(int)cpu_index();
 #ifndef SF_HOST_TEST
- if(cpu_currents[ci]>=0&&tasks[cpu_currents[ci]].pid==pid)__asm__ volatile("mov %0,%%cr3"::"r"(boot_cr3):"memory");
+ if(cpu_currents[ci]>=0&&tasks[cpu_currents[ci]].pid==pid)arch_cr3_load(boot_cr3);
 #endif
  /* 调用方始终持内核锁，因此单份静态列表即可；避免 1024 槽数组压在 16 KiB 内核栈上。 */
  static Task*kill_list[SF_MAX_THREADS];unsigned nk=0;
@@ -413,7 +415,9 @@ Frame *schedule(void){
   arch_fpu_release();
 #ifndef SF_HOST_TEST
   /* prev 的 cpu 归属已在换出时清空并入队；这里不能再传指针，否则可能把
-   * 已被其他核重新调度并置位的 cpu 覆盖成 -1。 */
+   * 已被其他核重新调度并置位的 cpu 覆盖成 -1。enter_idle 在汇编里直接写
+   * CR3（切到 AP 内核地址空间），缓存无法同步，先作废。 */
+  arch_cr3_forget();
   enter_idle((uint64_t)idle_stacks[ci]+sizeof(idle_stacks[ci]),0,space_ap_cr3());
 #else
   /* 宿主用例没有空闲栈：显式让出后重新取候选（用例不会走到空就绪集）。 */
@@ -645,7 +649,7 @@ static long syscall(Frame*f){Task*t=&tasks[current];uint64_t a=f->rdi,b=f->rsi,c
  case SYS_REBOOT:if(t->pid!=1)return SF_DENIED;if(a||b||c)return SF_INVALID;return platform_reboot();
  /* 关机前留一行 IPI 构成（定向抢占/定向 TLB/广播）与一行控制台快路径计数：
   * E2 据此断言广播为 0，且串口输入与外壳轮询确实走了不持全局锁的快路径。 */
- case SYS_SHUTDOWN:if(t->pid!=1)return SF_DENIED;smp_report_ipi();device_irq_report();serial("[CONS] fast irq=");hex(console_fast_irq);serial(" read=");hex(console_fast_read);serial("\n");arch_fpu_report();__asm__ volatile("outl %0,%1"::"a"((uint32_t)a),"Nd"((uint16_t)0xf4));outb(0x604,0);return 0;
+ case SYS_SHUTDOWN:if(t->pid!=1)return SF_DENIED;smp_report_ipi();device_irq_report();serial("[CONS] fast irq=");hex(console_fast_irq);serial(" read=");hex(console_fast_read);serial("\n");arch_fpu_report();arch_mm_report();__asm__ volatile("outl %0,%1"::"a"((uint32_t)a),"Nd"((uint16_t)0xf4));outb(0x604,0);return 0;
  case SYS_MAP_TEST:return SF_DENIED;
  case SYS_PCI_READ:if(t->pid!=1)return SF_DENIED;return pci_read(a,b);
  /* 平台 CMOS 端口走独立准入；其余端口仍由设备授权窗口约束。 */
@@ -720,7 +724,7 @@ static long syscall(Frame*f){Task*t=&tasks[current];uint64_t a=f->rdi,b=f->rsi,c
 static Frame *compat_deny(Task*t){
  if(t->pid==1)panic("initial task compat violation");
  bootlog_level(1);serial("[CORE] compat violation pid=");hex(t->pid);serial("\n");
- __asm__ volatile("mov %0,%%cr3"::"r"(boot_cr3):"memory");
+ arch_cr3_load(boot_cr3);
  kill_process(t->pid,SF_DENIED);
  Frame*r=schedule();kernel_lock_release();return r;
 }
@@ -805,7 +809,7 @@ Frame *interrupt_dispatch(Frame*f){
  }
  else if(f->vector==VEC_SYSCALL)f->rax=syscall(f);
  else if(f->vector<32){bootlog_level(1);serial("[CORE] isolated user fault pid=");hex(t->pid);serial(" vector=");hex(f->vector);serial(" rip=");hex(f->rip);uint64_t cr2;__asm__ volatile("mov %%cr2,%0":"=r"(cr2));serial(" cr2=");hex(cr2);serial("\n");if(t->pid==1)panic("initial task fault");
-  __asm__ volatile("mov %0,%%cr3"::"r"(boot_cr3):"memory");kill_process(t->pid,-100-(int)f->vector);}
+  arch_cr3_load(boot_cr3);kill_process(t->pid,-100-(int)f->vector);}
  Frame*r=schedule();kernel_lock_release();return r;
 }
 /* 校验 BootInfo 头、启动包与内存映射边界，并确认关键对象确为固件保留。 */

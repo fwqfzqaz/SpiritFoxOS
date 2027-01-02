@@ -201,8 +201,36 @@ int arch_fpu_fault(Task*t){
  __asm__ volatile("fninit; fldenv %1; fxrstor64 %0"::"m"(t->fxstate),"m"(empty_fpenv):"memory");
  return 1;
 }
+/* 本核已装载的地址空间与 TLS 基址（0 表示 CR3 未知，必须重装）。写 CR3 会
+ * 清空本核 TLB，同进程线程共享 cr3，因此换线程时这次写往往是纯浪费；TLS 基址
+ * 写的是 MSR，代价更高且多数线程都是 0。两者都先比对再写（K1.8 第五片）。 */
+static uint64_t active_cr3[SF_MAX_CPUS],active_fs[SF_MAX_CPUS];
+static uint64_t mm_cr3_writes,mm_cr3_skips,mm_fs_writes,mm_fs_skips;
+/* 显式装载地址空间：boot_cr3（进程终结/异常隔离）与任务切换共用，写入后同步
+ * 本核缓存，避免"内核路径偷偷换过 CR3、调度器还以为没换"导致跳过必需的装载。 */
+void arch_cr3_load(uint64_t cr3){
+ unsigned c=cpu_index();if(c>=SF_MAX_CPUS)c=0;
+ if(cr3&&active_cr3[c]==cr3){mm_cr3_skips++;return;}
+ __asm__ volatile("mov %0,%%cr3"::"r"(cr3):"memory");active_cr3[c]=cr3;mm_cr3_writes++;
+}
+/* 汇编路径换了 CR3（enter_idle 切到 AP 内核地址空间）却无法回调这里：进空闲前
+ * 显式作废缓存，下一次任务切换一定重装。 */
+void arch_cr3_forget(void){unsigned c=cpu_index();if(c>=SF_MAX_CPUS)c=0;active_cr3[c]=0;}
+/* 地址空间被销毁（页表页已归还页池）：同一个物理页可能被下一个 `space_new`
+ * 重新分配成新进程的 PML4，缓存里的"已装载 X"便不再等于"内容就是 X"。所有核
+ * 的缓存一起作废，宁可多一次 TLB 失效，也不能带着上一个地址空间的残留项运行。 */
+void arch_cr3_forget_all(void){for(unsigned c=0;c<SF_MAX_CPUS;c++)active_cr3[c]=0;}
+/* 关机前汇报装载统计：跳过的写必须真的发生过，否则"省掉的 CR3 写"只是说法。 */
+void arch_mm_report(void){
+ serial("[MM] cr3 writes=");hex(mm_cr3_writes);serial(" skips=");hex(mm_cr3_skips);
+ serial(" fs writes=");hex(mm_fs_writes);serial(" skips=");hex(mm_fs_skips);serial("\n");
+}
 /* 每线程 FS 基址：TLS 的 %fs 访问由 IA32_FS_BASE 决定，切换任务时必须恢复。 */
-void arch_set_fs(uint64_t base){__asm__ volatile("wrmsr"::"a"((uint32_t)base),"d"((uint32_t)(base>>32)),"c"(0xc0000100):"memory");}
+void arch_set_fs(uint64_t base){
+ unsigned c=cpu_index();if(c>=SF_MAX_CPUS)c=0;
+ if(active_fs[c]==base){mm_fs_skips++;return;}
+ __asm__ volatile("wrmsr"::"a"((uint32_t)base),"d"((uint32_t)(base>>32)),"c"(0xc0000100):"memory");active_fs[c]=base;mm_fs_writes++;
+}
 /* 切换到目标任务：更新本 CPU TSS.rsp0、切换 CR3 地址空间，浮点状态留到真正
  * 用到时再搬。属主就是目标线程时寄存器里的状态仍然有效（它刚被换下又被选回
  * 来），直接 CLTS 让它继续用；否则把属主已用过的状态存回它的私有区，再置
@@ -210,8 +238,7 @@ void arch_set_fs(uint64_t base){__asm__ volatile("wrmsr"::"a"((uint32_t)base),"d
  * -mno-mmx/-mno-sse 编译，自身不产生 FP 指令，因此 TS 在 ring0 不会误触发。 */
 void arch_task(Task*t){
  unsigned c=cpu_index();Task*o=fpu_owner[c];
- tss[c].rsp0=(uint64_t)(t->kstack+sizeof(t->kstack));__asm__ volatile("mov %0,%%cr3"::"r"(t->cr3):"memory");
- arch_set_fs(t->fs_base);
+ tss[c].rsp0=(uint64_t)(t->kstack+sizeof(t->kstack));arch_cr3_load(t->cr3);arch_set_fs(t->fs_base);
  if(o==t){__asm__ volatile("clts":::"memory");return;}
  if(o){__asm__ volatile("fxsave64 %0":"=m"(o->fxstate)::"memory");fpu_owner[c]=0;fpu_saves++;}
  uint64_t cr0;__asm__ volatile("mov %%cr0,%0":"=r"(cr0));

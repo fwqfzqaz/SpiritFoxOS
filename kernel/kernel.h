@@ -165,7 +165,7 @@ void console_irq(void);long console_read(void);
 void console_fb_init(uint64_t,uint64_t,uint32_t,uint32_t,uint32_t,uint32_t);
 void pointer_aux_irq(void);
 long pointer_aux_io(uint64_t,uint64_t);long pointer_event_read(int);
-void arch_init(void);void arch_cpu_init(unsigned);void arch_load_idt(void);void arch_task(Task*);void arch_set_fs(uint64_t);void arch_fpu_detach(Task*);int arch_fpu_fault(Task*);void arch_fpu_release(void);void arch_fpu_report(void);void arch_enter(Frame*) __attribute__((noreturn));
+void arch_init(void);void arch_cpu_init(unsigned);void arch_load_idt(void);void arch_task(Task*);void arch_set_fs(uint64_t);void arch_cr3_load(uint64_t);void arch_cr3_forget(void);void arch_cr3_forget_all(void);void arch_mm_report(void);void arch_fpu_detach(Task*);int arch_fpu_fault(Task*);void arch_fpu_release(void);void arch_fpu_report(void);void arch_enter(Frame*) __attribute__((noreturn));
 /* 空闲等待：enter_idle 切换到每 CPU 独立栈并释放全局锁，idle_loop 在
  * sti;hlt 后重新抢占全局锁调度；两者都不返回。 */
 void idle_loop(void) __attribute__((noreturn));

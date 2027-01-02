@@ -125,19 +125,19 @@ SpiritFoxOS 已经是一个**能启动、能隔离、能运行 ring 3 模块与�
 <!-- 由 `python3 tools/docs_facts.py --write` 生成；来源：tests/footprint-baseline.json。请勿手改；更新基线需显式提交 `python3 tools/footprint.py --write-baseline` 的产物。 -->
 | 足迹 | 基线值 |
 | --- | --- |
-| 内核 text | 83476 B |
-| 内核 rodata | 6328 B |
+| 内核 text | 86484 B |
+| 内核 rodata | 6376 B |
 | 内核 data | 112 B |
 | 内核 BSS | 30605200 B |
-| 内核映射合计 | 30695116 B |
-| `sf-init` 映像 / 清单声明 | 1653059 B / 2097152 B |
+| 内核映射合计 | 30698172 B |
+| `sf-init` 映像 / 清单声明 | 1654563 B / 2097152 B |
 
 | 模块 | 代码段 | 常驻页 |
 | --- | --- | --- |
 | `sf-ahci.sfmod` | 4974 B | 3 |
 | `sf-fs.sfmod` | 86247 B | 177 |
 | `sf-gui-probe.sfmod` | 947 B | 1 |
-| `sf-init.sfmod` | 301856 B | 404 |
+| `sf-init.sfmod` | 303312 B | 404 |
 | `sf-libsf.sfmod` | 19923 B | 7 |
 | `sf-native.sfmod` | 39072 B | 12 |
 | `sf-nvme.sfmod` | 4644 B | 4 |
@@ -153,12 +153,12 @@ SpiritFoxOS 已经是一个**能启动、能隔离、能运行 ring 3 模块与�
 | --- | --- | --- |
 | 宿主 IPC 往返 | 1.34 µs/round（约 74.9 万 round/s） | 200k 次，4168 B 消息，`tests/limits-baseline.json`（E1） |
 | guest 内 IPC 往返 | 373.3 µs/round | 256 MiB / q35 / 2 核 TCG，含系统调用、调度与跨 vCPU 唤醒（E2） |
-| 多核基准 spin（对照行） | 1/2/4 vCPU：4.12×10⁸ / 4.02×10⁸ / 4.19×10⁸ 次/s | `smpbench`，`tests/limits-baseline.json` 的 `smp` 段（E2）。本机现在只有 2 个宿主核，2/4 vCPU 档超配，对照行已看不出并行度，趋势断言在这两档只记录（宿主 ≥3 核才断言） |
-| 多核基准 syscall（免锁快路径） | 1/2/4 vCPU：1.25M / 0.77M / 1.12M 次/s（800 / 1297 / 894 ns） | 同上；`SYS_TICKS` 走 `interrupt_dispatch` 的免锁快路径（K1.8）。断言只守绝对下限 50 万次/s |
-| 多核基准 yield（诊断行） | 1/2/4 vCPU：15.5 / 25.7 / 329 µs 每次 | 同上；一次系统调用 + 一次调度决策、不换线程。纯陷入 0.8 µs → 调度路径（`schedule()`、`device_poll()`、任务表状态迁移）占十几 µs；K1.8 第四片把其中的 FXSAVE 搬走后配对实测降 12%–26% |
-| 多核基准 IPC 往返 | 1/2/4 vCPU：2960 / 1182 / 307 轮/s（338 / 846 / 3252 µs） | 同上；等待者查找已改有界扫描（K1.8 第二片），仍取全局锁。2/4 vCPU 档在 2 核宿主上被宿主排队放大，只作"争用不失控"的记录 |
-| 多核基准上下文切换 | 1/2/4 vCPU：4800 / 2560 / 770 次/s（208 / 391 / 1299 µs） | 同上 |
-| 多核基准 TLB 定向失效 | 1/2/4 vCPU：221 / 493 / 2234 µs 每次（目标核 0/1/3） | 同上；随目标核数上升，符合"每核一次定向 IPI" |
+| 多核基准 spin（对照行） | 1/2/4 vCPU：4.28×10⁸ / 4.40×10⁸ / 4.43×10⁸ 次/s | `smpbench`，`tests/limits-baseline.json` 的 `smp` 段（E2）。本机现在只有 2 个宿主核，2/4 vCPU 档超配，对照行已看不出并行度，趋势断言在这两档只记录（宿主 ≥3 核才断言） |
+| 多核基准 syscall（免锁快路径） | 1/2/4 vCPU：1.25M / 0.80M / 1.13M 次/s（802 / 1243 / 884 ns） | 同上；`SYS_TICKS` 走 `interrupt_dispatch` 的免锁快路径（K1.8）。断言只守绝对下限 50 万次/s |
+| 多核基准 yield（诊断行） | 1/2/4 vCPU：3.1 / 6.1 / 160 µs 每次 | 同上；一次系统调用 + 一次调度决策、不换线程。K1.8 第四片搬走 FXSAVE、第五片跳过冗余 CR3/FS 装载后，同核档从 15.5 µs 降到 3.1 µs |
+| 多核基准 IPC 往返 | 1/2/4 vCPU：12377 / 2135 / 372 轮/s（81 / 468 / 2688 µs） | 同上；第五片把 1 vCPU 从 338 µs 降到 81 µs。2/4 vCPU 档是跨核交接（阻塞 → 定向 IPI → 空闲核重新调度）且被 2 核宿主超配放大，只作"争用不失控"的记录（下限 200 轮/s） |
+| 多核基准上下文切换 | 1/2/4 vCPU：74880 / 8960 / 1290 次/s（13.4 / 112 / 775 µs） | 同上；1 vCPU 从 208 µs 降到 13.4 µs（下限 800 次/s） |
+| 多核基准 TLB 定向失效 | 1/2/4 vCPU：15.7 / 272 / 2585 µs 每次（目标核 0/1/3） | 同上；随目标核数上升，符合"每核一次定向 IPI"。1 vCPU 从 221 µs 降到 15.7 µs——旧值里大部分是每次切换重写 CR3 附带的整 TLB 失效 |
 | 加电到系统就绪 | 5.49 s | 同上（E2，2026-11-28 记录） |
 | 256 MiB guest 页池 | 约 193 MiB | `qemu_capacity_test`（E1） |
 | 4 GiB guest 可管理内存 | 约 4022 MiB | `four_gib_guest_boot`，2 核，CR3 > 4 GiB（E1） |
@@ -192,7 +192,14 @@ SpiritFoxOS 已经是一个**能启动、能隔离、能运行 ring 3 模块与�
 
 当前最高等级集中在 E1–E2。按 1.0 前不要求真机验证的约定，K0–K7 以 E1/E2 判定；E3 真机项只在 1.0 发布门执行，E4 在 1.0 之后累积，但任何"实用级"结论仍须补齐 E3/E4，见[最终形态](GOALS.md)。
 
+已知环境问题（2027-01-02 记录，均为本机条件，不是本轮改动引入）：
+- `qemu_capacity_test` 在本机无法通过：它要拉起 4 GiB guest，QEMU 直接报 `cannot set up guest memory 'pc.ram': Cannot allocate memory`（容器内存上限），HEAD 上同样失败。
+- `qemu_linux_compat_test` 在 `SPIRITFOX_BOOT_SELFTEST=1` 构建的镜像上会在启动期的 Linux 兼容 `close` 探针处打印 `PROBE FAIL close` / `[FAIL]` 而中止，产品构建（自检关闭）通过；HEAD 上重复三次结果一致，说明是自检构建与兼容探针的既有交互，不是切换路径的回归，待单独排查。
+`qemu_smp_test --cpus 1 2 4`、`qemu_smp_bench_test --cpus 1 2 4`、`qemu_user_test`、`qemu_native_test`、`qemu_fpu_test` 在自检构建下均通过。
+
 ## 8. 变更记录
+
+- **2027-01-02（K1.8 第五片：切换时跳过冗余的 CR3 与 FS 装载）**：`arch_task()` 原来每次切换都无条件 `mov %cr3` 与 `wrmsr IA32_FS_BASE`。写 CR3 清空本核整个 TLB，而线程共享同一份页表、多数线程 TLS 基址都是 0——这两笔写在实际负载里几乎全是白付。改法：`kernel/arch.c` 新增每 CPU 的 `active_cr3[]`/`active_fs[]`，`arch_cr3_load()`/`arch_set_fs()` 先比对再写；`core.c` 四处 `boot_cr3`（进程终结、异常隔离、兼容违规）改走 `arch_cr3_load()`，进空闲前 `arch_cr3_forget()`（`enter_idle` 在汇编里直接写 AP 内核地址空间），`task_dead` 与装载失败回滚在 `pages_free()` 前 `arch_cr3_forget_all()`（页表页会被下一个 `space_new` 复用成同一物理 PML4，"物理地址相等"不再等于"页表内容相同"）；`smp.c` 的 `low_write()` 借道同一入口。此前一次"CR3 相同就跳过"的实验曾让启动自检取指异常（CR2=RIP）并回退，真实原因就是这两条旁路未同步。实测（`smpbench`，1/2/4 vCPU）：`yield` 15.5/25.7/329 → **3.1/6.1/160 µs**，`ipc` 2960/1182/307 → **12377/2135/372 轮/s**，`cswitch` 4800/2560/770 → **74880/8960/1290 次/s**，`tlb` 221/493/2234 → **15.7/272/2585 µs**，`spin` 与 `syscall` 不动。同核档（1 vCPU）提升最大：切换从 208 µs 降到 13.4 µs。证据：`qemu_smp_test --cpus 1 2 4` 通过并新增 `[MM] cr3 writes/skips` 断言（写与跳过两类计数都 > 0，分别代表跨进程切换与同进程线程切换）；`qemu_smp_bench_test --cpus 1 2 4 --write-baseline` 通过并刷新 `smp` 段——跨档门槛从"1 vCPU 的 0.15 倍"改成绝对下限（IPC ≥ 200 轮/s、切换 ≥ 800 次/s），因为同核变快会把跨核档误判成塌陷；`./fox test --host-only` 141/141。
 
 - **2027-01-02（K1.8 第四片：惰性 FPU 切换）**：`interrupt_dispatch()` 的三处 `arch_save`（FXSAVE 512 B）与 `arch_task()` 的 `fxrstor64` 全部删除，改成每 CPU 一个 `fpu_owner` 的惰性切换：属主就是目标线程时直接 `CLTS` 复用寄存器，否则把属主用过的状态存回私有区并置 `CR0.TS`，线程第一条 x87/SSE 指令触发 `#NM`（向量 7）时才 `fxrstor64` 装入；`task_dead`/`thread_exit` 撤销属主，`schedule()` 进空闲前把属主状态存回（否则它被别的核唤醒会装回旧映像）。纯整数线程从此不产生任何 FXSAVE/FXRSTOR。证据：启动自检新增 `sf_selftest_fpu()`（4 个线程各自在 x87 里跑精确的"自我取反"累加器，跨定时器抢占校验私有性），把 `arch_task()` 改成不置 `CR0.TS` 后这一项立即失败——用例确实能抓住漏存/漏装；`qemu_smp_test --cpus 1 2 4` 通过且新增 `[FPU] lazy loads/saves` 必须大于 0 的断言（1 vCPU 实测 231 次 `#NM`、228 次保存）。同一宿主配对实测 `yield` 18.3→16.4 µs（1.12×）与 18.6→14.7 µs（1.26×），IPC/切换的数字不动（它们的线程不是属主）。`qemu_smp_bench_test --cpus 1 2 4` 通过并刷新基线；本机核数从 3 降到 2 后对照行不再随核数增长，趋势断言改为"宿主 ≥3 核才断言，超配档位只记录"。`./fox test --host-only` 141/141。
 

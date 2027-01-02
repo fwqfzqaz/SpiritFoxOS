@@ -89,9 +89,9 @@ static void write_gs(Cpu*c){uint64_t g=(uint64_t)c;__asm__ volatile("wrmsr"::"a"
  * 静态内核地址空间（低 2 GiB identity）写入再恢复，保证 AP 在实模式取到映像。 */
 static void low_write(uint64_t at,const void*data,size_t n){
  uint64_t old;__asm__ volatile("mov %%cr3,%0":"=r"(old));
- __asm__ volatile("mov %0,%%cr3"::"r"(space_ap_cr3()):"memory");
+ arch_cr3_load(space_ap_cr3());
  memcpy((void*)at,data,n);
- __asm__ volatile("mov %0,%%cr3"::"r"(old):"memory");
+ arch_cr3_load(old);
 }
 /* 当前 CPU 索引：GS_BASE 指向 Cpu 记录；早期未设置时按 BSP 处理。 */
 unsigned cpu_index(void){uint32_t lo,hi;__asm__ volatile("rdmsr":"=a"(lo),"=d"(hi):"c"(0xc0000101));uint64_t g=((uint64_t)hi<<32)|lo;return g?(unsigned)((Cpu*)g)->index:0;}
