@@ -522,7 +522,7 @@ static long syscall(Frame*f){Task*t=&tasks[current];uint64_t a=f->rdi,b=f->rsi,c
  case SYS_REBOOT:if(t->pid!=1)return SF_DENIED;if(a||b||c)return SF_INVALID;return platform_reboot();
  /* 关机前留一行 IPI 构成（定向抢占/定向 TLB/广播）与一行控制台快路径计数：
   * E2 据此断言广播为 0，且串口输入与外壳轮询确实走了不持全局锁的快路径。 */
- case SYS_SHUTDOWN:if(t->pid!=1)return SF_DENIED;smp_report_ipi();serial("[CONS] fast irq=");hex(console_fast_irq);serial(" read=");hex(console_fast_read);serial("\n");__asm__ volatile("outl %0,%1"::"a"((uint32_t)a),"Nd"((uint16_t)0xf4));outb(0x604,0);return 0;
+ case SYS_SHUTDOWN:if(t->pid!=1)return SF_DENIED;smp_report_ipi();device_irq_report();serial("[CONS] fast irq=");hex(console_fast_irq);serial(" read=");hex(console_fast_read);serial("\n");__asm__ volatile("outl %0,%1"::"a"((uint32_t)a),"Nd"((uint16_t)0xf4));outb(0x604,0);return 0;
  case SYS_MAP_TEST:return SF_DENIED;
  case SYS_PCI_READ:if(t->pid!=1)return SF_DENIED;return pci_read(a,b);
  /* 平台 CMOS 端口走独立准入；其余端口仍由设备授权窗口约束。 */
@@ -636,9 +636,9 @@ Frame *interrupt_dispatch(Frame*f){
  /* 设备 INTx：IOAPIC 固定投递到 0x50；固件只接 8259 时走 0x20+line，
   * 从片中断还需先经主片级联 0x22 并分别 EOI。PS/2 鼠标的 IRQ12 在两种
   * 拓扑下都可能落在 0x2c / 0x22 / 0x50，统一先排空 i8042 再按路径 EOI。 */
- if(f->vector==VEC_DEVICE_IRQ){pointer_aux_irq();device_irq_vector();apic_eoi();}
+ if(f->vector==VEC_DEVICE_IRQ){pointer_aux_irq();device_irq_vector(1);apic_eoi();}
  else if(f->vector==0x2c){pointer_aux_irq();outb(0xa0,0x20);outb(0x20,0x20);}
- else if(f->vector>=0x28&&f->vector<=0x2f){device_irq_vector();outb(0xa0,0x20);outb(0x20,0x20);}
+ else if(f->vector>=0x28&&f->vector<=0x2f){device_irq_vector(0);outb(0xa0,0x20);outb(0x20,0x20);}
  else if(f->vector==0x22){pointer_aux_irq();outb(0xa0,0x20);outb(0x20,0x20);}
  /* IRQ1（PS/2 键盘）与鼠标共用 i8042 输出缓冲，先排空再应答主片。 */
  else if(f->vector==0x21){pointer_aux_irq();outb(0x20,0x20);}

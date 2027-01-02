@@ -182,8 +182,17 @@ static long device_io_locked(Task*t,uint64_t port,uint64_t operation,uint64_t va
 /* IOAPIC 间接寄存器：0xFEC00000 选索引，+0x10 读写数据。 */
 static uint32_t ioapic_read(uint32_t reg){*(volatile uint32_t*)IOAPIC_BASE=reg;return *(volatile uint32_t*)(IOAPIC_BASE+0x10);}
 static void ioapic_write(uint32_t reg,uint32_t value){*(volatile uint32_t*)IOAPIC_BASE=reg;*(volatile uint32_t*)(IOAPIC_BASE+0x10)=value;}
-/* PCI INTx 低电平有效、电平触发，固定投递 BSP。多设备共用向量 0x50，
- * 由中断处理置每槽 pending 并唤醒等待者。 */
+/* 中断亲和：GSI 固定落到某个 CPU 的物理目的字段。ISA 传统线（PIT/键盘/
+ * 串口/PS2）留在 BSP，PCI PIRQ 在在线核之间轮转，避免全部设备中断压在一个
+ * 核上。RTE 的目的字段只有 8 位：APIC ID 超出或目标核离线时退回 BSP。 */
+static uint32_t irq_cpu[24],irq_count[SF_MAX_CPUS];
+static uint32_t irq_target(uint32_t gsi){
+ uint32_t cpu=gsi<24?irq_cpu[gsi]:0;
+ if(cpu>=SF_MAX_CPUS||!__atomic_load_n(&cpus[cpu].online,__ATOMIC_ACQUIRE)||cpus[cpu].apic_id>255u)return 0;
+ return cpu;
+}
+/* PCI INTx 低电平有效、电平触发，固定投递到该 GSI 的亲和核。多设备共用向量
+ * 0x50，由中断处理置每槽 pending 并唤醒等待者。 */
 /* 部分 q35 固件把 PIRQ 编程到 ISA 10/11 且只经 8259 投递；解除 PCI 中断线
  * 的 PIC 屏蔽（从片还需打开主片级联 IRQ2）。 */
 static void pic_unmask(uint32_t line){
@@ -194,7 +203,7 @@ static void ioapic_route(uint32_t gsi){
  if(!ioapic_ready||gsi>(uint32_t)ioapic_max_gsi)return;
  /* GSI 12 是 ISA 的 PS/2 鼠标中断，按 ISA 规范配成边缘触发、高电平有效；
   * 其余 PIRQ 才是 PCI 的低电平/电平触发。用错极性会在缓冲非空时反复触发。 */
- uint32_t high=(uint32_t)cpus[0].apic_id<<24,low=IRQ_VECTOR|(gsi==12?0u:((1u<<13)|(1u<<15)));
+ uint32_t high=cpus[irq_target(gsi)].apic_id<<24,low=IRQ_VECTOR|(gsi==12?0u:((1u<<13)|(1u<<15)));
  ioapic_write(0x10u+gsi*2u,ioapic_read(0x10u+gsi*2u)|(1u<<16));
  ioapic_write(0x11u+gsi*2u,high);
  ioapic_write(0x10u+gsi*2u,low);
@@ -217,7 +226,14 @@ void device_irq_init(void){
  if(space_ioapic_init()){serial("[IRQ] IOAPIC unavailable; polling fallback\n");return;}
  uint32_t version=ioapic_read(1);ioapic_max_gsi=(int)((version>>16)&255u);
  if(ioapic_max_gsi<23){serial("[IRQ] IOAPIC entries insufficient; polling fallback\n");return;}
+ /* 亲和分配：GSI 9..23 是 PCI PIRQ（GSI12 例外，它是 ISA 的 PS/2 鼠标），
+  * 在多核时全部落到 AP 上轮转——BSP 继续承担 PIT 兜底时钟、串口输入与
+  * 8259 级联，设备中断不再和它们抢同一个核。单核时只能回 BSP。 */
+ unsigned online=smp_online();if(!online)online=1;unsigned next=0,spread=online>1?online-1:1;
+ for(unsigned gsi=9;gsi<=23;gsi++)irq_cpu[gsi]=(gsi==12||online<2)?0u:(1u+(next++)%spread);
  ioapic_ready=1;for(unsigned gsi=9;gsi<=23;gsi++)ioapic_route(gsi);
+ for(unsigned gsi=9;gsi<=23;gsi++)if(irq_target(gsi)){serial("[IRQ] affinity gsi=");hex(gsi);serial(" cpu=");hex(irq_target(gsi));serial("\n");}
+ serial("[IRQ] affinity cpus=");hex(online);serial(" vector=");hex(IRQ_VECTOR);serial("\n");
  /* 8259 级联可走 LINT0 虚拟线，也可经 IOAPIC GSI2 的 ExtINT 投递，取决于
   * 固件是否把 IMCR 切到 APIC 模式。读 IMCR 选择：虚拟线模式下 PIT 已能
   * 经 LINT0 到达，若再接通 GSI2 会造成重复/风暴式中断；只有 APIC 模式才
@@ -259,8 +275,11 @@ static int device_irq_wait_locked(Task*t,uint32_t timeout){
  return SF_WOULD_BLOCK;
 }
 /* 中断处理：置位所有已启用槽并唤醒等待线程。Legacy virtio 的 ISR 读操作
- * 清除电平中断源；modern 设备暂不注册 INTx（保持轮询）。 */
-static void device_irq_vector_locked(void){
+ * 清除电平中断源；modern 设备暂不注册 INTx（保持轮询）。
+ * ioapic 为真表示这次是 IOAPIC 固定投递（向量 0x50），只有它受亲和设置
+ * 影响；8259 级联/虚拟线仍落在 BSP，单独计数会污染亲和证据。 */
+static void device_irq_vector_locked(int ioapic){
+ if(ioapic)irq_count[cpu_index()]++;
  for(unsigned s=0;s<SF_DEVICE_SLOTS;s++){
   if(!slot_irq_enabled[s])continue;
   slot_irq_pending[s]=1;
@@ -284,4 +303,11 @@ long device_io(Task*t,uint64_t port,uint64_t operation,uint64_t value){subsys_lo
 int device_irq_acquire(Task*t){subsys_lock_acquire(device_lock);int r=device_irq_acquire_locked(t);subsys_lock_release(device_lock);return r;}
 int device_irq_release(Task*t){subsys_lock_acquire(device_lock);int r=device_irq_release_locked(t);subsys_lock_release(device_lock);return r;}
 int device_irq_wait(Task*t,uint32_t timeout){subsys_lock_acquire(device_lock);int r=device_irq_wait_locked(t,timeout);subsys_lock_release(device_lock);return r;}
-void device_irq_vector(void){subsys_lock_acquire(device_lock);device_irq_vector_locked();subsys_lock_release(device_lock);}
+void device_irq_vector(int ioapic){subsys_lock_acquire(device_lock);device_irq_vector_locked(ioapic);subsys_lock_release(device_lock);}
+/* 关机前汇报 IOAPIC 投递的设备中断落在哪些核：亲和真的生效时这里会出现
+ * 非 BSP 的计数，只编程 RTE 而没有投递是看不出来的。 */
+void device_irq_report(void){
+ serial("[IRQ] ioapic irq");
+ for(unsigned i=0;i<SF_MAX_CPUS;i++)if(irq_count[i]){serial(" cpu=");hex(i);serial(" count=");hex(irq_count[i]);}
+ serial("\n");
+}

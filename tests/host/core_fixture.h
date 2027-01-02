@@ -58,7 +58,7 @@ void device_init(SfBootInfo*b){(void)b;}void device_poll(void){}int device_statu
 /* Core policy tests have no hardware controller; actual USB input is covered
  * by qemu_usb_test.py. COFF still resolves the unused boot/timer references. */
 void device_irq_init(void){}int device_irq_acquire(Task*t){(void)t;return SF_DENIED;}int device_irq_release(Task*t){(void)t;return SF_DENIED;}
-int device_irq_wait(Task*t,uint32_t n){(void)t;(void)n;return SF_DENIED;}void device_irq_vector(void){}
+int device_irq_wait(Task*t,uint32_t n){(void)t;(void)n;return SF_DENIED;}void device_irq_vector(int ioapic){(void)ioapic;}void device_irq_report(void){}
 uint8_t kernel_end[1];
 /* 容量接口由 core.c 调用；核心策略测试不建模固件内存图，给出与固定槽位一致的桩。 */
 void memory_init(const SfBootInfo*b){(void)b;}

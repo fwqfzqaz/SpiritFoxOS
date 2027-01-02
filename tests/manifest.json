@@ -941,6 +941,16 @@
         "include_services": false
       },
       {
+        "name": "test_apic",
+        "kind": "host",
+        "sources": [
+          "tests/host/test_apic.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
+      },
+      {
         "name": "test_lock_order",
         "kind": "host",
         "sources": [

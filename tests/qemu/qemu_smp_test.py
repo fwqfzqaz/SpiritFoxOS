@@ -22,6 +22,12 @@ IPI_STATS = re.compile(rb'^\[SMP\] ipi preempt=(\d+) tlb=(\d+) broadcast=(\d+)\r
 # 只由控制台锁独占输入环。外壳键入过命令，两项计数都必须大于 0。计数按
 # 固定 16 位十六进制匹配：串口逐字节到达，松散的匹配会命中被截断的半行。
 CONSOLE_STATS = re.compile(rb'^\[CONS\] fast irq=0x([0-9a-f]{16}) read=0x([0-9a-f]{16})\r?$', re.M)
+# x2APIC 探测结果：QEMU TCG 不暴露 CPUID.01H:ECX[21]，因此这里是 off；有
+# x2APIC 的机器（KVM/真机）会是 on。测试只要求这一行存在，两种模式都必须
+# 完成整轮 SMP 用例。
+APIC_MODE = re.compile(rb'^\[APIC\] x2apic=(on|off)\r?$', re.M)
+# PCI PIRQ 亲和（多核时全部落到 AP）：只匹配非 BSP 目标行。
+IRQ_AFFINITY = re.compile(rb'^\[IRQ\] affinity gsi=0x0*[0-9a-f]+ cpu=0x0*([0-9a-f]+)\r?$', re.M)
 
 
 def drain_until(vm, pattern, timeout=10):
@@ -69,8 +75,16 @@ def run(cpu_counts=(1,2)):
             irq = IOAPIC_VECTOR.search(vm.output)
             period = LAPIC_PERIOD.search(vm.output)
             local = sorted({int(v, 16) for v in LOCAL_TICKS.findall(vm.output)})
+            apic = APIC_MODE.search(vm.output)
+            assert irq, ('IOAPIC route', smp, irq)
+            assert apic, ('x2APIC probe line', smp)
             assert period, ('BSP LAPIC timer calibration', smp)
             assert local == list(range(smp)), ('per-CPU local timer ticks', smp, local)
+            # 多核时 PCI PIRQ 全部亲和到 AP：9..23 里除 PS/2 的 GSI12 之外，
+            # 每条非 BSP 目标都要打印出来。单核只能落回 BSP，行数为 0。
+            affinities = sorted({int(v, 16) for v in IRQ_AFFINITY.findall(vm.output)})
+            if smp > 1:
+                assert affinities and min(affinities) >= 1, ('PCI IRQ affinity on APs', smp, affinities)
             vm.command('threads 1','threads: pid=1 limit=32 used=1')
             vm.command('threads 1 4','threads: pid=1 limit=4 used=1')
             vm.command('threads 1 7','threads: pid=1 limit=7 used=1')

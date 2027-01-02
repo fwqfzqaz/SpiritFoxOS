@@ -52,12 +52,38 @@ static const uint8_t trampoline[219]={
 
 
 typedef struct __attribute__((packed)){uint16_t limit;uint64_t base;} Gdtr;
-static inline uint32_t lapic_read(uint32_t reg){return *(volatile uint32_t*)(LAPIC_BASE+reg);}
-static inline void lapic_write(uint32_t reg,uint32_t value){*(volatile uint32_t*)(LAPIC_BASE+reg)=value;}
-/* APIC ID 来自 MMIO LAPIC ID 寄存器；同一套 xAPIC 寄存器也用于发 IPI。
- * IA32_APIC_BASE[31:24] 属于基址而非 ID，不能用于识别 CPU。 */
-static uint32_t lapic_id(void){return(lapic_read(LAPIC_ID)>>24)&0xff;}
-static void lapic_base_enable(void){uint32_t lo,hi;__asm__ volatile("rdmsr":"=a"(lo),"=d"(hi):"c"(0x1b));lo=(lo&0xfffff000u)|(1u<<11);hi=0;__asm__ volatile("wrmsr"::"a"(lo),"d"(hi),"c"(0x1b));}
+/* x2APIC：CPUID.01H:ECX[21] 表示 MSR 访问可用。IA32_APIC_BASE[10] 置位后本地
+ * APIC 不再响应 0xFEE00000 的 MMIO，寄存器统一搬到 MSR 0x800+reg/16，ICR 变成
+ * 单个 64 位 MSR 0x830（高 32 位是目的 APIC ID）。缺少该 CPUID 位的机器（老
+ * 固件、部分虚拟化）继续走 xAPIC MMIO，两种模式共用上面同一套寄存器偏移。 */
+static int apic_x2;
+static int apic_x2_capable(void){
+ uint32_t a,b,c,d;__asm__ volatile("cpuid":"=a"(a),"=b"(b),"=c"(c),"=d"(d):"a"(0),"c"(0));
+ if(a<1)return 0;
+ __asm__ volatile("cpuid":"=a"(a),"=b"(b),"=c"(c),"=d"(d):"a"(1),"c"(0));
+ return(int)((c>>21)&1u);
+}
+static inline uint32_t lapic_read(uint32_t reg){
+ if(apic_x2){uint32_t lo,hi;__asm__ volatile("rdmsr":"=a"(lo),"=d"(hi):"c"(sf_apic_msr(reg)));return lo;}
+ return*(volatile uint32_t*)(LAPIC_BASE+reg);
+}
+static inline void lapic_write(uint32_t reg,uint32_t value){
+ if(apic_x2){__asm__ volatile("wrmsr"::"a"(value),"d"(0),"c"(sf_apic_msr(reg)));return;}
+ *(volatile uint32_t*)(LAPIC_BASE+reg)=value;
+}
+/* APIC ID：x2APIC 的只读 MSR 0x802 给出完整 32 位 ID，xAPIC 只有 MMIO ID
+ * 寄存器的 [31:24]。IA32_APIC_BASE[31:24] 属于基址而非 ID，不能用于识别 CPU。 */
+static uint32_t lapic_id(void){return apic_x2?lapic_read(LAPIC_ID):((lapic_read(LAPIC_ID)>>24)&0xffu);}
+/* 打开本地 APIC：bit 11 全局使能，bit 10 切到 MSR 访问。硬件写后不接受 bit 10
+ * 时回退 xAPIC（两条路径都能跑，不需要在这里失败停机）。 */
+static int apic_open(void){
+ int want=apic_x2_capable();
+ uint32_t lo,hi;__asm__ volatile("rdmsr":"=a"(lo),"=d"(hi):"c"(0x1b));
+ lo=(lo&0xfffff000u)|(1u<<11)|(want?(1u<<10):0u);hi=0;
+ __asm__ volatile("wrmsr"::"a"(lo),"d"(hi),"c"(0x1b));
+ if(want){__asm__ volatile("rdmsr":"=a"(lo),"=d"(hi):"c"(0x1b));if(!(lo&(1u<<10)))want=0;}
+ apic_x2=want;return want;
+}
 static void write_gs(Cpu*c){uint64_t g=(uint64_t)c;__asm__ volatile("wrmsr"::"a"((uint32_t)g),"d"((uint32_t)(g>>32)),"c"(0xc0000101));}
 /* BSP 运行在固件的页表下，虚拟 0x8000 未必直映物理低内存；借用 AP 的
  * 静态内核地址空间（低 2 GiB identity）写入再恢复，保证 AP 在实模式取到映像。 */
@@ -73,13 +99,24 @@ unsigned smp_online(void){unsigned n=0;for(unsigned i=0;i<SF_MAX_CPUS;i++)if(__a
 /* 在线 CPU 位图：调度入队/迁移只允许落在真正上线的核上，避免某个 AP
  * 启动失败后仍把任务排进死队列。 */
 unsigned smp_online_mask(void){unsigned m=0;for(unsigned i=0;i<SF_MAX_CPUS;i++)if(__atomic_load_n(&cpus[i].online,__ATOMIC_ACQUIRE))m|=1u<<i;return m?m:1u;}
-/* 只启用固定交付、物理目标的 IPI；ICR 忙时自旋等待。 */
-static void lapic_send(uint32_t id,uint32_t low){if(!(lapic_read(LAPIC_SVR)&0x100))return;while(lapic_read(LAPIC_ICR_LOW)&(1u<<12))__asm__ volatile("pause");lapic_write(LAPIC_ICR_HIGH,id<<24);lapic_write(LAPIC_ICR_LOW,low);}
-static void lapic_broadcast(uint32_t vector){uint32_t low=vector|(3u<<18);while(lapic_read(LAPIC_ICR_LOW)&(1u<<12))__asm__ volatile("pause");lapic_write(LAPIC_ICR_LOW,low);}
+/* 只启用固定交付、物理目标的 IPI。xAPIC 用 ICR 高/低两个 MMIO 寄存器并等
+ * 交付位置零；x2APIC 把整条 ICR 当作一个 64 位 MSR，写入即投递（无需轮询）。 */
+static void lapic_send(uint32_t id,uint32_t low){
+ if(!(lapic_read(LAPIC_SVR)&0x100))return;
+ if(apic_x2){uint64_t icr=sf_x2apic_icr(id,low);__asm__ volatile("wrmsr"::"a"((uint32_t)icr),"d"((uint32_t)(icr>>32)),"c"(0x830));return;}
+ while(lapic_read(LAPIC_ICR_LOW)&(1u<<12))__asm__ volatile("pause");
+ lapic_write(LAPIC_ICR_HIGH,id<<24);lapic_write(LAPIC_ICR_LOW,low);
+}
+static void lapic_broadcast(uint32_t vector){
+ uint32_t low=vector|(3u<<18);
+ if(apic_x2){__asm__ volatile("wrmsr"::"a"(low),"d"(0),"c"(0x830));return;}
+ while(lapic_read(LAPIC_ICR_LOW)&(1u<<12))__asm__ volatile("pause");
+ lapic_write(LAPIC_ICR_LOW,low);
+}
 /* 初始化本核 LAPIC：软件使能、清 TPR/ESR、屏蔽定时器与非 PIC 通道；
  * BSP 的 LINT0 保持 ExtINT 以接收 8259，AP 屏蔽全部本地输入。 */
 static void lapic_init(unsigned index){
- lapic_base_enable();lapic_write(LAPIC_TPR,0);lapic_write(LAPIC_SVR,0x100|LAPIC_SPURIOUS);
+ apic_open();lapic_write(LAPIC_TPR,0);lapic_write(LAPIC_SVR,0x100|LAPIC_SPURIOUS);
  lapic_write(LAPIC_LVT_TIMER,1u<<16);lapic_write(LAPIC_LVT_THERMAL,1u<<16);lapic_write(LAPIC_LVT_PERF,1u<<16);
  lapic_write(LAPIC_LVT_LINT1,1u<<16);lapic_write(LAPIC_LVT_ERROR,1u<<16);
  lapic_write(LAPIC_LVT_LINT0,index==0?0x700:(1u<<16));
@@ -171,6 +208,8 @@ static void start_ap(unsigned index,const Gdtr*gd){
 void smp_init(SfBootInfo*b){
  cpus[0].index=0;cpus[0].bsp=1;cpus[0].online=1;
  space_apic_init();write_gs(&cpus[0]);lapic_init(0);cpus[0].apic_id=lapic_id();
+ /* 一行证据：x2APIC 是否真的切过去（E2 断言 `[APIC] x2apic=on|off`）。 */
+ serial("[APIC] x2apic=");serial(apic_x2?"on\n":"off\n");
  serial("SMP: bsp apic=");hex(cpus[0].apic_id);serial("\n");
  /* 每 CPU 定时器：校准成功则接管 100 Hz 抢占并把 PIT 降为兜底（屏蔽 IRQ0，
   * 否则两个时钟源会各自推进一次全局滴答）。 */
@@ -183,7 +222,11 @@ void smp_init(SfBootInfo*b){
  SfMadtInfo info;unsigned count=1;
  if(!sf_acpi_madt(firmware_read,b,b->acpi_rsdp,&info)){
   if(info.x2apic_count){serial("SMP: MADT x2APIC entries=");decimal(info.x2apic_count);serial("\n");}
-  for(unsigned i=0;i<info.count&&count<SF_MAX_CPUS;i++)if(info.apic_ids[i]!=cpus[0].apic_id){cpus[count].index=count;cpus[count].apic_id=info.apic_ids[i];cpus[count].online=0;cpus[count].bsp=0;count++;}
+  /* x2APIC 模式下 type 9 条目才带完整 32 位 ID（type 0 只有 8 位），有就优先
+   * 采用；没有 type 9 时两者一致，仍按 type 0 拉起。 */
+  const uint32_t*ids=(apic_x2&&info.x2apic_count)?info.x2apic_ids:info.apic_ids;
+  unsigned total=(apic_x2&&info.x2apic_count)?info.x2apic_count:info.count;
+  for(unsigned i=0;i<total&&count<SF_MAX_CPUS;i++)if(ids[i]!=cpus[0].apic_id){cpus[count].index=count;cpus[count].apic_id=ids[i];cpus[count].online=0;cpus[count].bsp=0;count++;}
  }
  Gdtr gd;__asm__ volatile("sgdt %0":"=m"(gd));
  for(unsigned i=1;i<count;i++){start_ap(i,&gd);if(cpus[i].online){serial("SMP: AP ");decimal(i);serial(" online\n");}else{serial("SMP: AP ");decimal(i);serial(" timeout\n");}}
@@ -193,7 +236,7 @@ void smp_init(SfBootInfo*b){
  * 周期定时器后加入全局调度循环，永不返回。 */
 void ap_entry_c(void) __attribute__((noreturn));
 void ap_entry_c(void){
- lapic_base_enable();uint32_t id=lapic_id();unsigned index=SF_MAX_CPUS;
+ apic_open();uint32_t id=lapic_id();unsigned index=SF_MAX_CPUS;
  for(unsigned i=1;i<SF_MAX_CPUS;i++)if(cpus[i].boot_stack&&cpus[i].apic_id==id){index=i;break;}
  if(index==SF_MAX_CPUS){__asm__ volatile("cli");for(;;)__asm__ volatile("hlt");}
  arch_cpu_init(index);lapic_init(index);lapic_timer_start();

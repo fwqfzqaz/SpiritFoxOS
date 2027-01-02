@@ -66,6 +66,11 @@ enum {
  VEC_COMPAT_SYSCALL=0x81, /* Linux 兼容翻译器上行调用 */
  VEC_SPURIOUS=255,        /* LAPIC 伪中断 */
 };
+/* x2APIC 的两种编码放在头里由宿主用例直接验证：寄存器全部搬到
+ * MSR 0x800+reg/16（xAPIC 的 MMIO 偏移右移 4 位），ICR 由两个 32 位寄存器
+ * 合成单个 64 位 MSR 0x830，目的 APIC ID 落在高 32 位。 */
+static inline uint32_t sf_apic_msr(uint32_t reg){return 0x800u+(reg>>4);}
+static inline uint64_t sf_x2apic_icr(uint32_t id,uint32_t low){return((uint64_t)id<<32)|low;}
 #ifdef SF_HOST_TEST
 /* 宿主用例可调整模拟在线核数与当前核，覆盖唤醒选核、跨核迁移与
  * 每 CPU 定时器记账。 */
@@ -197,7 +202,7 @@ int device_grant(Task*,uint32_t,uint32_t,SfBootArgs*);int device_release(Task*);
 void device_forget(Task*);
 void device_init(SfBootInfo*);void device_poll(void);int device_status(SfDmaStatus*);
 void device_irq_init(void);int device_irq_acquire(Task*);int device_irq_release(Task*);
-int device_irq_wait(Task*,uint32_t);void device_irq_vector(void);
+int device_irq_wait(Task*,uint32_t);void device_irq_vector(int);void device_irq_report(void);
 int space_mmio_init(uint64_t);
 int space_device_mmio(uint64_t);int space_map_mmio(Task*,uint64_t,uint64_t);
 int space_map_fb(Task*,uint64_t,uint64_t,uint64_t);

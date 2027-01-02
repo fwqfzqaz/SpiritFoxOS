@@ -248,6 +248,31 @@ def main(disk=False, benchmark=False, smp=qemu_test.DEFAULT_SMP):
             raise RuntimeError('connection close did not complete: ' + repr(closed))
         command('conns', 'conns: 0 active', 30)
         shutdown()
+        # 中断亲和：IOAPIC 投递的设备中断必须落在该 GSI 亲和到的核上。多核
+        # 时 PCI PIRQ 全部指向 AP，所以这里能证明中断真的搬离了 BSP，而不只
+        # 是 RTE 被写成了目标值。
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            at = output.find(b'[IRQ] ioapic irq')
+            if at >= 0 and b'\n' in output[at:]:
+                break
+            try:
+                output.extend(chunks.get(timeout=.1))
+            except queue.Empty:
+                continue
+        line = re.search(rb'\[IRQ\] device line=0x0*([0-9a-f]+)', output)
+        routes = {int(g, 16): int(c, 16) for g, c in re.findall(
+            rb'\[IRQ\] affinity gsi=0x0*([0-9a-f]+) cpu=0x0*([0-9a-f]+)', output)}
+        counts = re.search(rb'^\[IRQ\] ioapic irq((?: cpu=0x0*[0-9a-f]+ count=0x0*[0-9a-f]+)+)\r?$', output, re.M)
+        if not line or not counts:
+            raise RuntimeError('interrupt affinity evidence missing\n' + output[-2500:].decode(errors='replace'))
+        gsi = int(line.group(1), 16)
+        owners = {int(c, 16) for c, n in re.findall(rb'cpu=0x0*([0-9a-f]+) count=0x0*([0-9a-f]+)', counts.group(1)) if int(n, 16)}
+        target = routes.get(gsi, 0)
+        if target not in owners:
+            raise RuntimeError('IOAPIC interrupts for GSI %d did not land on CPU %d: %r' % (gsi, target, owners))
+        if smp > 1 and target == 0:
+            raise RuntimeError('multi-vCPU boot kept device interrupts on the BSP: GSI %d' % gsi)
         print('NETWORK QEMU PASS (%s: IOAPIC INTx, DHCP, ARP, ICMP, UDP, TCP and connection objects over slirp)' % label, flush=True)
     finally:
         stop.set()
