@@ -3,6 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 import queue
+import re
 import shutil
 import socket
 import struct
@@ -79,17 +80,56 @@ class VM:
             if 'return' in message:
                 return message['return']
 
+    def _raise_guest_failure(self, offset, deadline, wall_end):
+        # The serial reader queues individual bytes. Complete just the first
+        # failure line, never restart expect's deadline or drain later lines.
+        until = min(wall_end, time.monotonic() + .5)
+        # Only this adjacent, canonical signed int32 line may be surfaced.
+        before = bytes(self.output[max(0, offset - 33):offset])
+        meta = re.search(rb'(?:^|[\r\n])(thread probe: exit=(0|-?[1-9][0-9]{0,9}))(?:\r\n|[\r\n])\Z', before)
+        previous = meta[1] if meta and -(1 << 31) <= int(meta[2]) < (1 << 31) else b''
+        limit = 240 - len(previous)
+        while True:
+            raw = bytes(self.output[offset:offset + limit])
+            line = raw.partition(b'\r')[0].partition(b'\n')[0]
+            if len(line) < len(raw):
+                note = ''
+                break
+            if len(raw) == limit:
+                note = ' [byte limit]'
+                break
+            left = until - time.monotonic()
+            if left <= 0 or deadline.expired():
+                note = ' [no line ending]'
+                break
+            try:
+                self.output.extend(self.queue.get(timeout=min(.05, left)))
+            except queue.Empty:
+                pass
+        # repr escapes terminal controls and embedded non-printable bytes.
+        extra = ' (preceding: '+previous.decode('ascii')+')' if previous else ''
+        raise RuntimeError(f'{self.name}: guest failure: {line!r}{note}{extra}')
+
     def expect(self, text, start=0, timeout=45):
+        wall_end = time.monotonic() + timeout
         deadline = PollDeadline(timeout)
-        while text.encode() not in self.output[start:]:
+        markers = (b'[FAIL]', b'[PANIC]', b'[EFISTUB] rejected')
+        overlap = max(map(len, markers)) - 1
+        wanted = text.encode()
+        scan = 0
+        while True:
+            first = min((p for m in markers if (p := self.output.find(m, scan)) >= 0), default=-1)
+            if first >= 0:
+                self._raise_guest_failure(first, deadline, wall_end)
+            if self.output.find(wanted, start) >= 0:
+                return
+            scan = max(0, len(self.output) - overlap)
             if deadline.expired() or (self.process.poll() is not None and self.queue.empty()):
                 raise RuntimeError(self.name+': missing '+text+'\n'+self.output[-2500:].decode(errors='replace'))
             try:
                 self.output.extend(self.queue.get(timeout=.1))
             except queue.Empty:
                 continue
-            if any(x in self.output for x in (b'[FAIL]',b'[PANIC]',b'[EFISTUB] rejected')):
-                raise RuntimeError(self.name+': guest failure')
 
     def send(self, command):
         start = len(self.output)

@@ -844,10 +844,18 @@ static void lifecycle_rpc_test(void){
  sf_log("LIFECYCLE RPC TEST PASSED\n");
 }
 static void threads_test(void){
- int pid=launch_app("threadprobe.sfk");sf_assert(pid>0,"thread probe application launched");
- sf_assert(sf_thread_limit(pid,0,SF_LIMIT_USED)>=1,"root observes live thread usage");
+ const char*const words[]={"--threads-test-gate"};SfArguments args;
+ int pid=sf_arguments_pack(&args,words,1)?SF_BAD_FORMAT:launch_app_root_args("threadprobe.sfk",0,&args);
+ sf_assert(pid>0,"thread probe application launched");
+ long used=sf_thread_limit(pid,0,SF_LIMIT_USED);
+ if(used!=1){sf_sys(SYS_KILL,pid,SF_BAD_FORMAT,0);app_reap(pid);}
+ sf_assert(used==1,"root observes live thread usage");
+ /* Release this specific child only after the live observation has completed. */
+ child_test_signal((uint32_t)pid,1);
  /* 31 个线程与主线程同优先级轮转，回收全部槽位需要多于通用应用等待窗口。 */
- sf_assert(!wait_app_for(pid,900),"thread probe creates, limits and reuses thread slots");
+ int status=wait_app_for(pid,900);
+ if(status){sf_log("thread probe: exit=");if(status<0)sf_log("-");sf_number(status<0?-(int64_t)status:status);sf_log("\n");}
+ sf_assert(!status,"thread probe creates, limits and reuses thread slots");
  sf_assert(sf_thread_limit(pid,0,SF_LIMIT_USED)==SF_NOT_FOUND,"retired thread budget is not configurable");
  sf_log("THREAD TEST PASSED\n");
 }

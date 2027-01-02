@@ -56,12 +56,15 @@ def check_thread_probe(vm):
     start = vm.send('threads-test')
     retired = '[PASS] retired thread budget is not configurable'
     vm.expect(retired, start)
-    vm.expect('fox> ', len(vm.output))
+    # An input chunk can already hold the prompt; ignore prompts before retired.
+    after_retired = vm.output.index(retired.encode(), start) + len(retired)
+    vm.expect('fox> ', after_retired)
     lines = vm.output[start:].decode(errors='replace').splitlines()
     passed = 'THREAD TEST PASSED'
-    assert lines.count(passed) == 2, lines
-    assert lines.index(passed) < lines.index(retired) < len(lines) - 2, lines
-    assert lines[-2:] == [passed, 'fox> '], lines
+    count = lines.count(passed)
+    assert count == 2, f'threads-test: expected two pass lines, got {count}'
+    assert retired in lines and lines.index(passed) < lines.index(retired) < len(lines) - 2, 'threads-test: retirement checkpoint out of order'
+    assert lines[-2:] == [passed, 'fox> '], 'threads-test: missing final Root pass/prompt'
 
 
 def run(cpu_counts=(1,2), *, pit_fallback=False):
@@ -110,7 +113,9 @@ def run(cpu_counts=(1,2), *, pit_fallback=False):
                             'cpu-budget 1 2 extra','cpu-budget 1x','cpu-budget "unterminated']:
                 vm.command(command,'cpu-budget: failed code=1')
             vm.command('cpu-budget 2147483647','cpu-budget: failed code=16')
-            for _ in range(2):check_thread_probe(vm)
+            for round_no in (1, 2):
+                print(f'{label}: threads-test round {round_no}/2', flush=True)
+                check_thread_probe(vm)
             vm.command('threads 1','threads: pid=1 limit=8 used=1')
             vm.command('run hello.sfk','sfexec: exit 0')
             vm.command('echo','echo: ping')
@@ -121,9 +126,21 @@ def run(cpu_counts=(1,2), *, pit_fallback=False):
             assert disk.read_bytes()==source,'SMP/thread control changed persistent bytes'
             clean=True
         finally:
-            listener.close()
-            if qmp:qmp.close()
-            if vm:vm.close(clean)
+            # clean becomes true only after all gates pass. Always attempt all
+            # closes; a secondary cleanup error must not replace the first failure.
+            cleanup_error = None
+            for part, resource, args in (('listener', listener, ()), ('qmp', qmp, ()), ('vm', vm, (clean,))):
+                if resource is None:
+                    continue
+                try:
+                    resource.close(*args)
+                except Exception as err:
+                    if clean and cleanup_error is None:
+                        cleanup_error = err
+                    else:
+                        print(f'{label}: secondary {part} cleanup error: {type(err).__name__}', file=sys.stderr)
+            if cleanup_error is not None:
+                raise cleanup_error
         boots.append({'requested_vcpus':smp,'online_cpus':int(count[1]),'online_aps':aps,
                       'ioapic_vector':int(irq[1],16) if irq else None,
                       'timer':mode,'period':period,'lapic_delta':delta,'tick_delta':after[0]-before[0],

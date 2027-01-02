@@ -1,9 +1,11 @@
 """R8：flake 隔离清单与 QEMU 确定性参数。"""
 import datetime
 import os
+import queue
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -47,6 +49,54 @@ class FlakePolicy(unittest.TestCase):
         self.assertFalse(flake.gate_failure(overdue))
         self.assertTrue(flake.gate_failure(overdue, True))
         self.assertFalse(flake.gate_failure([], True))
+
+
+class GuestFailureEvidence(unittest.TestCase):
+    @staticmethod
+    def serial(*chunks):
+        vm = VM.__new__(VM)
+        vm.name = 'smp-thread-8'
+        vm.output = bytearray()
+        vm.process = SimpleNamespace(poll=lambda: None)
+        vm.queue = queue.Queue()
+        for chunk in chunks:
+            vm.queue.put(chunk)
+        return vm
+
+    def test_split_assertion_preserves_first_line_and_thread_exit(self):
+        data = b'not evidence\r\nthread probe: exit=21\r\n[FAIL] lost worker\r\n[PANIC] later\n'
+        vm = self.serial(*(bytes([b]) for b in data))
+        with self.assertRaisesRegex(RuntimeError, r'\[FAIL\] lost worker') as caught:
+            vm.expect('retired')
+        message = str(caught.exception)
+        self.assertIn('thread probe: exit=21', message)
+        self.assertNotIn('not evidence', message)
+        self.assertNotIn('later', message)
+        self.assertFalse(vm.queue.empty())
+
+    def test_failure_in_same_chunk_as_expected_marker_wins(self):
+        for marker in (b'[FAIL]', b'[PANIC]', b'[EFISTUB] rejected'):
+            with self.subTest(marker=marker):
+                vm = self.serial(b'OK\n' + marker + b' abort\nhidden\n')
+                with self.assertRaises(RuntimeError) as caught:
+                    vm.expect('OK')
+                self.assertIn(marker.decode() + ' abort', str(caught.exception))
+                self.assertNotIn('hidden', str(caught.exception))
+
+    def test_unterminated_failure_is_bounded(self):
+        vm = self.serial(b'[FAIL] ' + b'x' * 1000)
+        with self.assertRaisesRegex(RuntimeError, 'byte limit') as caught:
+            vm.expect('OK')
+        self.assertLessEqual(str(caught.exception).count('x'), 240)
+        vm = self.serial(b'[PANIC] stopped')
+        with self.assertRaisesRegex(RuntimeError, 'no line ending'):
+            vm.expect('OK', timeout=.05)
+
+    def test_previous_success_does_not_satisfy_new_request(self):
+        vm = self.serial(b'new OK')
+        vm.output.extend(b'old OK')
+        vm.expect('OK', start=len(vm.output))
+        self.assertEqual(vm.output, b'old OKnew OK')
 
 
 class QemuDeterminism(unittest.TestCase):

@@ -179,6 +179,11 @@ long sf_main(const SfBootArgs*a,size_t bytes){
  sf_log("CAP TREE APP PASSED\n");return 0;
 #elif ROLE == 18
 #if SF_BOOT_SELFTEST
+ if(a->argc==1&&!strcmp(sf_argument(a,bytes,0),"--threads-test-gate")){
+  SfMessage go;long from=sf_recv(a->service,&go,sf_deadline(9000));
+  if(from<0)return from;
+  if(from!=1||go.h.opcode!=OP_ECHO||go.h.request_id!=1||go.h.cap_count||go.length||go.status)return SF_BAD_FORMAT;
+ }
  if(a->argc==1&&!strcmp(sf_argument(a,bytes,0),"capacity-probe"))return thread_capacity_probe(a);
  if(a->argc==1&&!strcmp(sf_argument(a,bytes,0),"spawn-grant-probe"))return spawn_grant_probe(a);
  if(a->argc==1&&!strcmp(sf_argument(a,bytes,0),"spawn-grant-child")){
