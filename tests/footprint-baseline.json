@@ -31,10 +31,10 @@
    "declared_bytes": 131072
   },
   "sf-init.sfmod": {
-   "file_bytes": 1418040,
-   "code_bytes": 297056,
-   "resident_bytes": 1647987,
-   "resident_pages": 403,
+   "file_bytes": 1422136,
+   "code_bytes": 301856,
+   "resident_bytes": 1653059,
+   "resident_pages": 404,
    "declared_bytes": 2097152
   },
   "sf-libsf.sfmod": {
@@ -103,7 +103,7 @@
  },
  "init": {
   "file": "sf-init.sfmod",
-  "image_bytes": 1647987,
+  "image_bytes": 1653059,
   "declared_bytes": 2097152
  }
 }

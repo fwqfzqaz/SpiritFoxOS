@@ -125,6 +125,7 @@ threads 1 4          # 设置上限
 cpu-budget 1         # 查询 CPU 预算
 cpu-budget 1 60      # 设置窗口内 tick 上限
 threads-test         # 创建/回收线程并检查配额与预算
+smpbench 2           # K1.7 多核基准：用户态对照/系统调用/IPC 往返/上下文切换/TLB 定向失效
 ```
 
 `priority` 命令保持原有语义。没有新增 wire 结构：线程请求复用既有系统调用编号 26–28，`SfThreadRequest` 为 40 字节（size/flags/entry/argument/tls/clear_tid），前 24 字节与旧布局一致，旧调用方仍可按 `size=24` 使用；ABI 快照只追加。
@@ -144,8 +145,31 @@ DHCP、ARP、ICMP、UDP 和 TCP。可用以下命令复测。
 
 ```text
 python tests/qemu/qemu_smp_test.py --cpus 4 8 --report build/smp-matrix-results.json
+python tests/qemu/qemu_smp_bench_test.py --cpus 1 2 4 --report build/smp-bench.json
 python tests/qemu/qemu_net_test.py --disk --cpus 8
 ```
+
+### 多核基准（K1.7）
+
+`smpbench <level>` 在 PID1 内起工作线程跑五个相位，一行一个指标（`ops` / `ns` /
+`ns_per_op` / `ops_per_s`），字段含义与判定口径见 `tests/qemu/qemu_smp_bench_test.py`：
+
+| 相位 | 负载 | 度量对象 |
+| --- | --- | --- |
+| `spin` | 纯用户态循环，每 4096 次读一次 TSC | 对照行：该机器上的 vCPU 到底能不能并行 |
+| `syscall` | `SYS_TICKS` 往返，每 256 次核对一次窗口 | 内核入口 + 全局锁 + 返回的固定成本 |
+| `ipc` | 一对线程两个端点，请求/应答各一个 | 点对点直投（发送方阻塞接收、接收方回发） |
+| `cswitch` | 一对线程 futex 0/1 握手 | 每次交接一次阻塞唤醒 |
+| `tlb` | 反复建/拆一页 | 拆映射对本进程其它运行核的定向失效代价 |
+
+每个线程用自己的 TSC 划 400 ms 窗口，主线程按滴答小睡等收尾，因此 1 核上也不会
+出现"忙等把被测量线程挤掉"的失真；IPC 与上下文切换用绝对截止时间退出，稳态里
+不为收尾多打系统调用。实测（2 宿主核、256 MiB、TCG）：`spin` 1→2 vCPU 1.97×，
+说明 vCPU 真的并行；`syscall` 88.3k→66.6k/s、`ipc` 5285→3560/s、`cswitch` 8.3k→8.6k/s
+基本不涨，4 vCPU 时分别降到 23.0k/s、2420/s、4160/s；`tlb` 单次拆映射 124/146/325 µs
+（目标核 0/1/3，随核数上升，符合"每多一个核多一次定向 IPI"）。结论：**加核无收益的
+根因是系统调用快路径仍持全局 ticket lock**，加核只增加争用；这属于 K1 未完成项，
+见 ROADMAP 的 K1.8。
 
 本次 QEMU 的 max CPU 对象报告 `x2apic=true`。MADT 解析保留 type 9 的完整 32 位 APIC ID，
 并在串口报告有效记录数。宿主 11 项断言覆盖 RSDT、XSDT、重复和禁用记录、表长度与校验和。

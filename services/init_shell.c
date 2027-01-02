@@ -293,7 +293,7 @@ static void help_text(void){
  sf_log("help | login <user> [password] | logout | whoami | users | sessions | ls [path] | cat <path> | write <path> <text> | truncate <path> <bytes> | stat <path> | rm <path> | mkdir <path> | rmdir <path> | mv <from> <to>\n");
  sf_log("run <app or installed> [args] | runat <read-only-dir> <app> [args] | runw <writable-dir> <app> [args]\nrunenv [NAME=VALUE ...] -- <app> [args] | runenvat <dir> [NAME=VALUE ...] -- <app> [args]\n");
  sf_log("Administrator only: priority <pid> [0..3] | cap-limit <pid> [0..32] | page-limit <pid> [0..4096] | threads <pid> [1..8] | cpu-budget <pid> [0..100] | trust | revoke-key /disk/pkg\n");
- sf_log("install /disk/bin/app.sfk | persist | namespace-status | namespace-crash | namespace-recover | stop echo | start echo | echo-status | mkfs /disk | mount /disk | unmount /disk | stop disk | start disk | gui | guit <read-only-dir> <app> [args] | gfxbench | capacity | capacity-stress [count] | input-mon [1..32] | bench | shutdown\n");
+ sf_log("install /disk/bin/app.sfk | persist | namespace-status | namespace-crash | namespace-recover | stop echo | start echo | echo-status | mkfs /disk | mount /disk | unmount /disk | stop disk | start disk | gui | guit <read-only-dir> <app> [args] | gfxbench | capacity | capacity-stress [count] | input-mon [1..32] | bench | smpbench [1..8] | shutdown\n");
  sf_log("ifconfig | dhcp | ping <ip> | udp <ip> <port> <text> | tcp <ip> <port> <text> | netbench <ip> <port> [count] [bytes] | netrxbench <local_port> <host_port> [count] [ticks] | open <ip> <port> | send <handle> <text> | recv <handle> | close <handle> | conns | stop native | start native | native-status\n");
 #if SF_BOOT_SELFTEST
  sf_log("Test build only: selftest | ipc-stats-test | priority-test | threads-test | thread-capacity-test | spawn-grant-test | page-quota-test | cap-limit-test | ipc-cancel-test | ipc-revocation-test | ipc-branch-test | channel-test | echo-channel-test | echo-capacity-test | native-capacity-test | native-drain-test | cpu-state-test | file-peer-test | dma-test write|read | disk-crash | namespace-recovery-test | persist-* | echo-crash | echo-hang | echo-bad-reply | echo-bad-op | native-crash | native-hang | native-bad-reply | native-bad-op\n");
@@ -541,6 +541,8 @@ void command(char*line){
  else if(!strcmp(line,"guit")||!memcmp(line,"guit ",5)){guit_line(line+4);}
  else if(!strcmp(line,"gfxbench")){gfx_bench_line();}
  else if(!strcmp(line,"bench")){ipc_bench();}
+ else if(!strcmp(line,"smpbench")){smp_bench_line(0);}
+ else if(!memcmp(line,"smpbench ",9)){smp_bench_line(line+9);}
  else if(!strcmp(line,"shutdown")){sf_log("SHUTDOWN OK\n");sf_sys(SYS_SHUTDOWN,0,0,0);}
  else if(!strcmp(line,"date"))date_line();
  else if(!strcmp(line,"uptime"))uptime_line();

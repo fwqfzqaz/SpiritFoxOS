@@ -2012,6 +2012,13 @@
         "args": []
       },
       {
+        "name": "qemu_smp_bench_test",
+        "kind": "qemu",
+        "group": "system",
+        "script": "tests/qemu/qemu_smp_bench_test.py",
+        "args": []
+      },
+      {
         "name": "qemu_security_test",
         "kind": "qemu",
         "group": "system",

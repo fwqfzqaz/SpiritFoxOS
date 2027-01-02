@@ -130,14 +130,14 @@ SpiritFoxOS 已经是一个**能启动、能隔离、能运行 ring 3 模块与�
 | 内核 data | 108 B |
 | 内核 BSS | 30605204 B |
 | 内核映射合计 | 30694684 B |
-| `sf-init` 映像 / 清单声明 | 1647987 B / 2097152 B |
+| `sf-init` 映像 / 清单声明 | 1653059 B / 2097152 B |
 
 | 模块 | 代码段 | 常驻页 |
 | --- | --- | --- |
 | `sf-ahci.sfmod` | 4974 B | 3 |
 | `sf-fs.sfmod` | 86247 B | 177 |
 | `sf-gui-probe.sfmod` | 947 B | 1 |
-| `sf-init.sfmod` | 297056 B | 403 |
+| `sf-init.sfmod` | 301856 B | 404 |
 | `sf-libsf.sfmod` | 19923 B | 7 |
 | `sf-native.sfmod` | 39072 B | 12 |
 | `sf-nvme.sfmod` | 4644 B | 4 |
@@ -153,6 +153,11 @@ SpiritFoxOS 已经是一个**能启动、能隔离、能运行 ring 3 模块与�
 | --- | --- | --- |
 | 宿主 IPC 往返 | 1.34 µs/round（约 74.9 万 round/s） | 200k 次，4168 B 消息，`tests/limits-baseline.json`（E1） |
 | guest 内 IPC 往返 | 373.3 µs/round | 256 MiB / q35 / 2 核 TCG，含系统调用、调度与跨 vCPU 唤醒（E2） |
+| 多核基准 spin（对照行） | 1/2/4 vCPU：3.66×10⁸ / 7.19×10⁸ / 7.14×10⁸ 次/s | `smpbench`，`tests/limits-baseline.json` 的 `smp` 段（E2） |
+| 多核基准 syscall | 1/2/4 vCPU：88.3k / 66.6k / 23.0k 次/s | 同上；不随核数增长，根因是内核入口全局锁（K1.8） |
+| 多核基准 IPC 往返 | 1/2/4 vCPU：5285 / 3560 / 2420 轮/s | 同上 |
+| 多核基准上下文切换 | 1/2/4 vCPU：8.32k / 8.64k / 4.16k 次/s | 同上 |
+| 多核基准 TLB 定向失效 | 1/2/4 vCPU：124 / 146 / 325 µs 每次（目标核 0/1/3） | 同上；随目标核数上升，符合"每核一次定向 IPI" |
 | 加电到系统就绪 | 5.49 s | 同上（E2，2026-11-28 记录） |
 | 256 MiB guest 页池 | 约 193 MiB | `qemu_capacity_test`（E1） |
 | 4 GiB guest 可管理内存 | 约 4022 MiB | `four_gib_guest_boot`，2 核，CR3 > 4 GiB（E1） |
@@ -188,6 +193,7 @@ SpiritFoxOS 已经是一个**能启动、能隔离、能运行 ring 3 模块与�
 
 ## 8. 变更记录
 
+- **2027-01-02（K1.7 多核基准）**：新增 `smpbench <level>` 命令行与 `tests/qemu/qemu_smp_bench_test.py`，五个相位（纯用户态对照、系统调用、IPC 往返、futex 上下文切换、建/拆页触发的 TLB 定向失效）全部在 PID1 内跑，每线程自划 400 ms TSC 窗口、主线程按滴答小睡收尾，1 核上不会被忙等挤掉。实测 1/2/4 vCPU：对照行 3.66/7.19/7.14×10⁸ 次/s（1→2 为 1.97×，vCPU 真并行），系统调用 88.3k/66.6k/23.0k 次/s、IPC 5285/3560/2420 轮/s、上下文切换 8.32k/8.64k/4.16k 次/s（不随核数增长，4 核回退），TLB 单次拆映射 124/146/325 µs（目标核 0/1/3，随核数上升）。数据入库 `tests/limits-baseline.json` 的 `smp` 段；E2 为 `qemu_smp_bench_test --cpus 1 2 4` 通过（趋势断言 + 关机 + 磁盘字节不变）。结论：加核无收益的根因仍是内核入口全局锁，队列新增 K1.8。
 - **2027-01-02（K1.6 位图调度选择）**：每 CPU 运行队列改成按有效优先级分级的位图（0–3 级 + 不可选择级），选择从最高级往下取第一个非空位图、级内按槽位环轮转，代价固定为 (SF_PRIORITY_MAX+1)×RQ_WORDS 次字检查，与就绪线程数无关（宿主实测 2 与 64 个就绪线程同为 33 次字检查）。老化晋升改为 16 槽期限环逐滴答推进（一次就绪最多 3 次、跨度 ≤12 滴答），摊还 O(1)；到期槽逐位比对位图级别与当前滴答算出的级别，提前命中不会降级。被换出任务重新入队、`SYS_TASK_PRIORITY`/`SYS_TASK_CPU_BUDGET` 变更与预算窗口重置分别走 `rq_place`/`sched_relevel`/`rq_readmit`，保持位图与字段一致。E1 `test_scheduler` 3,739,900 项断言（含 200,000 次调度与 Rust 参照实现 `sf_sched_pick` 逐步一致、选取代价恒定、老化准时、预算耗尽与窗口回归），`./fox test --host-only` 140 项全绿；E2 `qemu_smp_test --cpus 1 2 4` 通过。
 - **2027-01-02（K1.4 调度锁）**：新增等级 3 的 `sched_lock`，只落在 `rq_push`/`rq_pull` 两个最底层入队/出队写入上，每 CPU 队列位图与计数由它独占；上层只组合这两个原语，不会同级重入；候选扫描是无锁读取，容忍并发入队。任务表与 `schedule()` 本身仍归内核锁。至此 4.1 列出的五个子系统（外加时钟）都已各用独立锁。
 - **2027-01-02（K1.4 IPC 锁）**：新增等级 2 的 `ipc_lock`，端点环、随附能力锚点与累计字节数由它独占；`ipc_syscall`/`ipc_cleanup`/`ipc_deadlines`/`ipc_grant`/`ipc_stats_snapshot` 在入口取放锁，静态辅助函数假定已在锁内；持锁期间允许调调度（阻塞/唤醒）与输出。E2 `qemu_echo_channel_test`、`qemu_ipc_stats_test` 均通过。

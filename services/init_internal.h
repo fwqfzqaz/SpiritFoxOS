@@ -154,6 +154,8 @@ long console_read_app(void*,size_t);
 int ipc_stats_read(SfIpcStats*s);
 int ipc_copy_increased(uint64_t before,uint64_t after);
 void capacity_idle_image(void);
+/* K1.7 多核基准：系统调用、IPC 往返、上下文切换与 TLB 定向失效。 */
+void smp_bench_line(const char*arg);
 void prompt(void);
 void login_attempt(const char*name,const char*password);
 void command(char*line);

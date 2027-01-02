@@ -459,7 +459,7 @@ def main(policy_path=None):
     # sf-init：argparse.c/net_proto.c/sha256.c 已迁入 rust/sfcore，由 link_elf 追加链接。
     boot_selftest = '-DSF_BOOT_SELFTEST=' + ('1' if os.environ.get('SPIRITFOX_BOOT_SELFTEST') == '1' else '0')
     # 启动自检独立编译单元：只有测试构建才加入源列表，产品镜像不含其代码。
-    init_sources = ['services/init.c', 'services/init_boot.c', 'services/init_launch.c', 'services/init_service.c', 'services/init_shell.c', 'services/init_surface.c', 'services/init_net.c', 'services/init_time.c', 'services/init_projection.c']
+    init_sources = ['services/init.c', 'services/init_boot.c', 'services/init_launch.c', 'services/init_service.c', 'services/init_shell.c', 'services/init_surface.c', 'services/init_net.c', 'services/init_time.c', 'services/init_projection.c', 'services/init_bench.c']
     if os.environ.get('SPIRITFOX_BOOT_SELFTEST') == '1':
         # Only the diagnostic Root needs to resolve the candidate's read view.
         init_sources.extend(['services/init_selftest.c', 'services/persist_volume.c',

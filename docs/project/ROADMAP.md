@@ -34,7 +34,7 @@
 - **K0.2 冻结清单生效**：DONE——第 3 节与 README「已知限制」、STATUS 第 6 节三处冻结范围一致；新需求先按第 3、6 节判定。
 - **K0.3 基线复核**：DONE——第 2 节 16 项生成事实与 `limits_probe` 逐项一致，`./fox lint docs`（23 个文档与事实块）通过，K0 收口（D1）。
 
-K0 已 `DONE`。**K1.1 每 CPU 运行队列**、**K1.2 每 CPU LAPIC 定时器**、**K1.3 定向 IPI**、**K1.5 x2APIC/IRQ 亲和** 与 **K1.6 位图调度选择** 已 `DONE`；**K1.4 拆锁**为 `DOING`（六把独立锁与锁序断言均已落地，仅剩 8 核验收受本机限制，见 4.1），下一步是 K1.7 多核基准。
+K0 已 `DONE`。**K1.1 每 CPU 运行队列**、**K1.2 每 CPU LAPIC 定时器**、**K1.3 定向 IPI**、**K1.5 x2APIC/IRQ 亲和**、**K1.6 位图调度选择** 与 **K1.7 多核基准** 已 `DONE`；**K1.4 拆锁**为 `DOING`（六把独立锁与锁序断言均已落地，仅剩 8 核验收受本机限制，见 4.1）。K1.7 的基准量出"加核无收益"的根因仍是内核入口的全局锁，因此队列新增 **K1.8 系统调用快路径去全局锁**（TODO），它是 K1 退出条件"系统调用快路径不持全局锁"的最后一个工作项。
 
 ## 1. 为什么重构：三条结构性赤字
 
@@ -95,14 +95,14 @@ K0 已 `DONE`。**K1.1 每 CPU 运行队列**、**K1.2 每 CPU LAPIC 定时器**
 | 内核 data | 108 B |
 | 内核 BSS | 30605204 B |
 | 内核映射合计 | 30694684 B |
-| `sf-init` 映像 / 清单声明 | 1647987 B / 2097152 B |
+| `sf-init` 映像 / 清单声明 | 1653059 B / 2097152 B |
 
 | 模块 | 代码段 | 常驻页 |
 | --- | --- | --- |
 | `sf-ahci.sfmod` | 4974 B | 3 |
 | `sf-fs.sfmod` | 86247 B | 177 |
 | `sf-gui-probe.sfmod` | 947 B | 1 |
-| `sf-init.sfmod` | 297056 B | 403 |
+| `sf-init.sfmod` | 301856 B | 404 |
 | `sf-libsf.sfmod` | 19923 B | 7 |
 | `sf-native.sfmod` | 39072 B | 12 |
 | `sf-nvme.sfmod` | 4644 B | 4 |
@@ -142,7 +142,7 @@ K0 已 `DONE`。**K1.1 每 CPU 运行队列**、**K1.2 每 CPU LAPIC 定时器**
 **目标参数**
 
 - 结构门槛：每 CPU 独立运行队列、本地定时器、定向 IPI；系统调用快路径不持全局锁；锁按子系统拆分并定义锁序；选择下一个线程不随线程总数线性变慢。
-- 8 vCPU 下同一基准随核数单调增长（TCG 只看趋势，作为 E1/E2 回归）。
+- 8 vCPU 下同一基准随核数单调增长（TCG 只看趋势，作为 E1/E2 回归）。K1.7 已量出当前天花板：用户态对照行随核数增长（1→2 vCPU 1.97×），系统调用/IPC/上下文切换三项不增长，4 vCPU 反而回退——根因是内核入口的全局锁（K1.8）。
 - **E3 发布门**：真机 8 核同一基准吞吐 ≥ 6× 单核，1.0 发布时验收；K1/K7 均不要求。
 - AP 由本地定时器驱动抢占，BSP PIT 降为 fallback；重调度与 TLB 失效使用定向 IPI，不再无条件广播。
 - 8 核启动、压力、反复启动与 soak 用例通过。
@@ -155,9 +155,10 @@ K0 已 `DONE`。**K1.1 每 CPU 运行队列**、**K1.2 每 CPU LAPIC 定时器**
 - [ ] K1.4 拆锁：调度、内存、IPC、SHM、设备各用独立锁；写入锁序文档并加断言。DOING（实现全部落地，仅剩 8 vCPU 验收受本机限制）——锁序框架与六把独立锁已落地：`KernelLock` 增加 `rank`，`lock_spin/lock_unspin` 用每 CPU 持锁等级位图强制"新等级严格大于已持等级"，乱序或同等级重入在入队前 `panic("lock order violation")`，断言在宿主与真机构建都编译进来；等级 2 的 `page_lock` 独占帧位图、属主、游标、空闲计数与每进程页计数（`page_alloc`/`page_free_phys`/`pages_free`/`space_unmap_range`/`page_pool_free`），是叶子锁、组合路径不嵌套；等级 3 的控制台锁独占串口输入/输出、framebuffer 与启动日志行缓冲，取锁前后保存/恢复 IF，panic 路径置 `console_panic` 跳过加锁以免持锁核失效卡死输出；串口输入中断（`0x24`）与 PID1 的 `SYS_CONSOLE_READ` 改在中断分发入口直接返回，不取全局锁，关机前打印 `[CONS] fast irq=… read=…`；`enter_idle` 改经 `idle_entry` 走 C 路径释放全局锁，保证位图同步清除。锁序表与剩余待拆子系统见 [SCHEDULING.md](../architecture/SCHEDULING.md) 的"锁与锁序"。E1 `test_lock_order` 覆盖判定规则、1→2→3 正常嵌套、乱序/同等级重入/等级不符的拒绝与按 CPU 记账，`./fox test --host-only` 139 项全绿；E2 `qemu_smp_test --cpus 1 2 4` 通过（AP 上线、每核本地定时器、定向 IPI 与 `broadcast=0`、控制台快路径计数非零、线程与 CPU 预算用例、磁盘字节不变）：1/2/4 vCPU 的串口输入中断 562/562/562 次、`SYS_CONSOLE_READ` 694/694/692 次全部走不持全局锁的快路径，同期定向抢占 0/79/104、定向 TLB 失效 0/60/165、广播恒为 0；另跑 `qemu_page_quota_test` 通过（限额回滚、精确降额、子进程回收与页复用）。后续又拆出四把锁：等级 2 的 `ipc_lock`（端点环、随附能力锚点、累计字节数；`ipc_syscall`/`ipc_cleanup`/`ipc_deadlines`/`ipc_grant`/`ipc_stats_snapshot` 入口取放）、`shm_lock`（共享内存槽位/授权/映射）、`device_lock`（设备槽位、IRQ 置位、DMA 金丝雀、隔离标志与 PCI CF8/CFC 端口对，VT-d 授权同锁覆盖）、`clock_lock`（墙钟锚点与 FADT，顺带串行化 CMOS 索引/数据端口对），以及等级 3 的 `sched_lock`（只落在 `rq_push`/`rq_pull` 两个最底层入队/出队写入，上层只组合、不重入）。锁序表最终为 内核锁(1) → 子系统锁(2) → 调度队列锁(3) → 页池锁(4) → 控制台锁(5)，`test_lock_order` 覆盖五级全序与同级重入/互套/回取外层锁的拒绝。E2 逐片实测：`qemu_gui_test`（SHM）、`qemu_platform_test`（时钟）、`qemu_hardware_test` ahci/nvme/nvme4k（设备）、`qemu_echo_channel_test` 与 `qemu_ipc_stats_test`（IPC）、`qemu_smp_test --cpus 1 2 4`（调度队列，每核定时器与定向 IPI 仍全绿）。剩余：任务表状态迁移、PTE 遍历与 `schedule()` 本身仍归内核锁（下一阶段方向），以及 4.1 的 8 核验收条件受本机 2 宿主核限制。
 - [x] K1.5 x2APIC 探测与启用；IRQ 亲和。DONE（x2APIC 的真实启用受本机限制，见下）——启动时用 CPUID.01H:ECX[21] 探测 x2APIC，置 `IA32_APIC_BASE[10]` 后 `lapic_read/lapic_write` 整体改走 MSR `0x800+reg/16`，IPI 改写成单个 64 位 MSR `0x830`（目的 APIC ID 在高 32 位），APIC ID 从只读 MSR `0x802` 取完整 32 位；硬件不接受 bit 10 时立即回退 xAPIC MMIO 并在串口报告 `[APIC] x2apic=on|off`。x2APIC 模式下 MADT 优先使用 type 9 的 32 位 APIC ID 拉起 AP。中断亲和按 IOAPIC RTE 的物理目的字段实现：GSI 9..23（PS/2 的 GSI12 除外）在多核时全部落到 AP 上轮转，BSP 只保留 PIT 兜底时钟、串口输入与 8259 级联；APIC ID 超过 8 位或目标核离线时退回 BSP。关机前打印 `[IRQ] ioapic irq cpu=… count=…`，用于区分"RTE 被写成目标值"和"中断真的投递到该核"。E1 `test_apic` 覆盖全部在用的寄存器 MSR 映射、段边界与 ICR 打包；`./fox test --host-only` 140 项全绿。E2 `qemu_smp_test --cpus 1 2 4` 通过（每核本地定时器、定向 IPI、`broadcast=0`、控制台快路径与线程/预算用例，且 1 核无亲和行、多核每条 PCI PIRQ 都指向 AP）；`qemu_net_test --cpus 2` 通过，GSI 11 亲和到 CPU1 后 21 次 IOAPIC 设备中断全部计在 `cpu=0x1`、BSP 计数为 0。限制：本机 QEMU 8.2 TCG 明确不实现 x2APIC（`-cpu max,+x2apic` 只报 `TCG doesn't support requested feature: CPUID.01H:ECX.x2apic [bit 21]`，无 `/dev/kvm`），因此 MSR 访问路径只完成编码与回退验证，真实启用需在 KVM 或真机上复测。
 - [x] K1.6 调度选择改为位图/树，去掉全表扫描。DONE——每 CPU 运行队列改为按有效优先级（0–3）分级的 1024 位位图，外加一级收容"当前不可选择"的线程（CPU 预算耗尽或级别越界）。选下一个线程从最高级往下取第一个非空位图，级内按槽位环从上次运行的任务之后轮转，代价固定为 (SF_PRIORITY_MAX+1)×RQ_WORDS 次字检查，与就绪线程数无关（宿主实测 2 个与 64 个就绪线程都是 33 次字检查）。老化晋升不再每次重算分数：晋升期限按滴答挂进 16 槽环（一次就绪最多 3 次、跨度 ≤12 滴答），每滴答只处理到期槽，摊还 O(1)；到期槽逐位比对"位图里的级别"与"按当前滴答算出的级别"，提前命中的桶因此不会把线程降级，字段被绕过调度接口改动也能自愈。被换出的任务重新入队、优先级/预算变更、预算窗口重置分别走 rq_place/sched_relevel/rq_readmit，保证位图级别与任务字段一致。E1 `test_scheduler` 3,739,900 项断言：其中 200,000 次调度逐步与 Rust 参照实现 sf_sched_pick 的期望选择一致（保留该函数作为对照基准）、2 与 64 个就绪线程的选取代价相同、老化在期限滴答准时晋升、预算耗尽落进不可选级且窗口重置后自动回归、方向/迁移/亲和/坏返回帧等原有用例保持；`./fox test --host-only` 140 项全绿。E2 `qemu_smp_test --cpus 1 2 4` 通过。
-- [ ] K1.7 多核基准：syscall、IPC 往返、context switch、TLB shootdown 延迟。
+- [x] K1.7 多核基准：syscall、IPC 往返、context switch、TLB shootdown 延迟。DONE（基准与数据落地，趋势结论见 K1.8）——`smpbench <level>` 在 PID1 内起工作线程跑五个相位：纯用户态循环对照、`SYS_TICKS` 往返、双端点请求/应答、futex 握手、建/拆一页触发定向 TLB 失效；每个线程用自己的 TSC 划 400 ms 窗口，主线程按滴答小睡等收尾（1 核上不会被忙等挤掉），IPC 与切换用绝对截止时间退出，稳态里不为收尾多打系统调用。E1 实测数据入库 `tests/limits-baseline.json` 的 `smp` 段（`python3 tests/qemu/qemu_smp_bench_test.py --cpus 1 2 4 --write-baseline tests/limits-baseline.json` 可复现）；E2 新增 `qemu_smp_bench_test`（1/2 vCPU：对照行随核数增长、TLB 单次代价随目标核数不减、其余指标有下限，关机与磁盘字节不变）。实测结论：用户态对照 1→2 vCPU 1.97×（vCPU 确实并行），系统调用 88.3k→66.6k/s、IPC 5285→3560/s、上下文切换 8.3k→8.6k/s 不涨，4 vCPU 分别降到 23.0k/s、2420/s、4160/s；TLB 单次拆映射 124/146/325 µs（目标核 0/1/3）。即"加核无收益"的根因是系统调用快路径仍持全局锁。
+- [ ] K1.8 系统调用快路径去全局锁：把内核锁从"每个系统调用入口必取"降为"只在真正共享的内核状态上取子系统锁"——`SYS_TICKS`/`SYS_YIELD` 这类不改共享状态的调用完全不取全局锁，任务表迁移与 `schedule()` 再拆细（前置：K1.4 的锁序框架、K1.7 的基准与基线）。目标参数：同一 `smpbench` 在 1→2 vCPU 上系统调用、IPC 往返、上下文切换三项吞吐都 ≥ 1.5×（当前 0.75×/0.67×/1.04×）；4 vCPU 不再回退。完成定义：上述趋势成立，`qemu_smp_test` 与 `qemu_smp_bench_test` 全绿，锁序断言仍然开启；8 vCPU 与真机 6× 仍归 K1 的验收门槛。
 
-**完成定义**：8 核 QEMU 下启动、压力与 72 次反复启动无死锁；`qemu_smp_test` 覆盖 8 核；K1.7 的同一基准随核数单调增长；锁序断言在测试构建开启。真机 6× 吞吐是 1.0 发布门，K1/K7 均不要求。
+**完成定义**：8 核 QEMU 下启动、压力与 72 次反复启动无死锁；`qemu_smp_test` 覆盖 8 核；K1.7 的同一基准随核数单调增长；锁序断言在测试构建开启。真机 6× 吞吐是 1.0 发布门，K1/K7 均不要求。K1.7 已量出当前天花板：用户态对照行能随核数增长，系统调用/IPC/切换三项不能——根因是内核入口的全局锁，由 K1.8 关闭。
 
 **证据**：E1 基准数据入库 `tests/limits-baseline.json`，E2 `qemu_smp` / `qemu_capacity` 通过；E3 真机 6× 在 1.0 发布门补录。
 
@@ -337,7 +338,8 @@ K0 已 `DONE`。**K1.1 每 CPU 运行队列**、**K1.2 每 CPU LAPIC 定时器**
 | K1.4 拆锁与锁序 | DOING | E1+E2 | 2027-01-02 | 五个子系统（调度队列/页池/IPC/SHM/设备）+ 时钟已各用独立锁，锁序断言与 `test_lock_order` 五级全序齐备；仅剩 8 vCPU 验收（本机 2 宿主核跑不完启动自检，HEAD 基线同样失败） |
 | K1.5 x2APIC 与 IRQ 亲和 | DONE | E1+E2 | 2027-01-02 | `test_apic`（E1：MSR 映射与 ICR 打包）；`qemu_smp_test --cpus 1 2 4`（E2：`[APIC] x2apic=off` 回退与多核 PIRQ 亲和）；`qemu_net_test --cpus 2`（E2：IOAPIC 投递落在 AP，本机 TCG 无 x2APIC，MSR 路径待 KVM/真机复测） |
 | K1.6 调度结构 | DONE | E1+E2 | 2027-01-02 | 分级位图选择与老化期限环（E1：`test_scheduler` 200,000 次调度与参照策略一致、选取代价与线程数无关）；`qemu_smp_test --cpus 1 2 4`（E2） |
-| K1.7 多核基准 | TODO | — | — | — |
+| K1.7 多核基准 | DONE | E1+E2 | 2027-01-02 | `smpbench` 五相位（用户态对照/系统调用/IPC/切换/TLB）；数据入库 `tests/limits-baseline.json` 的 `smp` 段（E1），新增 `qemu_smp_bench_test --cpus 1 2 4` 通过（E2）；实测出"内核入口全局锁"天花板，转 K1.8 |
+| K1.8 内核入口去全局锁 | TODO | — | — | — |
 | K2.1–K2.7 | TODO | — | — | — |
 | K3.1–K3.8 | TODO | — | — | — |
 | K4.1–K4.6 | TODO | — | — | — |
@@ -403,6 +405,8 @@ K1.1 → K2.1 → K2.2 → [新任务：按 CPU 页错误统计] → K2.3
 历史细节见 [PROGRESS.md](PROGRESS.md)。
 
 ## 9. 变更记录
+
+- **2027-01-02（K1.7 多核基准）**：新增 `smpbench <level>` 命令行与 `tests/qemu/qemu_smp_bench_test.py`。五个相位全部在 PID1 内起工作线程：`spin`（纯用户态循环，对照行）、`syscall`（`SYS_TICKS` 往返）、`ipc`（一对线程两个端点做请求/应答）、`cswitch`（futex 0/1 握手）、`tlb`（反复建/拆一页，拆映射按 `task_cpu_mask` 对其它运行核发定向失效）。每个线程用自己的 TSC 划 400 ms 窗口、每 256/4096 次才读一次时间，主线程按滴答小睡收尾，1 核上不会被忙等挤掉；阻塞相位用绝对截止时间退出，稳态不为收尾多打系统调用。实测（2 宿主核、256 MiB、TCG）：`spin` 1→2 vCPU 1.97×，`syscall` 88.3k→66.6k/s、`ipc` 5285→3560/s、`cswitch` 8.3k→8.6k/s 不涨，4 vCPU 分别回退到 23.0k/s、2420/s、4160/s；`tlb` 单次拆映射 124/146/325 µs（目标核 0/1/3）。结论是加核收益为零的根因仍在**内核入口的全局 ticket lock**，队列因此新增 K1.8；K1.7 的数据入库 `tests/limits-baseline.json` 的 `smp` 段，E2 由 `qemu_smp_bench_test --cpus 1 2 4` 覆盖。
 
 - **2027-01-02（K1.4 调度锁）**：新增等级 3 的 `sched_lock`，只落在 `rq_push`/`rq_pull` 两个最底层的入队/出队写入上，每 CPU 队列位图与计数由它独占；上层（`sched_enqueue`/`sched_dequeue`/`rq_collect`/`rq_steal`/`schedule`）只组合这两个原语，不会同级重入；候选扫描是无锁读取，容忍与他核入队并发（漏掉的任务下一轮重新入队）。任务表与 `schedule()` 本身仍归内核锁。至此 4.1 列出的调度、内存、IPC、SHM、设备（外加时钟）都已各用独立锁，锁序文档与断言齐备；仅剩 8 vCPU 验收受本机（2 宿主核）限制。
 - **2027-01-02（K1.4 IPC 锁）**：新增等级 2 的 `ipc_lock`，端点环、随附能力锚点与累计字节数由它独占；`ipc_syscall`/`ipc_cleanup`/`ipc_deadlines`/`ipc_grant`/`ipc_stats_snapshot` 在入口统一取放锁，静态辅助函数假定已在锁内。持锁期间允许调调度（3，阻塞/唤醒）与输出（5）。
