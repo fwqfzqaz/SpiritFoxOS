@@ -16,6 +16,9 @@ uint32_t lock_held[SF_MAX_CPUS];
 /* 控制台快路径计数：串口输入中断与 PID1 的 SYS_CONSOLE_READ 各走了多少次
  * 不持全局锁的入口；关机前随 IPI 构成一起打印，供 E2 断言快路径真的在用。 */
 static uint32_t console_fast_irq,console_fast_read;
+/* SYS_YIELD 免锁快路径的计数（K1.8 第七片）：让出时间片不改任何内核状态，
+ * 调度只需调度锁，因此这条路径完全不取内核锁。 */
+static uint64_t core_fast_yield;
 static uint64_t cpu_window_end;
 /* 每 CPU 运行队列按"有效优先级"分级：0..SF_PRIORITY_MAX 四级各一张 1024 位
  * 位图，最后一级 RQ_LEVEL_OFF 收容当前不可选择的线程（CPU 预算耗尽或级别
@@ -24,7 +27,8 @@ static uint64_t cpu_window_end;
  * 老化晋升的到期滴答放进 RQ_AGING_SLOTS 槽环：一次就绪最多晋升
  * SF_PRIORITY_MAX 次、相邻期限相差 4 滴答，跨度 ≤12，故每滴答只需处理到期
  * 槽，摊还 O(1)。count 供唤醒选核与空闲迁移比较负载。
- * 1024 槽不能放在 16 KiB 内核栈上；调度时持内核锁，按 CPU 分开维护。 */
+ * 1024 槽不能放在 16 KiB 内核栈上；调度时只持调度锁（K1.8 第六片起不再取
+ * 内核锁），计数与位图都按 CPU 分开维护。 */
 #define RQ_WORDS (SF_MAX_THREADS/64)
 #define RQ_LEVEL_OFF (SF_PRIORITY_MAX+1)
 #define RQ_LEVELS (SF_PRIORITY_MAX+2)
@@ -783,7 +787,7 @@ static long syscall(Frame*f){Task*t=&tasks[current];uint64_t a=f->rdi,b=f->rsi,c
  case SYS_REBOOT:if(t->pid!=1)return SF_DENIED;if(a||b||c)return SF_INVALID;return platform_reboot();
  /* 关机前留一行 IPI 构成（定向抢占/定向 TLB/广播）与一行控制台快路径计数：
   * E2 据此断言广播为 0，且串口输入与外壳轮询确实走了不持全局锁的快路径。 */
- case SYS_SHUTDOWN:if(t->pid!=1)return SF_DENIED;smp_report_ipi();device_irq_report();serial("[CONS] fast irq=");hex(console_fast_irq);serial(" read=");hex(console_fast_read);serial("\n");arch_fpu_report();arch_mm_report();__asm__ volatile("outl %0,%1"::"a"((uint32_t)a),"Nd"((uint16_t)0xf4));outb(0x604,0);return 0;
+ case SYS_SHUTDOWN:if(t->pid!=1)return SF_DENIED;smp_report_ipi();device_irq_report();serial("[CONS] fast irq=");hex(console_fast_irq);serial(" read=");hex(console_fast_read);serial("\n");serial("[CORE] fast yield=");hex(core_fast_yield);serial("\n");arch_fpu_report();arch_mm_report();__asm__ volatile("outl %0,%1"::"a"((uint32_t)a),"Nd"((uint16_t)0xf4));outb(0x604,0);return 0;
  case SYS_MAP_TEST:return SF_DENIED;
  case SYS_PCI_READ:if(t->pid!=1)return SF_DENIED;return pci_read(a,b);
  /* 平台 CMOS 端口走独立准入；其余端口仍由设备授权窗口约束。 */
@@ -882,6 +886,17 @@ Frame *interrupt_dispatch(Frame*f){
   * 定时器保证。这里也不走 device_poll——轮询服务的是调用者自己的设备请求，
   * 设备中断与驱动进程的阻塞/唤醒仍走原来加锁的路径。 */
  if(f->vector==VEC_SYSCALL&&(f->cs&3)&&f->rax==SYS_TICKS&&current>=0){f->rax=(long)ticks;return f;}
+ /* K1.8 第七片：SYS_YIELD 同样不改共享状态——它只是放弃本核剩余时间片，让
+  * schedule() 重新选一次。选择的仲裁已经全在调度锁与运行所有权字上，因此这
+  * 条路径可以完全不取内核锁。唯一写到的 tasks[current].frame 是本核脚下这条
+  * 线程自己的帧指针（别的核既不读也不写该字段）；兼容线程必须留给翻译器，故
+  * 与 SYS_CONSOLE_READ 一样按 compat_handler 让行。device_poll 也省略：它只
+  * 消费 IOMMU 故障记录，下一次本地定时器（100 Hz）会补上，与 SYS_TICKS 快
+  * 路径同一契约。 */
+ if(f->vector==VEC_SYSCALL&&(f->cs&3)&&f->rax==SYS_YIELD&&current>=0){
+  Task*t=&tasks[current];
+  if(!t->compat_handler){core_fast_yield++;f->rax=0;t->frame=f;return schedule();}
+ }
  kernel_lock_acquire();
  if(f->vector==VEC_APIC_TIMER){
   if(f->cs&3){Task*t=&tasks[current];t->frame=f;}

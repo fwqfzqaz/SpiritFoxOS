@@ -22,6 +22,10 @@ IPI_STATS = re.compile(rb'^\[SMP\] ipi preempt=(\d+) tlb=(\d+) broadcast=(\d+)\r
 # 只由控制台锁独占输入环。外壳键入过命令，两项计数都必须大于 0。计数按
 # 固定 16 位十六进制匹配：串口逐字节到达，松散的匹配会命中被截断的半行。
 CONSOLE_STATS = re.compile(rb'^\[CONS\] fast irq=0x([0-9a-f]{16}) read=0x([0-9a-f]{16})\r?$', re.M)
+# SYS_YIELD 免锁快路径（K1.8 第七片）：让出时间片不改共享状态，调度只取调度
+# 锁，因此这条路径完全跳过内核锁。外壳与启动自检都靠 yield 让出 CPU，计数必须
+# 大于 0——否则说明它悄悄退回"取内核锁再调度"的旧路径。
+YIELD_STATS = re.compile(rb'^\[CORE\] fast yield=0x([0-9a-f]{16})\r?$', re.M)
 # 惰性 FPU 切换：切换时只置 CR0.TS，线程第一次碰 x87 才按需装入状态。启动
 # 自检里的 FPU 用例会真的用 x87，因此两项计数都必须大于 0——否则说明 #NM
 # 路径是死代码，"惰性"只是把状态搬丢了。
@@ -140,6 +144,10 @@ def run(cpu_counts=(1,2)):
             assert cr3_writes>0,('no CR3 load at all',smp,cr3_writes,mm.group(0))
             assert cr3_skips>0,('same-address-space thread switch never skipped the CR3 write',smp,cr3_writes,cr3_skips,mm.group(0))
             assert fs_writes+fs_skips>0,('no FS base load attempt',smp,mm.group(0))
+            yld=drain_until(vm,YIELD_STATS)
+            assert yld,('SYS_YIELD fast-path counter line',smp)
+            fast_yield=int(yld.group(1),16)
+            assert fast_yield>0,('SYS_YIELD never took the lock-free path',smp,fast_yield,yld.group(0))
             clean=False
         finally:vm.close(clean)
         boots.append({'requested_vcpus':smp,'online_cpus':int(count[1]),'online_aps':aps,
@@ -150,12 +158,14 @@ def run(cpu_counts=(1,2)):
                       'console_fast_irq':fast_irq,'console_fast_read':fast_read,
                       'cr3_writes':cr3_writes,'cr3_skips':cr3_skips,
                       'fs_writes':fs_writes,'fs_skips':fs_skips,
+                      'fast_yield':fast_yield,
                       'thread_probe_rounds':2,'disk_unchanged':True})
     assert (ROOT/'build/persistent.img').read_bytes()==source
     counts = ', '.join(map(str,cpu_counts))
     print(f'SMP THREAD QEMU PASS: {len(boots)} boots ({counts} vCPUs); APs online, '
           'per-CPU LAPIC timers firing on every CPU, directed preempt/TLB IPIs with zero '
           'broadcast, console input IRQ and SYS_CONSOLE_READ on the lock-free fast path, '
+          'SYS_YIELD rescheduling without the kernel lock, '
           'same-address-space switches skipping the CR3 reload, '
           'thread and CPU budget controls passed, disk bytes unchanged',flush=True)
     return {'boots':boots}
