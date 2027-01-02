@@ -181,6 +181,7 @@ int projection_setup(void);
 void sf_selftest_lifecycle(void);
 void sf_selftest_objects(void);
 void sf_selftest_runtime(void);
+void sf_selftest_fpu(void);
 void sf_selftest_storage(void);
 void sf_selftest_storage_write(void);
 void sf_selftest_disk_packages(void);

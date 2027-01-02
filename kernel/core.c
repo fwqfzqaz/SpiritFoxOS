@@ -145,7 +145,7 @@ static void spawn_grant_clear(void){
  * 最后遗忘设备绑定；exit_status 供父任务通过 SYS_TASK_STATUS 观测。 */
 void task_dead(Task*t,int status){/* 先撤销共享内存引用，再归还页池，避免他进程 PTE 指向已回收页。 */
  if(spawn_grant.target==t->pid)spawn_grant_clear();
- shm_release_pid(t->pid);device_release(t);ipc_cleanup(t);sched_dequeue(t);t->state=T_DEAD;t->exit_status=status;t->cpu=-1;
+ shm_release_pid(t->pid);device_release(t);ipc_cleanup(t);sched_dequeue(t);t->state=T_DEAD;t->exit_status=status;t->cpu=-1;arch_fpu_detach(t);
 #ifndef SF_HOST_TEST
  int ci=(int)cpu_index();if(cpu_currents[ci]>=0&&tasks[cpu_currents[ci]].pid==t->pid)__asm__ volatile("mov %0,%%cr3"::"r"(boot_cr3):"memory");
 #endif
@@ -158,7 +158,7 @@ static void thread_exit(Task*t,int status){
  if(t->clear_tid&&user_range(t,t->clear_tid,4,1)){uint32_t zero=0;if(!copy_out(t,t->clear_tid,&zero,4))futex_wake(t->pid,t->clear_tid,1);}
  space_unmap_range(t,thread_stack(t),SF_THREAD_STACK_BYTES);
  if(t->compat_frame)space_unmap_range(t,t->compat_frame,SF_PAGE);
- t->state=T_DEAD;t->exit_status=status;t->cpu=-1;sched_dequeue(t);
+ t->state=T_DEAD;t->exit_status=status;t->cpu=-1;sched_dequeue(t);arch_fpu_detach(t);
  if(m->thread_count)m->thread_count--;
  m->thread_slots&=~(1u<<t->thread_slot);
 }
@@ -408,6 +408,9 @@ Frame *schedule(void){
    rq_pull(t);cpu_currents[ci]=slot;t->cpu=ci;t->ready_since=ticks;arch_task(t);return t->frame;
   }
   cpu_currents[ci]=-1;
+  /* 本核要进空闲：寄存器里那份浮点状态不再有人跟踪，先存回属主的私有区，
+   * 否则它在别的核上恢复时会拿到更早的旧映像。 */
+  arch_fpu_release();
 #ifndef SF_HOST_TEST
   /* prev 的 cpu 归属已在换出时清空并入队；这里不能再传指针，否则可能把
    * 已被其他核重新调度并置位的 cpu 覆盖成 -1。 */
@@ -642,7 +645,7 @@ static long syscall(Frame*f){Task*t=&tasks[current];uint64_t a=f->rdi,b=f->rsi,c
  case SYS_REBOOT:if(t->pid!=1)return SF_DENIED;if(a||b||c)return SF_INVALID;return platform_reboot();
  /* 关机前留一行 IPI 构成（定向抢占/定向 TLB/广播）与一行控制台快路径计数：
   * E2 据此断言广播为 0，且串口输入与外壳轮询确实走了不持全局锁的快路径。 */
- case SYS_SHUTDOWN:if(t->pid!=1)return SF_DENIED;smp_report_ipi();device_irq_report();serial("[CONS] fast irq=");hex(console_fast_irq);serial(" read=");hex(console_fast_read);serial("\n");__asm__ volatile("outl %0,%1"::"a"((uint32_t)a),"Nd"((uint16_t)0xf4));outb(0x604,0);return 0;
+ case SYS_SHUTDOWN:if(t->pid!=1)return SF_DENIED;smp_report_ipi();device_irq_report();serial("[CONS] fast irq=");hex(console_fast_irq);serial(" read=");hex(console_fast_read);serial("\n");arch_fpu_report();__asm__ volatile("outl %0,%1"::"a"((uint32_t)a),"Nd"((uint16_t)0xf4));outb(0x604,0);return 0;
  case SYS_MAP_TEST:return SF_DENIED;
  case SYS_PCI_READ:if(t->pid!=1)return SF_DENIED;return pci_read(a,b);
  /* 平台 CMOS 端口走独立准入；其余端口仍由设备授权窗口约束。 */
@@ -737,13 +740,13 @@ Frame *interrupt_dispatch(Frame*f){
  }
  /* K1.8 快路径：只读全局标量、不碰任务表与用户内存的系统调用不取内核锁。
   * SYS_TICKS 读一个 8 字节对齐的计数（x86 单次读不会撕裂），也不改任何调度
-  * 状态，因此不需要重调度、不需要 arch_save；抢占仍由每 CPU 的 100 Hz 本地
+  * 状态，因此不需要重调度、不需要保存任何上下文；抢占仍由每 CPU 的 100 Hz 本地
   * 定时器保证。这里也不走 device_poll——轮询服务的是调用者自己的设备请求，
   * 设备中断与驱动进程的阻塞/唤醒仍走原来加锁的路径。 */
  if(f->vector==VEC_SYSCALL&&(f->cs&3)&&f->rax==SYS_TICKS&&current>=0){f->rax=(long)ticks;return f;}
  kernel_lock_acquire();
  if(f->vector==VEC_APIC_TIMER){
-  if(f->cs&3){Task*t=&tasks[current];arch_save(t);t->frame=f;}
+  if(f->cs&3){Task*t=&tasks[current];t->frame=f;}
   unsigned cpu=cpu_index();
   /* 每核首次本地定时器中断留一行证据：证明该核的 LAPIC 定时器真的在跑，
    * 而不只是被编程过。 */
@@ -754,7 +757,7 @@ Frame *interrupt_dispatch(Frame*f){
  }
  /* 抢占 IPI 只要求本核重新调度：不计滴答，也不重复记账。 */
  if(f->vector==VEC_PREEMPT_IPI){
-  if(f->cs&3){Task*t=&tasks[current];arch_save(t);t->frame=f;}
+  if(f->cs&3){Task*t=&tasks[current];t->frame=f;}
   apic_eoi();Frame*r=schedule();kernel_lock_release();return r;
  }
  if(f->vector==VEC_RESCHEDULE_IPI){uint64_t cr3;__asm__ volatile("mov %%cr3,%0":"=r"(cr3));__asm__ volatile("mov %0,%%cr3"::"r"(cr3):"memory");apic_eoi();kernel_lock_release();return f;}
@@ -776,7 +779,11 @@ Frame *interrupt_dispatch(Frame*f){
  /* 空闲 CPU 在 ring0 收到中断时 current 为 -1，不能索引任务表；直接返回
   * 让 idle_loop 重新加锁调度即可。 */
  if((f->cs&3)==0){if(f->vector<32)panic_frame("kernel exception",f);kernel_lock_release();return f;}
- Task*t=&tasks[current];arch_save(t);t->frame=f;device_poll();if(t->state==T_DEAD){Frame*r=schedule();kernel_lock_release();return r;}
+ Task*t=&tasks[current];t->frame=f;
+ /* 惰性 FPU 切换：切换时只置 CR0.TS，线程第一次碰 x87/SSE 才在这里补装状态。
+  * #NM 不改任何调度状态，处理完直接返回原帧重执行那条指令。 */
+ if(f->vector==VEC_NM&&arch_fpu_fault(t)){kernel_lock_release();return f;}
+ device_poll();if(t->state==T_DEAD){Frame*r=schedule();kernel_lock_release();return r;}
  /* 兼容上行调用：把完整帧写入该线程的帧页供翻译器读取，保存帧另存内核
   * 副本；返回用户 handler 时不经过 schedule，与 0x71 路径同一契约。
   * 帧页与翻译器栈都是每线程的，r10 携带该线程的栈顶。 */

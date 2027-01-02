@@ -2,11 +2,11 @@
  "schema": "spiritfoxos-footprint-v1",
  "growth_limit": 0.05,
  "kernel": {
-  "text_bytes": 83476,
-  "rodata_bytes": 6328,
+  "text_bytes": 84660,
+  "rodata_bytes": 6344,
   "data_bytes": 112,
   "bss_bytes": 30605200,
-  "mapped_bytes": 30695116
+  "mapped_bytes": 30696316
  },
  "modules": {
   "sf-ahci.sfmod": {
@@ -31,9 +31,9 @@
    "declared_bytes": 131072
   },
   "sf-init.sfmod": {
-   "file_bytes": 1422136,
-   "code_bytes": 301856,
-   "resident_bytes": 1653059,
+   "file_bytes": 1426232,
+   "code_bytes": 303312,
+   "resident_bytes": 1654563,
    "resident_pages": 404,
    "declared_bytes": 2097152
   },
@@ -103,7 +103,7 @@
  },
  "init": {
   "file": "sf-init.sfmod",
-  "image_bytes": 1653059,
+  "image_bytes": 1654563,
   "declared_bytes": 2097152
  }
 }

@@ -165,14 +165,55 @@ void arch_init(void){
  outb(0x20,0x20);outb(0xa0,0xa0);outb(0x20,0x20);
  outb(0x43,0x36);outb(0x40,11932&255);outb(0x40,11932>>8);
 }
-/* 保存当前任务的浮点状态（FXSAVE 到任务私有区域）。 */
-void arch_save(Task*t){__asm__ volatile("fxsave64 %0":"=m"(t->fxstate)::"memory");}
+/* 惰性 FPU 切换（K1.8）：上下文切换不再搬运 512 B FXSAVE 映像。每 CPU 记一个
+ * "FPU 属主"——寄存器里那份浮点状态属于哪个任务；只有真正执行过 FP 指令的
+ * 任务才会成为属主，纯整数线程从头到尾不产生任何 FXSAVE/FXRSTOR。 */
+static Task *fpu_owner[SF_MAX_CPUS];
+/* 惰性搬运的两条计数：loads 是 #NM 次数（真的用到 FP 的线程才会发生），
+ * saves 是切换时把属主状态存回私有区的次数。关机前随 IPI/控制台计数一起
+ * 打印，供 E2 断言"惰性路径真的在用、纯整数线程不产生保存"。 */
+static uint64_t fpu_loads,fpu_saves;
+void arch_fpu_report(void){
+ serial("[FPU] lazy loads=");hex(fpu_loads);serial(" saves=");hex(fpu_saves);serial("\n");
+}
+/* 线程终结时撤销属主关系：它可能还被某个核记着，而槽位会被复用，迟到的
+ * FXSAVE 不能落到新任务头上。属主已经不在，状态不需要保存。 */
+void arch_fpu_detach(Task*t){
+ for(unsigned c=0;c<SF_MAX_CPUS;c++)if(fpu_owner[c]==t)fpu_owner[c]=0;
+}
+/* 本核即将空闲：属主的浮点状态还在寄存器里，但空闲期间不再有任何切换会把它
+ * 存回去，而属主可能被别的核唤醒并恢复它更早的旧映像。先存回私有区再放掉。 */
+void arch_fpu_release(void){
+ unsigned c=cpu_index();Task*o=fpu_owner[c];
+ if(!o)return;
+ __asm__ volatile("fxsave64 %0":"=m"(o->fxstate)::"memory");fpu_owner[c]=0;fpu_saves++;
+}
+/* #NM（vector 7）：用户线程切换后第一次碰 x87/SSE。CLTS 必须最先做，否则
+ * 紧随其后的 FXSAVE/FXRSTOR 自己也会触发 #NM；随后把本线程的映像装进寄存器
+ * 并认领属主。返回 1 表示已处理，调用方返回原帧重执行那条指令。 */
+int arch_fpu_fault(Task*t){
+ unsigned c=cpu_index();
+ __asm__ volatile("clts":::"memory");
+ Task*o=fpu_owner[c];
+ if(o&&o!=t){__asm__ volatile("fxsave64 %0":"=m"(o->fxstate)::"memory");fpu_saves++;}
+ fpu_owner[c]=t;fpu_loads++;
+ /* 先 fninit+fldenv 清除挂起 x87 异常与遗留指针元数据，再 FXRSTOR。 */
+ __asm__ volatile("fninit; fldenv %1; fxrstor64 %0"::"m"(t->fxstate),"m"(empty_fpenv):"memory");
+ return 1;
+}
 /* 每线程 FS 基址：TLS 的 %fs 访问由 IA32_FS_BASE 决定，切换任务时必须恢复。 */
 void arch_set_fs(uint64_t base){__asm__ volatile("wrmsr"::"a"((uint32_t)base),"d"((uint32_t)(base>>32)),"c"(0xc0000100):"memory");}
-/* 切换到目标任务：更新本 CPU TSS.rsp0、切换 CR3 地址空间、恢复浮点状态
- * （先 fninit+fldenv 清除挂起 x87 异常与遗留指针元数据，再 FXRSTOR）。 */
+/* 切换到目标任务：更新本 CPU TSS.rsp0、切换 CR3 地址空间，浮点状态留到真正
+ * 用到时再搬。属主就是目标线程时寄存器里的状态仍然有效（它刚被换下又被选回
+ * 来），直接 CLTS 让它继续用；否则把属主已用过的状态存回它的私有区，再置
+ * CR0.TS——目标线程第一条 x87/SSE 指令会触发 #NM，在那一刻才 FXRSTOR。内核以
+ * -mno-mmx/-mno-sse 编译，自身不产生 FP 指令，因此 TS 在 ring0 不会误触发。 */
 void arch_task(Task*t){
- tss[cpu_index()].rsp0=(uint64_t)(t->kstack+sizeof(t->kstack));__asm__ volatile("mov %0,%%cr3"::"r"(t->cr3):"memory");
+ unsigned c=cpu_index();Task*o=fpu_owner[c];
+ tss[c].rsp0=(uint64_t)(t->kstack+sizeof(t->kstack));__asm__ volatile("mov %0,%%cr3"::"r"(t->cr3):"memory");
  arch_set_fs(t->fs_base);
- __asm__ volatile("fninit; fldenv %1; fxrstor64 %0"::"m"(t->fxstate),"m"(empty_fpenv):"memory");
+ if(o==t){__asm__ volatile("clts":::"memory");return;}
+ if(o){__asm__ volatile("fxsave64 %0":"=m"(o->fxstate)::"memory");fpu_owner[c]=0;fpu_saves++;}
+ uint64_t cr0;__asm__ volatile("mov %%cr0,%0":"=r"(cr0));
+ __asm__ volatile("mov %0,%%cr0"::"r"(cr0|8ull):"memory");
 }

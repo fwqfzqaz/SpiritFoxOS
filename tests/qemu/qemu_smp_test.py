@@ -22,6 +22,10 @@ IPI_STATS = re.compile(rb'^\[SMP\] ipi preempt=(\d+) tlb=(\d+) broadcast=(\d+)\r
 # 只由控制台锁独占输入环。外壳键入过命令，两项计数都必须大于 0。计数按
 # 固定 16 位十六进制匹配：串口逐字节到达，松散的匹配会命中被截断的半行。
 CONSOLE_STATS = re.compile(rb'^\[CONS\] fast irq=0x([0-9a-f]{16}) read=0x([0-9a-f]{16})\r?$', re.M)
+# 惰性 FPU 切换：切换时只置 CR0.TS，线程第一次碰 x87 才按需装入状态。启动
+# 自检里的 FPU 用例会真的用 x87，因此两项计数都必须大于 0——否则说明 #NM
+# 路径是死代码，"惰性"只是把状态搬丢了。
+FPU_STATS = re.compile(rb'^\[FPU\] lazy loads=0x([0-9a-f]{16}) saves=0x([0-9a-f]{16})\r?$', re.M)
 # x2APIC 探测结果：QEMU TCG 不暴露 CPUID.01H:ECX[21]，因此这里是 off；有
 # x2APIC 的机器（KVM/真机）会是 on。测试只要求这一行存在，两种模式都必须
 # 完成整轮 SMP 用例。
@@ -121,6 +125,10 @@ def run(cpu_counts=(1,2)):
             fast_irq,fast_read=map(lambda v:int(v,16),cons.groups())
             assert fast_irq>0,('no serial input IRQ on the lock-free path',smp,fast_irq)
             assert fast_read>0,('no SYS_CONSOLE_READ on the lock-free path',smp,fast_read,cons.group(0))
+            fpu=drain_until(vm,FPU_STATS)
+            assert fpu,('lazy FPU counter line',smp)
+            fpu_loads,fpu_saves=map(lambda v:int(v,16),fpu.groups())
+            assert fpu_loads>0 and fpu_saves>0,('lazy FPU path never exercised',smp,fpu_loads,fpu_saves,fpu.group(0))
             clean=False
         finally:vm.close(clean)
         boots.append({'requested_vcpus':smp,'online_cpus':int(count[1]),'online_aps':aps,

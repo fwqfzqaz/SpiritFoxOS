@@ -852,6 +852,53 @@ static void threads_test(void){
  sf_log("THREAD TEST PASSED\n");
 }
 #if SF_BOOT_SELFTEST
+/* K1.8 惰性 FPU 切换：切换只置 CR0.TS，线程第一次碰 x87/SSE 才按需装入状态。
+ * 这个用例让每个线程在 x87 寄存器里维护一个"自我取反"（acc = C - acc）的精确
+ * 累加器，并持续若干个滴答不离开 FP 代码——定时器抢占因此几乎必然落在寄存器
+ * 值还活着的时候。每个线程用自己的常数与种子（1/0.25、10/3、100/17）：只有
+ * "自己的状态被完整保存并装回"时 acc 才始终落在 {seed, C-seed} 里，谁的状态
+ * 被别的线程覆盖（漏存/漏装/迁移丢状态），值立刻跳出这个集合。 */
+static volatile uint64_t fpu_bad,fpu_done,fpu_rounds[3];
+/* 在 budget 个滴答内反复做精确的自我取反；返回 0 表示中途取到了不属于本线程
+ * 的值（已经被别的线程覆盖）。每 4 轮让出一次 CPU，让换入换出真的发生。 */
+static int fpu_fold(double c,double seed,uint64_t budget,uint64_t*rounds_out){
+ double acc=seed;uint64_t end=sf_ticks()+budget,rounds=0;
+ while(sf_ticks()<end){
+  for(unsigned k=0;k<4096;k++)acc=c-acc;
+  rounds++;
+  if(acc!=seed&&acc!=c-seed)break;
+  if(!(rounds&3))sf_yield();
+ }
+ *rounds_out=rounds;
+ return acc==seed||acc==c-seed;
+}
+static int fpu_thread(uint64_t argument){
+ unsigned slot=(unsigned)argument;
+ double c=slot==1?10.0:slot==2?100.0:1.0,seed=slot==1?3.0:slot==2?17.0:0.25;
+ uint64_t rounds=0;
+ if(!fpu_fold(c,seed,10,&rounds))__atomic_store_n(&fpu_bad,1,__ATOMIC_RELEASE);
+ fpu_rounds[slot]=rounds;
+ __atomic_fetch_add(&fpu_done,1,__ATOMIC_RELEASE);
+ sf_sys(SYS_EXIT,0,0,0);
+ for(;;)__asm__ volatile("pause");
+ return 0;
+}
+static void fpu_switch_test(void){
+ uint64_t rounds=0;
+ __atomic_store_n(&fpu_bad,0,__ATOMIC_RELEASE);__atomic_store_n(&fpu_done,0,__ATOMIC_RELEASE);
+ for(unsigned i=0;i<3;i++)fpu_rounds[i]=0;
+ for(unsigned slot=0;slot<3;slot++)sf_assert(sf_thread_create((void*)fpu_thread,slot)>0,"FPU switch test starts an x87 worker thread");
+ /* 调用线程自己也跑一段：它的状态同样被换出、再装回。 */
+ sf_assert(fpu_fold(100.0,17.0,10,&rounds)&&rounds>0,"x87 accumulator survives context switches on the caller thread");
+ uint64_t deadline=sf_ticks()+500;
+ while(__atomic_load_n(&fpu_done,__ATOMIC_ACQUIRE)<3&&sf_ticks()<deadline)sf_yield();
+ sf_assert(__atomic_load_n(&fpu_done,__ATOMIC_ACQUIRE)==3,"FPU switch test threads finish");
+ sf_assert(!__atomic_load_n(&fpu_bad,__ATOMIC_ACQUIRE)&&fpu_rounds[0]&&fpu_rounds[1]&&fpu_rounds[2],"x87 accumulators stay private across context switches");
+ sf_log("FPU SWITCH TEST PASSED\n");
+}
+void sf_selftest_fpu(void){fpu_switch_test();}
+#endif
+#if SF_BOOT_SELFTEST
 static long spawn_grant_selftest(void){
  const char*const relay_args[]={"spawn-grant-probe"};
  const char*const child_args[]={"spawn-grant-child"};

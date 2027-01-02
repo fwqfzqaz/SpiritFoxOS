@@ -11,7 +11,7 @@
 static uint8_t mock_pages[MOCK_PAGES][4096] __attribute__((aligned(4096))),segment[4096];
 static Task saved[SF_MAX_THREADS];static unsigned allocated,allocation_calls,space_calls,fail_after=2048,freed,checks;
 static uint32_t freed_pid;
-static int core_allow_schedule;static Task*core_last_arch;static Task*core_last_save;static uint64_t core_map_tick_step;
+static int core_allow_schedule;static Task*core_last_arch;static uint64_t core_map_tick_step;
 unsigned sf_host_online_cpus=1;
 /* 每 CPU 记录在宿主用例里只是普通数组：smp.c 不参与宿主链接，但 core.c
  * 的定时器路径要读写 per-CPU 滴答计数。 */
@@ -26,7 +26,7 @@ void serial(const char*s){(void)s;}void hex(uint64_t x){(void)x;}void panic(cons
 void bootlog_level(uint8_t l){(void)l;}uint32_t bootlog_snapshot(void){return 0;}const char*bootlog_buffer(void){return "";}
 void bootlog_panic(const char*r,const Frame*f,uint64_t s,uint64_t b,uint64_t g){(void)r;(void)f;(void)s;(void)b;(void)g;abort();}
 void panic_frame(const char*s,const Frame*f){(void)f;fprintf(stderr,"Unexpected panic: %s\n",s);abort();}
-void console_irq(void){}long console_read(void){return SF_WOULD_BLOCK;}void console_fb_init(uint64_t base,uint64_t bytes,uint32_t w,uint32_t h,uint32_t p,uint32_t b){(void)base;(void)bytes;(void)w;(void)h;(void)p;(void)b;}int space_fb_init(uint64_t base,uint64_t bytes){(void)base;(void)bytes;return 0;}long pointer_aux_io(uint64_t op,uint64_t value){(void)op;(void)value;return SF_DENIED;}long pointer_event_read(int discard){(void)discard;return SF_WOULD_BLOCK;}void pointer_aux_irq(void){}void arch_init(void){}void arch_task(Task*t){if(core_allow_schedule){core_last_arch=t;return;}abort();}void arch_set_fs(uint64_t b){(void)b;}void arch_save(Task*t){if(core_allow_schedule){core_last_save=t;return;}abort();}void arch_enter(Frame*f){(void)f;abort();}
+void console_irq(void){}long console_read(void){return SF_WOULD_BLOCK;}void console_fb_init(uint64_t base,uint64_t bytes,uint32_t w,uint32_t h,uint32_t p,uint32_t b){(void)base;(void)bytes;(void)w;(void)h;(void)p;(void)b;}int space_fb_init(uint64_t base,uint64_t bytes){(void)base;(void)bytes;return 0;}long pointer_aux_io(uint64_t op,uint64_t value){(void)op;(void)value;return SF_DENIED;}long pointer_event_read(int discard){(void)discard;return SF_WOULD_BLOCK;}void pointer_aux_irq(void){}void arch_init(void){}void arch_task(Task*t){if(core_allow_schedule){core_last_arch=t;return;}abort();}void arch_set_fs(uint64_t b){(void)b;}void arch_fpu_detach(Task*t){(void)t;}int arch_fpu_fault(Task*t){(void)t;return 0;}void arch_fpu_release(void){}void arch_fpu_report(void){}void arch_enter(Frame*f){(void)f;abort();}
 void*page_alloc(uint32_t owner){
  allocation_calls++;if(allocated>=fail_after||allocated>=MOCK_PAGES)return 0;Task*t=0;
  for(unsigned i=0;i<SF_MAX_THREADS;i++)if(tasks[i].main&&tasks[i].pid==owner){t=&tasks[i];break;}
@@ -92,6 +92,6 @@ uint32_t page_pool_total(void){return SF_PAGE_LIMIT_MAX;}
 uint32_t page_pool_free(void){return SF_PAGE_LIMIT_MAX;}
 uint32_t page_pool_used(void){return 0;}
 uint32_t capacity_task_budget(void){return SF_MAX_TASKS;}
-static void reset(uint32_t next){memset(tasks,0,sizeof(tasks));sched_reset();tasks[0].pid=1;tasks[0].state=T_READY;tasks[0].main=1;tasks[0].main_slot=0;tasks[0].tid=1;tasks[0].thread_limit=SF_THREAD_LIMIT_MAX;tasks[0].thread_count=1;tasks[0].thread_slots=1;tasks[0].next_tid=1;tasks[0].cpu=-1;tasks[0].affinity=SF_CPU_AFFINITY_ALL;tasks[0].cap_limit=SF_CAP_LIMIT_MAX;tasks[0].page_limit=SF_PAGE_LIMIT_MAX;current=0;next_pid=next;allocated=allocation_calls=space_calls=freed=0;freed_pid=0;fail_after=2048;core_map_tick_step=0;core_allow_schedule=0;core_last_arch=0;core_last_save=0;core_copy_in_blocked=0;core_copy_out_denied=0;core_copy_out_calls=0;core_map_deny=0;core_unmap_calls=0;core_unmap_bytes=0;core_page_free_calls=0;sf_host_online_cpus=1;sf_host_current_cpu=0;memset(cpus,0,sizeof(cpus));}
+static void reset(uint32_t next){memset(tasks,0,sizeof(tasks));sched_reset();tasks[0].pid=1;tasks[0].state=T_READY;tasks[0].main=1;tasks[0].main_slot=0;tasks[0].tid=1;tasks[0].thread_limit=SF_THREAD_LIMIT_MAX;tasks[0].thread_count=1;tasks[0].thread_slots=1;tasks[0].next_tid=1;tasks[0].cpu=-1;tasks[0].affinity=SF_CPU_AFFINITY_ALL;tasks[0].cap_limit=SF_CAP_LIMIT_MAX;tasks[0].page_limit=SF_PAGE_LIMIT_MAX;current=0;next_pid=next;allocated=allocation_calls=space_calls=freed=0;freed_pid=0;fail_after=2048;core_map_tick_step=0;core_allow_schedule=0;core_last_arch=0;core_copy_in_blocked=0;core_copy_out_denied=0;core_copy_out_calls=0;core_map_deny=0;core_unmap_calls=0;core_unmap_bytes=0;core_page_free_calls=0;sf_host_online_cpus=1;sf_host_current_cpu=0;memset(cpus,0,sizeof(cpus));}
 static SfLoadPlan plan(void){SfLoadPlan p={0};p.size=sizeof(p);p.count=1;p.image_base=SF_BASE;p.segments[0]=(SfLoadSegment){0,4096,(uint64_t)(uintptr_t)segment,5,0};return p;}
 #endif

@@ -56,6 +56,7 @@ extern uint32_t lock_held[SF_MAX_CPUS];
 /* 中断向量编号：IDT 建立、APIC/IOAPIC 配置、SMP IPI 与每 CPU 定时器
  * 共用这一份，避免同一向量在调度与定时器之间被复用。 */
 enum {
+ VEC_NM=7,                /* #NM：CR0.TS 触发，惰性 FPU 切换的装填点 */
  VEC_PIT_TIMER=32,        /* BSP 兜底：8259/IOAPIC 投递的 PIT 滴答 */
  VEC_SERIAL=36,           /* 串口输入 */
  VEC_DEVICE_IRQ=0x50,     /* IOAPIC 固定投递的 PCI INTx */
@@ -164,7 +165,7 @@ void console_irq(void);long console_read(void);
 void console_fb_init(uint64_t,uint64_t,uint32_t,uint32_t,uint32_t,uint32_t);
 void pointer_aux_irq(void);
 long pointer_aux_io(uint64_t,uint64_t);long pointer_event_read(int);
-void arch_init(void);void arch_cpu_init(unsigned);void arch_load_idt(void);void arch_task(Task*);void arch_set_fs(uint64_t);void arch_save(Task*);void arch_enter(Frame*) __attribute__((noreturn));
+void arch_init(void);void arch_cpu_init(unsigned);void arch_load_idt(void);void arch_task(Task*);void arch_set_fs(uint64_t);void arch_fpu_detach(Task*);int arch_fpu_fault(Task*);void arch_fpu_release(void);void arch_fpu_report(void);void arch_enter(Frame*) __attribute__((noreturn));
 /* 空闲等待：enter_idle 切换到每 CPU 独立栈并释放全局锁，idle_loop 在
  * sti;hlt 后重新抢占全局锁调度；两者都不返回。 */
 void idle_loop(void) __attribute__((noreturn));

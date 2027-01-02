@@ -136,7 +136,7 @@ int main(void){
   * 计数；抢占 IPI 触发的重调度不产生滴答。 */
  ready(1);core_allow_schedule=1;ticks=5;cpus[0].ticks=cpus[1].ticks=0;sf_host_online_cpus=2;sf_host_current_cpu=0;
  Frame irq={0};irq.vector=VEC_APIC_TIMER;irq.cs=0x1b;
- CHECK(interrupt_dispatch(&irq)==&irq&&ticks==6&&cpus[0].ticks==1&&cpus[1].ticks==0&&core_last_save==&tasks[0]);
+ CHECK(interrupt_dispatch(&irq)==&irq&&ticks==6&&cpus[0].ticks==1&&cpus[1].ticks==0);
  CHECK(interrupt_dispatch(&irq)==&irq&&ticks==7&&cpus[0].ticks==2);
  Frame ipi={0};ipi.vector=VEC_PREEMPT_IPI;ipi.cs=0x1b;core_last_arch=0;
  CHECK(interrupt_dispatch(&ipi)==&ipi&&ticks==7&&cpus[0].ticks==2&&core_last_arch==&tasks[0]);

@@ -65,6 +65,9 @@ long sf_main(const SfBootArgs*a,size_t size){
  sf_selftest_runtime();
 #endif
 #if SF_BOOT_SELFTEST
+ sf_selftest_fpu();
+#endif
+#if SF_BOOT_SELFTEST
  sf_selftest_abi_corpus();
 #endif
 
