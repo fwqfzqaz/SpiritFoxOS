@@ -1268,6 +1268,16 @@
         "crypto": true,
         "no_unused": true,
         "include_services": false
+      },
+      {
+        "name": "bench_ipc",
+        "kind": "host",
+        "sources": [
+          "tests/host/bench_ipc.c"
+        ],
+        "crypto": false,
+        "no_unused": false,
+        "include_services": false
       }
     ],
     "integration": [

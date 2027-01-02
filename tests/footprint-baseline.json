@@ -2,11 +2,11 @@
  "schema": "spiritfoxos-footprint-v1",
  "growth_limit": 0.05,
  "kernel": {
-  "text_bytes": 83108,
+  "text_bytes": 83476,
   "rodata_bytes": 6328,
-  "data_bytes": 108,
-  "bss_bytes": 30605204,
-  "mapped_bytes": 30694748
+  "data_bytes": 112,
+  "bss_bytes": 30605200,
+  "mapped_bytes": 30695116
  },
  "modules": {
   "sf-ahci.sfmod": {

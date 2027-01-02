@@ -125,11 +125,11 @@ SpiritFoxOS 已经是一个**能启动、能隔离、能运行 ring 3 模块与�
 <!-- 由 `python3 tools/docs_facts.py --write` 生成；来源：tests/footprint-baseline.json。请勿手改；更新基线需显式提交 `python3 tools/footprint.py --write-baseline` 的产物。 -->
 | 足迹 | 基线值 |
 | --- | --- |
-| 内核 text | 83108 B |
+| 内核 text | 83476 B |
 | 内核 rodata | 6328 B |
-| 内核 data | 108 B |
-| 内核 BSS | 30605204 B |
-| 内核映射合计 | 30694748 B |
+| 内核 data | 112 B |
+| 内核 BSS | 30605200 B |
+| 内核映射合计 | 30695116 B |
 | `sf-init` 映像 / 清单声明 | 1653059 B / 2097152 B |
 
 | 模块 | 代码段 | 常驻页 |
@@ -153,11 +153,11 @@ SpiritFoxOS 已经是一个**能启动、能隔离、能运行 ring 3 模块与�
 | --- | --- | --- |
 | 宿主 IPC 往返 | 1.34 µs/round（约 74.9 万 round/s） | 200k 次，4168 B 消息，`tests/limits-baseline.json`（E1） |
 | guest 内 IPC 往返 | 373.3 µs/round | 256 MiB / q35 / 2 核 TCG，含系统调用、调度与跨 vCPU 唤醒（E2） |
-| 多核基准 spin（对照行） | 1/2/4 vCPU：3.62×10⁸ / 7.31×10⁸ / 7.24×10⁸ 次/s | `smpbench`，`tests/limits-baseline.json` 的 `smp` 段（E2） |
-| 多核基准 syscall（免锁快路径） | 1/2/4 vCPU：2.06M / 2.99M / 1.40M 次/s（485/334/712 ns） | 同上；`SYS_TICKS` 已走 `interrupt_dispatch` 的免锁快路径（K1.8），1→2 为 1.45× |
-| 多核基准 IPC 往返 | 1/2/4 vCPU：4875 / 3915 / 1822 轮/s | 同上；仍取全局锁，不随核数增长 |
-| 多核基准上下文切换 | 1/2/4 vCPU：8320 / 9280 / 4480 次/s | 同上 |
-| 多核基准 TLB 定向失效 | 1/2/4 vCPU：123 / 132 / 251 µs 每次（目标核 0/1/3） | 同上；随目标核数上升，符合"每核一次定向 IPI" |
+| 多核基准 spin（对照行） | 1/2/4 vCPU：3.67×10⁸ / 7.30×10⁸ / 8.03×10⁸ 次/s | `smpbench`，`tests/limits-baseline.json` 的 `smp` 段（E2） |
+| 多核基准 syscall（免锁快路径） | 1/2/4 vCPU：2.05M / 2.99M / 1.74M 次/s（489/335/575 ns） | 同上；`SYS_TICKS` 走 `interrupt_dispatch` 的免锁快路径（K1.8），1→2 为 1.46× |
+| 多核基准 IPC 往返 | 1/2/4 vCPU：5242 / 3882 / 2212 轮/s | 同上；等待者查找已改有界扫描（K1.8 第二片），仍取全局锁，不随核数增长 |
+| 多核基准上下文切换 | 1/2/4 vCPU：8320 / 8960 / 5120 次/s | 同上 |
+| 多核基准 TLB 定向失效 | 1/2/4 vCPU：124 / 132 / 302 µs 每次（目标核 0/1/3） | 同上；随目标核数上升，符合"每核一次定向 IPI" |
 | 加电到系统就绪 | 5.49 s | 同上（E2，2026-11-28 记录） |
 | 256 MiB guest 页池 | 约 193 MiB | `qemu_capacity_test`（E1） |
 | 4 GiB guest 可管理内存 | 约 4022 MiB | `four_gib_guest_boot`，2 核，CR3 > 4 GiB（E1） |
@@ -193,6 +193,7 @@ SpiritFoxOS 已经是一个**能启动、能隔离、能运行 ring 3 模块与�
 
 ## 8. 变更记录
 
+- **2027-01-02（K1.8 第二片：等待者查找去掉整表扫描）**：`kernel/ipc.c` 新增 `sf_task_scan`（"曾分配到的最高槽 +1"，由 `task_scan_touch()` 在槽位分配点抬高），`ipc_deadlines_locked()`、`SYS_SEND` 的接收方查找、`invalidate`/`has_refs`/`ipc_cleanup` 与 `core.c` 的 `futex_wake`、预算窗口重置都不再扫 1024 个空槽。宿主 IPC 往返 1335.4→882.4 ns（748863→1133322 轮/s），guest IPC 行 4875→5242 轮/s（1 核）、1822→2212（4 核），但 1→2 仍是 0.95×——剩下的 ~120 µs/次在切换路径本身。同时修好 `bench_ipc` 的链接并登记进清单，宿主用例 141 项。`qemu_smp_test`、`qemu_capacity_test`、`qemu_ipc_stats_test`、`qemu_smp_bench_test` 全通过；`smp` 段与足迹基线已刷新。
 - **2027-01-02（K1.8 第一片：`SYS_TICKS` 免锁快路径）**：`interrupt_dispatch()` 在取内核锁之前直接回填 `ticks` 返回，不再 `arch_save`、不重调度、不调 `device_poll`（8 字节对齐计数单次读不会撕裂；抢占仍由每 CPU 100 Hz 本地定时器负责）。同一基准的系统调用行从 88.3k/66.6k/23.0k 提到 2.06M/2.99M/1.40M 次/s（1/2/4 vCPU，单次 485/334/712 ns），1→2 由 0.75× 变成 1.45×，`qemu_smp_bench_test` 增加对应断言；IPC 4875/3915/1822 轮/s、上下文切换 8320/9280/4480 次/s 仍被全局锁串行化，留作 K1.8 剩余部分。`./fox test --host-only` 140/140，`qemu_smp_test --cpus 1 2 4`、`qemu_capacity_test` 通过；基线 `smp` 段与足迹基线已刷新。
 - **2027-01-02（K1.7 多核基准）**：新增 `smpbench <level>` 命令行与 `tests/qemu/qemu_smp_bench_test.py`，五个相位（纯用户态对照、系统调用、IPC 往返、futex 上下文切换、建/拆页触发的 TLB 定向失效）全部在 PID1 内跑，每线程自划 400 ms TSC 窗口、主线程按滴答小睡收尾，1 核上不会被忙等挤掉。实测 1/2/4 vCPU：对照行 3.66/7.19/7.14×10⁸ 次/s（1→2 为 1.97×，vCPU 真并行），系统调用 88.3k/66.6k/23.0k 次/s、IPC 5285/3560/2420 轮/s、上下文切换 8.32k/8.64k/4.16k 次/s（不随核数增长，4 核回退），TLB 单次拆映射 124/146/325 µs（目标核 0/1/3，随核数上升）。数据入库 `tests/limits-baseline.json` 的 `smp` 段；E2 为 `qemu_smp_bench_test --cpus 1 2 4` 通过（趋势断言 + 关机 + 磁盘字节不变）。结论：加核无收益的根因仍是内核入口全局锁，队列新增 K1.8。
 - **2027-01-02（K1.6 位图调度选择）**：每 CPU 运行队列改成按有效优先级分级的位图（0–3 级 + 不可选择级），选择从最高级往下取第一个非空位图、级内按槽位环轮转，代价固定为 (SF_PRIORITY_MAX+1)×RQ_WORDS 次字检查，与就绪线程数无关（宿主实测 2 与 64 个就绪线程同为 33 次字检查）。老化晋升改为 16 槽期限环逐滴答推进（一次就绪最多 3 次、跨度 ≤12 滴答），摊还 O(1)；到期槽逐位比对位图级别与当前滴答算出的级别，提前命中不会降级。被换出任务重新入队、`SYS_TASK_PRIORITY`/`SYS_TASK_CPU_BUDGET` 变更与预算窗口重置分别走 `rq_place`/`sched_relevel`/`rq_readmit`，保持位图与字段一致。E1 `test_scheduler` 3,739,900 项断言（含 200,000 次调度与 Rust 参照实现 `sf_sched_pick` 逐步一致、选取代价恒定、老化准时、预算耗尽与窗口回归），`./fox test --host-only` 140 项全绿；E2 `qemu_smp_test --cpus 1 2 4` 通过。

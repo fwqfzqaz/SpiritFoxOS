@@ -6,6 +6,13 @@
  * 接收方在 RECV 时安装同权新句柄；发送方需要 RIGHT_DELEGATE。 */
 #define ENDPOINTS SF_ENDPOINT_SLOTS
 #define QUEUE 8
+/* 任务表扫描上界：槽位分配总是取最低空位，所以"曾被分配到的最高槽 +1"是所有
+ * 在用槽的安全上界，由 core.c 在分配槽位时抬高。用它代替 SF_MAX_THREADS 把
+ * "找阻塞在端点上/某个 futex 上的线程"这类查找限制在真实用过的范围——1024 个
+ * 槽里绝大多数是空的，空扫描在 TCG 下每次唤醒要花几十微秒，而且整段都在内核
+ * 锁里，直接变成加核也涨不上去的串行段（K1.8）。变量定义在本文件，宿主用例
+ * 只 include ipc.c 时保持默认的整表扫描，语义不变。 */
+unsigned sf_task_scan=SF_MAX_THREADS;
 typedef struct {
  uint32_t owner,epoch,head,count;
  SfMessage queue[QUEUE];
@@ -47,7 +54,7 @@ static int install(Task*t,unsigned ep,unsigned rights,uint32_t parent_pid,unsign
 static int ipc_grant_locked(Task*from,Task*to,uint32_t handle,uint32_t rights){Cap*c=cap(from,handle,RIGHT_DELEGATE);if(!c||(rights&c->rights)!=rights)return SF_DENIED;return install(to,c->endpoint-1,rights,from->pid,(unsigned)(handle&255)-1,c->generation);}
 /* 端点失效：epoch 递增吊销全部旧句柄，唤醒阻塞在端点上的任务（返回
  * SF_REVOKED），并清空所有任务对该端点的能力引用。 */
-static void invalidate(unsigned i){Endpoint*e=&endpoints[i];e->owner=0;e->count=0;e->epoch++;for(unsigned j=0;j<SF_MAX_THREADS;j++){Task*t=&tasks[j];if(t->state==T_BLOCKED&&t->wait_endpoint==i+1){t->frame->rax=SF_REVOKED;task_wake(t);}Cap*caps=task_main(t)->caps;for(unsigned k=0;k<32;k++)if(caps[k].endpoint==i+1)caps[k].endpoint=0;}}
+static void invalidate(unsigned i){Endpoint*e=&endpoints[i];e->owner=0;e->count=0;e->epoch++;for(unsigned j=0;j<sf_task_scan;j++){Task*t=&tasks[j];if(t->state==T_BLOCKED&&t->wait_endpoint==i+1){t->frame->rax=SF_REVOKED;task_wake(t);}Cap*caps=task_main(t)->caps;for(unsigned k=0;k<32;k++)if(caps[k].endpoint==i+1)caps[k].endpoint=0;}}
 /* Queued transfers retain an anchor even before a receiving cap exists.
  * Closing an intermediate cap splices that edge to its parent; revocation
  * removes the attachment, but keeps its message body for REVOKED delivery. */
@@ -71,7 +78,7 @@ static void close_cap(Task*t,unsigned slot){
  /* Derive, grant and attached SEND all require DELEGATE: an attenuated
   * nondelegating leaf cannot have an installed or queued child. */
  if(c->rights&RIGHT_DELEGATE){
-  for(unsigned i=0;i<SF_MAX_THREADS;i++)if(tasks[i].pid&&tasks[i].main){
+  for(unsigned i=0;i<sf_task_scan;i++)if(tasks[i].pid&&tasks[i].main){
    for(unsigned k=0;k<32;k++){Cap*child=&tasks[i].caps[k];
     if(!child->endpoint||!anchored(child,m->pid,slot,c->generation))continue;
     child->parent_pid=c->parent_pid;child->parent_slot=c->parent_slot;child->parent_generation=c->parent_generation;
@@ -82,7 +89,7 @@ static void close_cap(Task*t,unsigned slot){
  c->endpoint=0;
  /* Closing a handle drops one reference; other tasks and derived handles
     keep the endpoint alive until its final reference is released. */
- for(unsigned j=0;j<SF_MAX_THREADS;j++){const Cap*caps=task_main_c(&tasks[j])->caps;for(unsigned k=0;k<32;k++)if(caps[k].endpoint==ep+1)return;}
+ for(unsigned j=0;j<sf_task_scan;j++){const Cap*caps=task_main_c(&tasks[j])->caps;for(unsigned k=0;k<32;k++)if(caps[k].endpoint==ep+1)return;}
  invalidate(ep);
 }
 /* 撤销后仍被其他能力引用的端点保持存活；该任务若正阻塞接收且已失去
@@ -91,13 +98,13 @@ static int holds_right(const Task*t,unsigned ep,unsigned right){const Cap*caps=t
 static void wake_if_lost(Task*t,unsigned ep){if(t->state!=T_BLOCKED||t->wait_endpoint!=ep+1)return;if(holds_right(t,ep,RIGHT_RECV))return;t->frame->rax=SF_REVOKED;task_wake(t);}
 static void wake_process_if_lost(Task*t,unsigned ep){
  Task*m=task_main(t);
- for(unsigned i=0;i<SF_MAX_THREADS;i++)if(task_main(&tasks[i])==m)wake_if_lost(&tasks[i],ep);
+ for(unsigned i=0;i<sf_task_scan;i++)if(task_main(&tasks[i])==m)wake_if_lost(&tasks[i],ep);
 }
-static int has_refs(unsigned ep){for(unsigned j=0;j<SF_MAX_THREADS;j++){const Cap*caps=task_main_c(&tasks[j])->caps;for(unsigned k=0;k<32;k++)if(caps[k].endpoint==ep+1)return 1;}return 0;}
+static int has_refs(unsigned ep){for(unsigned j=0;j<sf_task_scan;j++){const Cap*caps=task_main_c(&tasks[j])->caps;for(unsigned k=0;k<32;k++)if(caps[k].endpoint==ep+1)return 1;}return 0;}
 /* 递归撤销 parent 槽的全部后代能力。父锚点同时比对 PID、槽位和代数，
  * 因此槽位复用不会把新的派生关系错误地并入旧树。 */
 static void revoke_descendants(uint32_t pid,unsigned slot,uint32_t generation){
- for(unsigned i=0;i<SF_MAX_THREADS;i++){Task*t=&tasks[i];if(!t->pid||!t->main)continue;
+ for(unsigned i=0;i<sf_task_scan;i++){Task*t=&tasks[i];if(!t->pid||!t->main)continue;
   for(unsigned s=0;s<32;s++){Cap*c=&t->caps[s];
    if(!c->endpoint||c->parent_pid!=pid||c->parent_slot!=slot||c->parent_generation!=generation)continue;
    unsigned ep=c->endpoint-1;uint32_t child_generation=c->generation;
@@ -124,7 +131,7 @@ static void ipc_cleanup_locked(Task*t){
 }
 /* IPC 截止时间：时钟滴答推进后唤醒已过期的阻塞任务（返回 SF_TIMEOUT）。
  * futex 等待复用同一字段，超时同样在这里结束。 */
-static void ipc_deadlines_locked(void){for(unsigned i=0;i<SF_MAX_THREADS;i++){Task*t=&tasks[i];if(t->state==T_BLOCKED&&t->wait_deadline&&ticks*10000000ull>=t->wait_deadline){t->frame->rax=SF_TIMEOUT;t->irq_waiting=0;t->wait_futex=0;task_wake(t);}}}
+static void ipc_deadlines_locked(void){for(unsigned i=0;i<sf_task_scan;i++){Task*t=&tasks[i];if(t->state==T_BLOCKED&&t->wait_deadline&&ticks*10000000ull>=t->wait_deadline){t->frame->rax=SF_TIMEOUT;t->irq_waiting=0;t->wait_futex=0;task_wake(t);}}}
 /* IPC 系统调用：EP_CREATE/CAP_CLOSE/CAP_DERIVE/CAP_REVOKE/SEND_CANCEL/SEND/RECV。
  * 消息头校验（尺寸、协议版本 1.0、载荷上界、至多一条随附能力）在内核完成；
  * 队列满返回 SF_WOULD_BLOCK，deadline 过期返回 SF_TIMEOUT。 */
@@ -174,7 +181,7 @@ static long ipc_syscall_locked(uint64_t call,uint64_t a,uint64_t b,uint64_t c){
    attach_pid=t->pid;attach_generation=g->generation;
   }
   Endpoint*e=&endpoints[x->endpoint-1];m.h.flags=t->pid;
-  for(unsigned j=0;j<SF_MAX_THREADS;j++){Task*r=&tasks[j];if(r->state==T_BLOCKED&&r->wait_endpoint==x->endpoint){
+  for(unsigned j=0;j<sf_task_scan;j++){Task*r=&tasks[j];if(r->state==T_BLOCKED&&r->wait_endpoint==x->endpoint){
    if(m.h.cap_count){int h=install(r,attach_ep,attach_rights,attach_pid,attach_slot,attach_generation);if(h<0)return SF_NO_SPACE;m.handle=(uint64_t)(unsigned)h;}
    if(copy_out(r,r->recv_buffer,&m,sizeof(m)))panic("receive mapping changed");copied(&receive_bytes,sizeof(m));r->frame->rax=t->pid;task_wake(r);return 0;}}
   if(e->count==8)return SF_WOULD_BLOCK;unsigned idx=(e->head+e->count)%8;e->queue[idx]=m;

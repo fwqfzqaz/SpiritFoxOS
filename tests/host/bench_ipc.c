@@ -7,6 +7,7 @@
 #include "bench_clock.h"
 #include "../../kernel/ipc.c"
 Task tasks[SF_MAX_THREADS];int cpu_currents[SF_MAX_CPUS];uint64_t ticks;
+unsigned sf_host_current_cpu;
 void task_wake(Task*t){t->state=T_READY;t->ready_since=ticks;}
 static Frame frames[SF_MAX_THREADS];
 int copy_in(Task*t,void*out,uint64_t from,size_t n){(void)t;memcpy(out,(void*)(uintptr_t)from,n);return 0;}

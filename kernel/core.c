@@ -4,6 +4,11 @@
 /* Core 0 微内核主逻辑：任务表、启动校验、系统调用分发与中断调度。
  * 内核不解析路径/ELF/CBOR/包格式，只提供内存、IPC、设备与 ACPI/VT-d 机制。 */
 Task tasks[SF_MAX_THREADS];int cpu_currents[SF_MAX_CPUS];uint64_t ticks;
+/* 等待者查找的扫描上界：定义在 ipc.c（只 include ipc.c 的宿主用例保持整表
+ * 扫描），槽位分配时抬高。槽位总是取最低空位，所以"曾用到的最高槽 +1"覆盖
+ * 全部在用槽；否则每次唤醒都要扫 1024 个空槽，整段还在内核锁里。 */
+extern unsigned sf_task_scan;
+static void task_scan_touch(unsigned slot){if(slot+1>sf_task_scan)sf_task_scan=slot+1;}
 /* 锁实例与每 CPU 持锁等级位图：kernel_lock 恒在最外层（等级 1），控制台锁
  * 只在它之下获取（等级 2，见 arch.c serial()）。 */
 KernelLock kernel_lock={0,0,LOCK_RANK_KERNEL},console_lock={0,0,LOCK_RANK_CONSOLE},page_lock={0,0,LOCK_RANK_MEMORY};
@@ -91,6 +96,7 @@ static int task_new_validated(const SfLoadPlan*p,Task*parent,int bootstrap,uint3
  unsigned procs=0;for(unsigned i=0;i<SF_MAX_THREADS;i++)if(tasks[i].main&&(tasks[i].state==T_READY||tasks[i].state==T_BLOCKED))procs++;
  if(!bootstrap&&procs>=capacity_task_budget())return SF_NO_SPACE;
  int slot=-1;for(unsigned i=0;i<SF_MAX_THREADS;i++)if(tasks[i].state==T_EMPTY||tasks[i].state==T_DEAD){slot=i;break;}if(slot<0)return SF_NO_SPACE;
+ task_scan_touch((unsigned)slot);
  long pid=sf_pid_take(&next_pid);if(pid<0)return (int)pid;
  Task*t=&tasks[slot];/* Preserve capability generations across slot reuse. */
  for(unsigned i=0;i<32;i++)t->caps[i].endpoint=0;t->pid=(uint32_t)pid;t->state=T_EMPTY;t->device_io=0;t->device_bdf=0;t->device_fault=0;t->device_modern=0;t->device_kind=0;t->device_slot=UINT32_MAX;t->irq_waiting=0;t->platform_rtc=0;
@@ -197,7 +203,7 @@ void cpu_account(void){int c=cpu_currents[cpu_index()];if(c<0)return;Task*m=task
 /* 预算窗口重置：所有主线程已用计数清零后，因预算耗尽落进不可选级的排队线程
  * 要在本窗口重新可选，因此紧跟着重分级（定义见运行队列一节）。 */
 static void rq_readmit(uint64_t now);
-void cpu_window_reset(void){if(ticks<cpu_window_end)return;for(unsigned i=0;i<SF_MAX_THREADS;i++)if(tasks[i].main)tasks[i].cpu_used=0;cpu_window_end=ticks+SF_CPU_WINDOW_TICKS;rq_readmit(ticks);}
+void cpu_window_reset(void){if(ticks<cpu_window_end)return;for(unsigned i=0;i<sf_task_scan;i++)if(tasks[i].main)tasks[i].cpu_used=0;cpu_window_end=ticks+SF_CPU_WINDOW_TICKS;rq_readmit(ticks);}
 /* 在线 CPU 掩码：调度入队/迁移只考虑真正上线的核。 */
 static unsigned online_mask(void){return smp_online_mask();}
 /* 有效优先级（与 Rust 参照实现 sf_sched_pick 的 score 逐位一致）：基础优先级
@@ -462,7 +468,7 @@ static long spawn_grant_redeem(Task*caller,uint64_t ticket,uint64_t b,uint64_t c
  * 内核锁在系统调用期间持有，因此“比较值—阻塞”与 WAKE 之间没有竞争窗口。 */
 static int futex_wake(uint32_t pid,uint64_t addr,uint32_t count){
  int woken=0;
- for(unsigned i=0;i<SF_MAX_THREADS&&(!count||woken<(int)count);i++){
+ for(unsigned i=0;i<sf_task_scan&&(!count||woken<(int)count);i++){
   Task*x=&tasks[i];if(x->pid!=pid||x->state!=T_BLOCKED||x->wait_futex!=addr)continue;
   x->wait_futex=0;x->wait_deadline=0;x->frame->rax=SF_OK;task_wake(x);woken++;
  }
@@ -559,6 +565,7 @@ static long syscall(Frame*f){Task*t=&tasks[current];uint64_t a=f->rdi,b=f->rsi,c
   if(ts>=SF_THREAD_LIMIT_MAX)return SF_NO_SPACE;
   if(!user_exec(m,r.entry))return SF_DENIED;
   int slot=-1;for(unsigned i=0;i<SF_MAX_THREADS;i++)if(tasks[i].state==T_EMPTY||tasks[i].state==T_DEAD){slot=i;break;}if(slot<0)return SF_NO_SPACE;
+  task_scan_touch((unsigned)slot);
   Task*n=&tasks[slot];for(unsigned i=0;i<32;i++)n->caps[i].endpoint=0;
   n->pid=m->pid;n->cr3=m->cr3;n->state=T_EMPTY;n->wait_endpoint=0;n->recv_buffer=0;n->wait_deadline=0;n->frame=0;n->exit_status=0;n->device_io=0;n->device_bdf=0;n->device_fault=0;n->device_modern=0;n->device_kind=0;n->device_slot=UINT32_MAX;n->irq_waiting=0;
   n->priority=m->priority;n->cap_limit=0;n->page_limit=0;n->page_count=0;
