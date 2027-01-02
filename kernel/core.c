@@ -17,6 +17,13 @@ static uint64_t cpu_window_end;
 #define RQ_WORDS (SF_MAX_THREADS/64)
 typedef struct {uint64_t bits[RQ_WORDS];uint32_t count;} RunQueue;
 static RunQueue runqueues[SF_MAX_CPUS];
+/* 运行队列锁（等级 3）：每 CPU 队列的位图与计数由它独占，落点是 rq_push/
+ * rq_pull 这两个最底层改写入队/出队；上层（sched_enqueue、rq_collect、
+ * rq_steal、schedule）只组合它们，不会同级重入。候选扫描是无锁读取，容忍与
+ * 他核入队并发——漏掉的任务下一轮会被重新入队。宿主用例单线程，不经锁。 */
+#ifndef SF_HOST_TEST
+static KernelLock sched_lock={0,0,LOCK_RANK_SCHED};
+#endif
 /* 候选表：把本核队列的位图压缩成稠密数组交给策略函数；sched_slots 记录
  * 候选下标回任务槽，策略本身仍只看到 0..count-1 的数组。 */
 static SfSchedEntry sched_entries[SF_MAX_CPUS][SF_MAX_THREADS];
@@ -180,13 +187,17 @@ static unsigned online_mask(void){return smp_online_mask();}
 static void rq_push(Task*t,unsigned cpu){
  if(t->rq_cpu>=0)return;
  unsigned slot=(unsigned)(t-tasks);
+ sched_lock_acquire();
  runqueues[cpu].bits[slot/64]|=1ull<<(slot%64);runqueues[cpu].count++;t->rq_cpu=(int32_t)cpu;
+ sched_lock_release();
 }
 static void rq_pull(Task*t){
  int cpu=t->rq_cpu;t->rq_cpu=-1;
  if(cpu<0||cpu>=SF_MAX_CPUS)return;
  unsigned slot=(unsigned)(t-tasks);uint64_t mask=1ull<<(slot%64);
+ sched_lock_acquire();
  if(runqueues[cpu].bits[slot/64]&mask){runqueues[cpu].bits[slot/64]&=~mask;if(runqueues[cpu].count)runqueues[cpu].count--;}
+ sched_lock_release();
 }
 void sched_dequeue(Task*t){rq_pull(t);}
 /* 唤醒/创建时选核：亲和掩码内在线队列最短的 CPU；无可用核则暂不排队。 */

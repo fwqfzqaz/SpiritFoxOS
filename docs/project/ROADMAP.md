@@ -334,7 +334,7 @@ K0 已 `DONE`。**K1.1 每 CPU 运行队列**、**K1.2 每 CPU LAPIC 定时器**
 | K1.1 每 CPU 运行队列 | DONE | E1+E2 | 2026-12-30 | `test_scheduler`（E1）；`qemu_smp_test --cpus 1 2`（E2）；`SYS_TASK_AFFINITY=58` |
 | K1.2 每 CPU 定时器 | DONE | E1+E2 | 2027-01-01 | `test_scheduler` 滴答归属（E1）；`qemu_smp_test --cpus 1 2 4` 每核 `[TIME] cpu=… local tick`（E2） |
 | K1.3 定向 IPI | DONE | E1+E2 | 2027-01-01 | `test_scheduler` 目标掩码（E1）；`qemu_smp_test --cpus 1 2 4` 关机前 `[SMP] ipi … broadcast=0` 且多核定向抢占 >0（E2） |
-| K1.4 拆锁与锁序 | DOING | E1+E2 | 2027-01-02 | 锁序断言 + `page_lock` + `console_lock` + 控制台快路径：`test_lock_order`（E1，含三级全序）；`qemu_smp_test --cpus 1 2 4`（E2，`[CONS] fast irq/read` 非零）；调度/地址空间/IPC/SHM/设备锁待拆 |
+| K1.4 拆锁与锁序 | DOING | E1+E2 | 2027-01-02 | 五个子系统（调度队列/页池/IPC/SHM/设备）+ 时钟已各用独立锁，锁序断言与 `test_lock_order` 五级全序齐备；仅剩 8 vCPU 验收（本机 2 宿主核跑不完启动自检，HEAD 基线同样失败） |
 | K1.5 x2APIC 与 IRQ 亲和 | TODO | — | — | — |
 | K1.6 调度结构 | TODO | — | — | — |
 | K1.7 多核基准 | TODO | — | — | — |
@@ -404,6 +404,7 @@ K1.1 → K2.1 → K2.2 → [新任务：按 CPU 页错误统计] → K2.3
 
 ## 9. 变更记录
 
+- **2027-01-02（K1.4 调度锁）**：新增等级 3 的 `sched_lock`，只落在 `rq_push`/`rq_pull` 两个最底层的入队/出队写入上，每 CPU 队列位图与计数由它独占；上层（`sched_enqueue`/`sched_dequeue`/`rq_collect`/`rq_steal`/`schedule`）只组合这两个原语，不会同级重入；候选扫描是无锁读取，容忍与他核入队并发（漏掉的任务下一轮重新入队）。任务表与 `schedule()` 本身仍归内核锁。至此 4.1 列出的调度、内存、IPC、SHM、设备（外加时钟）都已各用独立锁，锁序文档与断言齐备；仅剩 8 vCPU 验收受本机（2 宿主核）限制。
 - **2027-01-02（K1.4 IPC 锁）**：新增等级 2 的 `ipc_lock`，端点环、随附能力锚点与累计字节数由它独占；`ipc_syscall`/`ipc_cleanup`/`ipc_deadlines`/`ipc_grant`/`ipc_stats_snapshot` 在入口统一取放锁，静态辅助函数假定已在锁内。持锁期间允许调调度（3，阻塞/唤醒）与输出（5）。
 - **2027-01-02（K1.4 设备锁）**：新增等级 2 的 `device_lock`，设备槽位属主/BDF、IRQ 置位与 pending、DMA 金丝雀、隔离标志与状态快照由它独占；`pci_read`/`device_status`/`device_release`/`device_forget`/`device_poll`/`device_grant`/`device_io`/`device_irq_*` 在入口统一取放锁，实现函数改名 `*_locked` 供组合调用（不会同级重入）。PCI 配置空间的 CF8/CFC 端口对与 IOAPIC 间接寄存器是共享硬件状态，一并串行化；VT-d 授权/撤销也在这把锁下。
 - **2027-01-02（K1.4 时钟锁）**：新增等级 2 的 `clock_lock`，墙钟锚点、锚点滴答、时区与 FADT 世纪/复位事实由它独占；`clock_get`/`clock_anchor`/`clock_platform`/`platform_port` 在入口统一取放锁。CMOS 索引/数据端口是两个寄存器，多核并发会写坏读回值，平台端口准入一并串行化——拆锁顺带修掉一处真实竞态。

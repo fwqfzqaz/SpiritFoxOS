@@ -1,6 +1,6 @@
 # 项目当前状态
 
-更新日期：2027-01-02 · 文档版本 3.6 · 当前阶段 **K1（调度与多核可扩展；K1.1 每 CPU 运行队列、K1.2 每 CPU LAPIC 定时器、K1.3 定向 IPI 已落地，K1.4 拆锁进行中：锁序框架、页池锁、控制台锁与控制台快路径已落地）**
+更新日期：2027-01-02 · 文档版本 3.7 · 当前阶段 **K1（调度与多核可扩展；K1.1–K1.3 已落地，K1.4 拆锁：五个子系统与时钟均已各用独立锁，仅剩 8 vCPU 验收受本机限制）**
 
 ## 0. 三份文档怎么配合
 
@@ -92,7 +92,7 @@ SpiritFoxOS 已经是一个**能启动、能隔离、能运行 ring 3 模块与�
 - 任务亲和掩码默认全核，`SYS_TASK_AFFINITY=58`（仅 PID1）可查询/设置；实测稳定覆盖 1/2/4 核，8 核启动仍会在 boot 自检处中断（归 K1 收口，属定时器/全局锁/控制台竞态而非队列丢失；2 核宿主上 HEAD 基线同样失败）。
 - 定时器改成每核本地：BSP 用 PIT 通道 2 的 10 ms 窗口校准 LAPIC 周期计数，随后每核以 100 Hz 的 LAPIC 周期定时器（向量 `0x72`）驱动自己的抢占，PIT 的 IRQ0 被屏蔽、只在 LAPIC 不可用时兜底；全局 `ticks`、预算窗口与 IPC 截止时间仍只由 CPU0 推进，避免多核各推进一次让时间快 N 倍。
 - 定向 IPI 已落地（抢占单播 + 按 pid 页表定向 TLB 失效），但没有完成确认：`space_unmap_range()` 发完失效 IPI 就返回，不等对端 ack，极端情况下对端仍可能在极短窗口内使用旧翻译；广播只剩 PIT 兜底路径。
-- 锁仍以全局锁为主，但已引入锁序框架：锁带等级、每 CPU 记录持锁等级位图，乱序获取在入队前 panic（宿主 `test_lock_order` 覆盖规则与拒绝路径）。已拆出两把锁：等级 2 的页池锁（帧位图/属主/游标/空闲计数/每进程页计数，叶子锁）与等级 3 的控制台锁（串口输入输出、framebuffer、启动日志行缓冲）；串口输入中断与 PID1 的 `SYS_CONSOLE_READ` 已走不持全局锁的快路径（关机前打印 `[CONS] fast irq/read` 供 E2 断言）。调度、地址空间结构、IPC/SHM、设备、时钟仍共用等级 1 的 `kernel_lock`，拆锁继续进行。
+- 锁已按子系统拆开：等级 1 内核锁（任务表与地址空间结构）、等级 2 子系统锁（IPC/SHM/设备/时钟）、等级 3 调度队列锁、等级 4 页池锁、等级 5 控制台锁；锁带等级、每 CPU 记录持锁位图，乱序或同级重入在入队前 panic（`test_lock_order` 覆盖五级全序与各类拒绝）。串口输入中断与 PID1 的 `SYS_CONSOLE_READ` 走不持全局锁的快路径。仍完全归内核锁的是任务表状态迁移、PTE 遍历与 `schedule()` 本身。
 - 结论：现在的 8 核上限只是**结构上允许**，不是**性能上成立**。
 
 ### 4.2 内存：地址空间是固定拼图
@@ -187,7 +187,8 @@ SpiritFoxOS 已经是一个**能启动、能隔离、能运行 ring 3 模块与�
 
 ## 8. 变更记录
 
-- **2027-01-02（K1.4 IPC 锁）**：新增等级 2 的 `ipc_lock`，端点环、随附能力锚点与累计字节数由它独占；`ipc_syscall`/`ipc_cleanup`/`ipc_deadlines`/`ipc_grant`/`ipc_stats_snapshot` 在入口取放锁，静态辅助函数假定已在锁内；持锁期间允许调调度（阻塞/唤醒）与输出。
+- **2027-01-02（K1.4 调度锁）**：新增等级 3 的 `sched_lock`，只落在 `rq_push`/`rq_pull` 两个最底层入队/出队写入上，每 CPU 队列位图与计数由它独占；上层只组合这两个原语，不会同级重入；候选扫描是无锁读取，容忍并发入队。任务表与 `schedule()` 本身仍归内核锁。至此 4.1 列出的五个子系统（外加时钟）都已各用独立锁。
+- **2027-01-02（K1.4 IPC 锁）**：新增等级 2 的 `ipc_lock`，端点环、随附能力锚点与累计字节数由它独占；`ipc_syscall`/`ipc_cleanup`/`ipc_deadlines`/`ipc_grant`/`ipc_stats_snapshot` 在入口取放锁，静态辅助函数假定已在锁内；持锁期间允许调调度（阻塞/唤醒）与输出。E2 `qemu_echo_channel_test`、`qemu_ipc_stats_test` 均通过。
 - **2027-01-02（K1.4 设备锁）**：新增等级 2 的 `device_lock`，设备槽位属主/BDF、IRQ 置位与 pending、DMA 金丝雀、隔离标志与状态快照由它独占；`pci_read`/`device_status`/`device_release`/`device_forget`/`device_poll`/`device_grant`/`device_io`/`device_irq_*` 在入口取放锁，实现函数改名 `*_locked` 供组合调用；PCI 配置端口对与 IOAPIC 间接寄存器、VT-d 授权/撤销都在这把锁下串行化。E2 `qemu_hardware_test` 通过（ahci/nvme/nvme4k）。
 - **2027-01-02（K1.4 时钟锁）**：新增等级 2 的 `clock_lock`，墙钟锚点、锚点滴答、时区与 FADT 世纪/复位事实由它独占；`clock_get`/`clock_anchor`/`clock_platform`/`platform_port` 在入口取放锁，CMOS 索引/数据两端口的多核并发也在这把锁内串行化。E2 `qemu_platform_test` 通过（两次启动 RTC 基线不同、realtime 走 RTC 锚点、uptime 单调、重启经 ACPI/0xCF9/i8042 回退完成）。
 - **2027-01-02（K1.4 共享内存锁）**：新增等级 2 的 `shm_lock`，共享内存槽位、授权表与映射表由它独占；`shm_syscall`/`shm_release_pid` 在入口统一取放锁，内部实现保持每条 return 都在锁内。锁序重排为内核锁(1) → 子系统锁(2) → 调度锁(3) → 页池锁(4) → 控制台锁(5)，`test_lock_order` 验证五级全序与"子系统锁互套""页池锁内取子系统锁"的拒绝；E1 139 项全绿，E2 `qemu_gui_test` 通过（图形栈实际走 create/map/grant/close 与进程终结回收）。
