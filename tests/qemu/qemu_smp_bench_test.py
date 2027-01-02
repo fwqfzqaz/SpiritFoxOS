@@ -131,6 +131,9 @@ def run(cpu_counts=(1, 2)):
         first = boots[0]
         assert boots[1]['spin_ops_per_s'] >= first['spin_ops_per_s'] * 1.5, (
             'user-space control line did not scale', boots)
+        # K1.8 的第一片：SYS_TICKS 走免锁快路径后，系统调用行不再随核数回退。
+        assert boots[1]['syscall_ops_per_s'] >= first['syscall_ops_per_s'] * 1.2, (
+            'lock-free syscall fast path did not scale', boots)
         for prev, cur in zip(boots, boots[1:]):
             assert cur['tlb_ns_per_unmap'] >= prev['tlb_ns_per_unmap'] * 0.85, (
                 'TLB shootdown cost fell while targets grew', boots)

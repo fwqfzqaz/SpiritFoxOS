@@ -475,7 +475,7 @@ static long syscall(Frame*f){Task*t=&tasks[current];uint64_t a=f->rdi,b=f->rsi,c
   thread_exit(t,(int)a);return 0;
  case SYS_YIELD:return 0;
  case SYS_LOG:{if(b>512||!user_range(t,a,b,0))return SF_DENIED;char buf[513];copy_in(t,buf,a,b);buf[b]=0;serial(buf);return b;}
- case SYS_TICKS:return ticks;
+ case SYS_TICKS:return ticks; /* 真机先命中 interrupt_dispatch 的免锁快路径，这里供宿主用例与兼容入口 */
  case SYS_IPC_STATS:{if(t->pid!=1)return SF_DENIED;if(b!=sizeof(SfIpcStats)||c)return SF_INVALID;SfIpcStats info;ipc_stats_snapshot(&info);return copy_out(t,a,&info,sizeof(info));}
  case SYS_CAPACITY_INFO:{
   if(b!=sizeof(SfCapacityInfo)||c)return SF_INVALID;
@@ -728,6 +728,12 @@ Frame *interrupt_dispatch(Frame*f){
   Task*t=&tasks[current];
   if(t->pid==1&&!t->compat_handler){console_fast_read++;f->rax=console_read();return f;}
  }
+ /* K1.8 快路径：只读全局标量、不碰任务表与用户内存的系统调用不取内核锁。
+  * SYS_TICKS 读一个 8 字节对齐的计数（x86 单次读不会撕裂），也不改任何调度
+  * 状态，因此不需要重调度、不需要 arch_save；抢占仍由每 CPU 的 100 Hz 本地
+  * 定时器保证。这里也不走 device_poll——轮询服务的是调用者自己的设备请求，
+  * 设备中断与驱动进程的阻塞/唤醒仍走原来加锁的路径。 */
+ if(f->vector==VEC_SYSCALL&&(f->cs&3)&&f->rax==SYS_TICKS&&current>=0){f->rax=(long)ticks;return f;}
  kernel_lock_acquire();
  if(f->vector==VEC_APIC_TIMER){
   if(f->cs&3){Task*t=&tasks[current];arch_save(t);t->frame=f;}
