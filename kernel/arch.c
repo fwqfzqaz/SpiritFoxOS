@@ -203,15 +203,23 @@ int arch_fpu_fault(Task*t){
 }
 /* 本核已装载的地址空间与 TLS 基址（0 表示 CR3 未知，必须重装）。写 CR3 会
  * 清空本核 TLB，同进程线程共享 cr3，因此换线程时这次写往往是纯浪费；TLS 基址
- * 写的是 MSR，代价更高且多数线程都是 0。两者都先比对再写（K1.8 第五片）。 */
-static uint64_t active_cr3[SF_MAX_CPUS],active_fs[SF_MAX_CPUS];
-static uint64_t mm_cr3_writes,mm_cr3_skips,mm_fs_writes,mm_fs_skips;
+ * 写的是 MSR，代价更高且多数线程都是 0。两者都先比对再写（K1.8 第五片）。
+ * "同 CR3 就跳过"还需要一个全局失效代数（K1.8 第六片）：调度器不再持内核锁，
+ * "别的核拆掉 PTE、算出定向失效掩码"与"本核跳过 CR3 写"之间出现了窗口——本核
+ * 在换线程时既不在掩码里（此刻无主）、又要跳过写（同一个 cr3），旧的 TLB 项
+ * 就会留下来。拆映射方先抬代数、再算掩码；本核在认领所有权之后读代数，两种
+ * 先后都安全：要么被算进掩码收到 IPI，要么代数已变而强制重写 CR3（整表失效）。 */
+static uint64_t active_cr3[SF_MAX_CPUS],active_fs[SF_MAX_CPUS],active_gen[SF_MAX_CPUS];
+static uint64_t mm_tlb_gen,mm_cr3_writes,mm_cr3_skips,mm_fs_writes,mm_fs_skips;
+/* 抬全局失效代数：任何改动过用户 PTE 并因此要发定向失效的路径在算掩码之前调。 */
+void arch_tlb_bump(void){__atomic_fetch_add(&mm_tlb_gen,1,__ATOMIC_ACQ_REL);}
 /* 显式装载地址空间：boot_cr3（进程终结/异常隔离）与任务切换共用，写入后同步
  * 本核缓存，避免"内核路径偷偷换过 CR3、调度器还以为没换"导致跳过必需的装载。 */
 void arch_cr3_load(uint64_t cr3){
  unsigned c=cpu_index();if(c>=SF_MAX_CPUS)c=0;
- if(cr3&&active_cr3[c]==cr3){mm_cr3_skips++;return;}
- __asm__ volatile("mov %0,%%cr3"::"r"(cr3):"memory");active_cr3[c]=cr3;mm_cr3_writes++;
+ uint64_t gen=__atomic_load_n(&mm_tlb_gen,__ATOMIC_ACQUIRE);
+ if(cr3&&active_cr3[c]==cr3&&active_gen[c]==gen){mm_cr3_skips++;return;}
+ __asm__ volatile("mov %0,%%cr3"::"r"(cr3):"memory");active_cr3[c]=cr3;active_gen[c]=gen;mm_cr3_writes++;
 }
 /* 汇编路径换了 CR3（enter_idle 切到 AP 内核地址空间）却无法回调这里：进空闲前
  * 显式作废缓存，下一次任务切换一定重装。 */

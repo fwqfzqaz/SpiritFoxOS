@@ -130,17 +130,17 @@ int main(void){
  CHECK(invoke(0,SYS_TASK_CPU_BUDGET,1,50,SF_LIMIT_SET)==50);
  ticks=100;cpu_window_reset();current=0;for(unsigned i=0;i<50;i++)cpu_account();
  CHECK(invoke(0,SYS_TASK_CPU_BUDGET,1,0,SF_LIMIT_USED)==50);
- tasks[0].cpu=-1;tasks[0].state=T_READY;CHECK(!task_schedulable(&tasks[0]));
+ tasks[0].cpu=-1;tasks[0].state=T_READY;CHECK(!task_schedulable(&tasks[0],0));
  CHECK(invoke(0,SYS_TASK_CPU_BUDGET,1,40,SF_LIMIT_SET)==SF_BUSY&&tasks[0].cpu_budget==50);
  CHECK(invoke(0,SYS_TASK_CPU_BUDGET,1,50,SF_LIMIT_SET)==50);
- ticks=200;cpu_window_reset();CHECK(tasks[0].cpu_used==0&&task_schedulable(&tasks[0]));
- CHECK(invoke(0,SYS_TASK_CPU_BUDGET,1,0,SF_LIMIT_SET)==0&&task_schedulable(&tasks[0]));
+ ticks=200;cpu_window_reset();CHECK(tasks[0].cpu_used==0&&task_schedulable(&tasks[0],0));
+ CHECK(invoke(0,SYS_TASK_CPU_BUDGET,1,0,SF_LIMIT_SET)==0&&task_schedulable(&tasks[0],0));
  /* 同级线程消耗计入同一进程主线程预算。 */
  reset(2);tasks[0].cr3=0x2000;CHECK(create(0,entry,0)==2);
  CHECK(invoke(0,SYS_TASK_CPU_BUDGET,1,3,SF_LIMIT_SET)==3);
  current=1;for(unsigned i=0;i<3;i++)cpu_account();CHECK(tasks[0].cpu_used==3);
- tasks[1].cpu=-1;tasks[1].state=T_READY;CHECK(!task_schedulable(&tasks[1]));
- current=0;ticks=300;cpu_window_reset();CHECK(task_schedulable(&tasks[1]));
+ tasks[1].cpu=-1;tasks[1].state=T_READY;CHECK(!task_schedulable(&tasks[1],0));
+ current=0;ticks=300;cpu_window_reset();CHECK(task_schedulable(&tasks[1],0));
  /* 优先级设置传播到该进程全部线程。 */
  reset(2);tasks[0].cr3=0x2000;CHECK(create(0,entry,0)==2);
  CHECK(invoke(0,SYS_TASK_PRIORITY,1,2,SF_PRIORITY_SET)==2&&tasks[0].priority==2);

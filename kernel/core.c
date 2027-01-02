@@ -46,6 +46,10 @@ static uint32_t rq_pick_words;
 #ifndef SF_HOST_TEST
 static KernelLock sched_lock={0,0,LOCK_RANK_SCHED};
 #endif
+/* 每 CPU"上一次换出、所有权还没交还"的槽位（-1 表示没有）。换出时本核仍在该
+ * 线程的内核栈上，交还所有权会让别的核立刻认领同一线程、两台核共用一条 kstack，
+ * 因此先记在这里，等下一次进 schedule()（那时本核已换到另一条栈或空闲栈）再交还。 */
+static int stale[SF_MAX_CPUS];
 static uint32_t next_pid=1;static uint64_t bundle_phys,bundle_bytes,boot_cr3;
 /* 唤醒/创建路径的入队 + 定向踢核；定义在运行队列之后，这里先声明。 */
 static void sched_enqueue_kick(Task*t);
@@ -61,6 +65,36 @@ static struct {
 static uint32_t spawn_ticket_seq;
 static void kill_process(uint32_t,int);
 static int futex_wake(uint32_t,uint64_t,uint32_t);
+/* 认领一个就绪线程：把运行所有权从"未拥有"CAS 到本核编号；已经属于本核的
+ * （抢占窗口里又把自己选回来）直接沿用。成功后再复查状态与亲和，任一项不
+ * 成立就当场归还。所有选择路径都必须经这一步才能把线程切进用户态，因此终结
+ * 侧的 CAS(NONE→GONE) 不会与"刚被切进去的线程"赛跑。acquire/release 语义
+ * 同时保证线程上一次保存的返回帧对下一个核可见。 */
+static int task_claim(Task*t,unsigned ci){
+ int32_t expect=TASK_CPU_NONE;
+ if(__atomic_load_n(&t->cpu,__ATOMIC_ACQUIRE)!=(int32_t)ci){
+  if(!__atomic_compare_exchange_n(&t->cpu,&expect,(int32_t)ci,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))return 0;
+ }
+ if(task_state_load(t)!=T_READY||!(t->affinity&(1u<<ci))){__atomic_store_n(&t->cpu,TASK_CPU_NONE,__ATOMIC_RELEASE);return 0;}
+ return 1;
+}
+/* 归还运行所有权：只由拥有它的那台核调用。调用点必须保证本核已经不在该线程
+ * 的内核栈上，否则另一台核会立刻认领同一线程、两台核共用一个 kstack（见
+ * schedule() 里的 stale 延迟归还）。 */
+static void task_release(Task*t){__atomic_store_n(&t->cpu,TASK_CPU_NONE,__ATOMIC_RELEASE);}
+/* 终结仲裁：只有 CAS(NONE→GONE) 成功（或本来就是 GONE）才算"该线程已停"。
+ * 仍被某核拥有时返回 0，调用方让出内核锁等那台核自己让出——终结方从不强行
+ * 清空别人的所有权，否则两台核会同时"拥有"同一个线程的栈。 */
+static int task_stop_claim(Task*t){
+ for(;;){
+  int32_t v=__atomic_load_n(&t->cpu,__ATOMIC_ACQUIRE);
+  if(v==TASK_CPU_GONE)return 1;
+  if(v!=TASK_CPU_NONE)return 0;
+  int32_t expect=TASK_CPU_NONE;
+  if(__atomic_compare_exchange_n(&t->cpu,&expect,TASK_CPU_GONE,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))return 1;
+ }
+}
+
 /* 中断向量编号见 kernel.h：定时器、IPI 与系统调用共用同一份定义。 */
 /* UEFI 传递的内存描述符结构见 kernel.h（BootMemory）。 */
 extern uint8_t kernel_end[];
@@ -87,6 +121,17 @@ static int valid_plan(const SfLoadPlan*p,Task*parent){
   if(s->flags==5&&p->entry>=s->rva&&p->entry-s->rva<s->bytes)entry=1;
  }return entry;
 }
+/* 槽位可否复用：空或已死，并且没有哪台核还把它当成"正在运行的线程"。后者是
+ * 拆掉内核锁之后必须显式检查的一条：退出线程的内核栈要等本核在 schedule()
+ * 里真正换栈之后才算空闲，而新任务初始化会 memset 整个 kstack——若此时那台核
+ * 还在用自己的返回地址，就会把正在执行的代码路径一起清掉。cpu_currents 由
+ * 拥有它的核在换栈那一刻（而不是一进门）更新，读到的槽位号就是"仍在用栈"的
+ * 证据。 */
+static int task_slot_free(int slot){
+ if(task_state_load(&tasks[slot])!=T_EMPTY&&task_state_load(&tasks[slot])!=T_DEAD)return 0;
+ for(unsigned c=0;c<SF_MAX_CPUS;c++)if(cpu_currents[c]==slot)return 0;
+ return 1;
+}
 /* 创建任务（带私有页预算）：分配 PID 与任务槽、建立独立页表、逐页复制/清零
  * 已校验的镜像段、铺设用户栈与参数页，按计划授予 manager/service/设备能力。
  * 失败路径必须完整回滚（设备释放、IPC 清理、页表与页归还），并标记 T_DEAD。 */
@@ -95,7 +140,7 @@ static int task_new_validated(const SfLoadPlan*p,Task*parent,int bootstrap,uint3
  int result=SF_NO_SPACE;
  unsigned procs=0;for(unsigned i=0;i<SF_MAX_THREADS;i++)if(tasks[i].main&&(tasks[i].state==T_READY||tasks[i].state==T_BLOCKED))procs++;
  if(!bootstrap&&procs>=capacity_task_budget())return SF_NO_SPACE;
- int slot=-1;for(unsigned i=0;i<SF_MAX_THREADS;i++)if(tasks[i].state==T_EMPTY||tasks[i].state==T_DEAD){slot=i;break;}if(slot<0)return SF_NO_SPACE;
+ int slot=-1;for(unsigned i=0;i<SF_MAX_THREADS;i++)if(task_slot_free((int)i)){slot=i;break;}if(slot<0)return SF_NO_SPACE;
  task_scan_touch((unsigned)slot);
  long pid=sf_pid_take(&next_pid);if(pid<0)return (int)pid;
  Task*t=&tasks[slot];/* Preserve capability generations across slot reuse. */
@@ -145,7 +190,7 @@ static void spawn_grant_clear(void){
  * 最后遗忘设备绑定；exit_status 供父任务通过 SYS_TASK_STATUS 观测。 */
 void task_dead(Task*t,int status){/* 先撤销共享内存引用，再归还页池，避免他进程 PTE 指向已回收页。 */
  if(spawn_grant.target==t->pid)spawn_grant_clear();
- shm_release_pid(t->pid);device_release(t);ipc_cleanup(t);sched_dequeue(t);t->state=T_DEAD;t->exit_status=status;t->cpu=-1;arch_fpu_detach(t);
+ shm_release_pid(t->pid);device_release(t);ipc_cleanup(t);sched_dequeue(t);task_state_store(t,T_DEAD);t->exit_status=status;task_release(t);arch_fpu_detach(t);
 #ifndef SF_HOST_TEST
  int ci=(int)cpu_index();if(cpu_currents[ci]>=0&&tasks[cpu_currents[ci]].pid==t->pid)arch_cr3_load(boot_cr3);
 #endif
@@ -160,7 +205,7 @@ static void thread_exit(Task*t,int status){
  if(t->clear_tid&&user_range(t,t->clear_tid,4,1)){uint32_t zero=0;if(!copy_out(t,t->clear_tid,&zero,4))futex_wake(t->pid,t->clear_tid,1);}
  space_unmap_range(t,thread_stack(t),SF_THREAD_STACK_BYTES);
  if(t->compat_frame)space_unmap_range(t,t->compat_frame,SF_PAGE);
- t->state=T_DEAD;t->exit_status=status;t->cpu=-1;sched_dequeue(t);arch_fpu_detach(t);
+ task_state_store(t,T_DEAD);t->exit_status=status;task_release(t);sched_dequeue(t);arch_fpu_detach(t);
  if(m->thread_count)m->thread_count--;
  m->thread_slots&=~(1u<<t->thread_slot);
 }
@@ -178,13 +223,17 @@ static void kill_process(uint32_t pid,int status){
  static Task*kill_list[SF_MAX_THREADS];unsigned nk=0;
  for(unsigned i=0;i<SF_MAX_THREADS;i++){
   Task*x=&tasks[i];if(x->pid!=pid||x->state==T_EMPTY||x->state==T_DEAD)continue;
-  x->state=T_DEAD;x->exit_status=status;sched_dequeue(x);
-  if(x->cpu==ci){x->cpu=-1;continue;}
+  sched_dequeue(x);task_state_store(x,T_DEAD);x->exit_status=status;
+  /* 本核正在运行它就当场用 CAS 取得终止所有权；其余留给下面的仲裁循环。 */
+  int32_t expect=ci;
+  if(__atomic_compare_exchange_n(&x->cpu,&expect,TASK_CPU_GONE,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))continue;
   kill_list[nk++]=x;
  }
  smp_preempt_mask(task_cpu_mask(pid));
+ /* 等对核在 schedule() 里归还所有权：调度器已不持内核锁，因此这里必须让出
+  * 内核锁，否则那台核进不了调度、也就永远交不出所有权。 */
  for(unsigned k=0;k<nk;k++){
-  for(unsigned spin=0;kill_list[k]->cpu>=0;spin++){
+  for(unsigned spin=0;!task_stop_claim(kill_list[k]);spin++){
    if(spin>10000000u)panic("thread stop timeout");
    kernel_lock_release();__asm__ volatile("pause");kernel_lock_acquire();
   }
@@ -194,13 +243,17 @@ static void kill_process(uint32_t pid,int status){
  }
  m->thread_slots=1;m->thread_count=1;task_dead(m,status);
 }
-int task_schedulable(const Task*t){
- if(t->state!=T_READY||t->cpu!=-1)return 0;
+/* 可被 cpu 选中的判据：就绪、运行所有权不属于别的核（本核在抢占窗口里保留
+ * 的那种归属算"自己的"），且 CPU 预算未耗尽。 */
+int task_schedulable(const Task*t,unsigned cpu){
+ if(task_state_load(t)!=T_READY)return 0;
+ int32_t owner=__atomic_load_n(&t->cpu,__ATOMIC_ACQUIRE);
+ if(owner!=TASK_CPU_NONE&&owner!=(int32_t)cpu)return 0;
  const Task*m=task_main_c(t);
  return m->cpu_budget==0||m->cpu_used<m->cpu_budget;
 }
 void task_kill(uint32_t pid,int status){kill_process(pid,status);}
-void task_wake(Task*t){t->state=T_READY;t->wait_futex=0;t->wait_deadline=0;t->ready_since=ticks;sched_enqueue_kick(t);}
+void task_wake(Task*t){task_state_store(t,T_READY);t->wait_futex=0;t->wait_deadline=0;t->ready_since=ticks;sched_enqueue_kick(t);}
 void cpu_account(void){int c=cpu_currents[cpu_index()];if(c<0)return;Task*m=task_main(&tasks[c]);if(m->cpu_budget&&m->cpu_used<UINT64_MAX)m->cpu_used++;}
 /* 预算窗口重置：所有主线程已用计数清零后，因预算耗尽落进不可选级的排队线程
  * 要在本窗口重新可选，因此紧跟着重分级（定义见运行队列一节）。 */
@@ -211,17 +264,19 @@ static unsigned online_mask(void){return smp_online_mask();}
 /* 有效优先级（与 Rust 参照实现 sf_sched_pick 的 score 逐位一致）：基础优先级
  * 加每 SF_PRIORITY_AGING_TICKS 滴答一级老化、封顶 SF_PRIORITY_MAX；预算耗尽
  * 或级别越界的线程落到 RQ_LEVEL_OFF，暂时不参与选择。 */
-static unsigned rq_level_of(const Task*t,uint64_t now){
- if(t->priority>SF_PRIORITY_MAX||!task_schedulable(t))return RQ_LEVEL_OFF;
+static unsigned rq_level_of(const Task*t,uint64_t now,unsigned cpu){
+ if(t->priority>SF_PRIORITY_MAX||!task_schedulable(t,cpu))return RQ_LEVEL_OFF;
  uint64_t age=now>=t->ready_since?now-t->ready_since:0,boost=age/SF_PRIORITY_AGING_TICKS;
  return boost>=(SF_PRIORITY_MAX-t->priority)?SF_PRIORITY_MAX:t->priority+(unsigned)boost;
 }
 /* 摘位：一个槽位在五级位图里最多占一个位，写法统一走这里。 */
 static void rq_bit_clear(RunQueue*q,unsigned slot){uint64_t m=1ull<<(slot%64);for(unsigned l=0;l<RQ_LEVELS;l++)q->level[l][slot/64]&=~m;}
-/* 重算级别并放回位图（调用方持 sched_lock）：入队、老化到期、预算窗口重置与
- * 优先级/预算变更共用。级别低于上限时把下一次晋升的到期滴答挂进老化环。 */
-static void rq_place(unsigned cpu,unsigned slot,uint64_t now){
- RunQueue*q=&runqueues[cpu];Task*t=&tasks[slot];unsigned l=rq_level_of(t,now);uint64_t m=1ull<<(slot%64);
+/* 以下 rq_*_l 原语都要求调用方已持调度锁（等级 3）：schedule() 把"选择—认领
+ * —提交"放进同一段锁，若每个原语各自取锁就会被锁序断言判成同级重入。对外的
+ * sched_enqueue/sched_dequeue/sched_relevel/rq_age/rq_steal 仍是加锁包装，供
+ * 仍持内核锁的唤醒与配置路径调用（锁序 1→3 合法）。 */
+static void rq_place_l(unsigned cpu,unsigned slot,uint64_t now){
+ RunQueue*q=&runqueues[cpu];Task*t=&tasks[slot];unsigned l=rq_level_of(t,now,cpu);uint64_t m=1ull<<(slot%64);
  rq_bit_clear(q,slot);q->level[l][slot/64]|=m;
  if(l<SF_PRIORITY_MAX&&l>=t->priority){uint64_t due=t->ready_since+(uint64_t)(l+1-t->priority)*SF_PRIORITY_AGING_TICKS;if(due>t->ready_since)q->aging[due%RQ_AGING_SLOTS][slot/64]|=m;}
 }
@@ -235,52 +290,52 @@ static unsigned rq_stored_level(unsigned cpu,unsigned slot){
  * 因此逐位比对"位图里的级别"与"按当前滴答算出的级别"——相等说明期限还没到
  * （或提前命中），保留这一位等下一次；不等就按当前滴答重放（晋升，或字段被
  * 绕过调度接口改动后的纠正）。已封顶的线程不该再占位，残留位直接丢弃。 */
-static void rq_expire(unsigned cpu,uint64_t*bucket,uint64_t now){
+static void rq_expire_l(unsigned cpu,uint64_t*bucket,uint64_t now){
  for(unsigned w=0;w<RQ_WORDS;w++){
   uint64_t bits=bucket[w];
   while(bits){unsigned b=__builtin_ctzll(bits);bits&=bits-1;unsigned slot=w*64+b;uint64_t m=1ull<<b;Task*t=&tasks[slot];
-   if(t->rq_cpu!=(int32_t)cpu||t->state!=T_READY||t->cpu>=0){bucket[w]&=~m;continue;}
-   unsigned l=rq_stored_level(cpu,slot),want=rq_level_of(t,now);
+   if(t->rq_cpu!=(int32_t)cpu||task_state_load(t)!=T_READY||__atomic_load_n(&t->cpu,__ATOMIC_ACQUIRE)!=TASK_CPU_NONE){bucket[w]&=~m;continue;}
+   unsigned l=rq_stored_level(cpu,slot),want=rq_level_of(t,now,cpu);
    if(l>=SF_PRIORITY_MAX&&l==want){bucket[w]&=~m;continue;}
-   if(l!=want){bucket[w]&=~m;rq_place(cpu,slot,now);}
+   if(l!=want){bucket[w]&=~m;rq_place_l(cpu,slot,now);}
   }
  }
 }
 /* 把本核队列的级别补齐到 now：逐滴答推进，只碰到期槽，因此每滴答工作量与
  * 线程数无关；落后超过整环（长时间没有调度）时扫一遍全环，里面所有期限
- * 都已到期。调用方持内核锁。 */
-static void rq_age(unsigned cpu,uint64_t now){
- RunQueue*q=&runqueues[cpu];sched_lock_acquire();
+ * 都已到期。调用方持调度锁。 */
+static void rq_age_l(unsigned cpu,uint64_t now){
+ RunQueue*q=&runqueues[cpu];
  if(now<q->aged)q->aged=now;
- else if(now-q->aged>(uint64_t)RQ_AGING_SLOTS){for(unsigned k=0;k<RQ_AGING_SLOTS;k++)rq_expire(cpu,q->aging[k],now);q->aged=now;}
- else while(q->aged<now){q->aged++;rq_expire(cpu,q->aging[q->aged%RQ_AGING_SLOTS],now);}
- sched_lock_release();
+ else if(now-q->aged>(uint64_t)RQ_AGING_SLOTS){for(unsigned k=0;k<RQ_AGING_SLOTS;k++)rq_expire_l(cpu,q->aging[k],now);q->aged=now;}
+ else while(q->aged<now){q->aged++;rq_expire_l(cpu,q->aging[q->aged%RQ_AGING_SLOTS],now);}
 }
-static void rq_push(Task*t,unsigned cpu){
+#ifdef SF_HOST_TEST
+/* 宿主用例直接驱动老化，内核里只有 schedule() 调 rq_age_l。 */
+static __attribute__((unused)) void rq_age(unsigned cpu,uint64_t now){sched_lock_acquire();rq_age_l(cpu,now);sched_lock_release();}
+#endif
+static void rq_push_l(Task*t,unsigned cpu){
  if(t->rq_cpu>=0)return;
  unsigned slot=(unsigned)(t-tasks);uint64_t now=ticks;
- sched_lock_acquire();
- rq_place(cpu,slot,now);runqueues[cpu].count++;t->rq_cpu=(int32_t)cpu;
- sched_lock_release();
+ rq_place_l(cpu,slot,now);runqueues[cpu].count++;t->rq_cpu=(int32_t)cpu;
 }
 /* 从某核位图摘掉槽位：出队与陈旧位自愈共用，必要时同步修正 rq_cpu 记账。 */
-static void rq_take(unsigned cpu,unsigned slot,Task*t){
+static void rq_take_l(unsigned cpu,unsigned slot,Task*t){
  RunQueue*q=&runqueues[cpu];uint64_t m=1ull<<(slot%64);int queued=0;
- sched_lock_acquire();
  for(unsigned l=0;l<RQ_LEVELS&&!queued;l++)if(q->level[l][slot/64]&m)queued=1;
  rq_bit_clear(q,slot);
  if(queued){if(q->count)q->count--;if(t->rq_cpu==(int32_t)cpu)t->rq_cpu=-1;}
- sched_lock_release();
 }
-static void rq_pull(Task*t){
+static void rq_pull_l(Task*t){
  int cpu=t->rq_cpu;t->rq_cpu=-1;
  if(cpu<0||cpu>=SF_MAX_CPUS)return;
- rq_take((unsigned)cpu,(unsigned)(t-tasks),t);
+ rq_take_l((unsigned)cpu,(unsigned)(t-tasks),t);
 }
-void sched_dequeue(Task*t){rq_pull(t);}
+void sched_dequeue(Task*t){sched_lock_acquire();rq_pull_l(t);sched_lock_release();}
 /* 优先级/CPU 预算变更后，排队中的线程要按新配置重新分级——级别是入队时算好
  * 存进位图的，只改任务字段会让位图与实际策略脱节。 */
-static void sched_relevel(Task*t){if(t->rq_cpu<0)return;unsigned cpu=(unsigned)t->rq_cpu;sched_lock_acquire();rq_place(cpu,(unsigned)(t-tasks),ticks);sched_lock_release();}
+static void sched_relevel_l(Task*t){if(t->rq_cpu<0)return;rq_place_l((unsigned)t->rq_cpu,(unsigned)(t-tasks),ticks);}
+static void sched_relevel(Task*t){sched_lock_acquire();sched_relevel_l(t);sched_lock_release();}
 /* 预算窗口重置后的重新准入：把各核不可选级里的槽位就地重算级别，仍不可选
  * （级别越界或窗口内又耗尽）的会原样落回同一级。 */
 static void rq_readmit(uint64_t now){
@@ -289,7 +344,7 @@ static void rq_readmit(uint64_t now){
   RunQueue*q=&runqueues[cpu];
   for(unsigned w=0;w<RQ_WORDS;w++){
    uint64_t bits=q->level[RQ_LEVEL_OFF][w];if(!bits)continue;q->level[RQ_LEVEL_OFF][w]=0;
-   while(bits){unsigned b=__builtin_ctzll(bits);bits&=bits-1;Task*t=&tasks[w*64+b];if(t->rq_cpu!=(int32_t)cpu||t->state!=T_READY||t->cpu>=0)continue;rq_place(cpu,w*64+b,now);}
+   while(bits){unsigned b=__builtin_ctzll(bits);bits&=bits-1;Task*t=&tasks[w*64+b];if(t->rq_cpu!=(int32_t)cpu||task_state_load(t)!=T_READY||__atomic_load_n(&t->cpu,__ATOMIC_ACQUIRE)!=TASK_CPU_NONE)continue;rq_place_l(cpu,w*64+b,now);}
   }
  }
  sched_lock_release();
@@ -301,19 +356,24 @@ static unsigned rq_target_cpu(const Task*t){
  for(unsigned i=0;i<SF_MAX_CPUS;i++)if(mask&(1u<<i)){uint32_t n=runqueues[i].count;if(n<load){load=n;best=i;}}
  return best;
 }
+/* 入队：判定与落位必须在同一段调度锁里。唤醒方（另一核）先写状态再进这段锁，
+ * 被换出的核在同一段锁里先归还所有权再读状态——两侧都只看锁内最新值，因此
+ * 不会丢唤醒；此前这两步都在内核锁里，拆锁后这条不变式由调度锁承担。 */
+static void sched_enqueue_l(Task*t){
+ if(task_state_load(t)!=T_READY||__atomic_load_n(&t->cpu,__ATOMIC_ACQUIRE)!=TASK_CPU_NONE||t->rq_cpu>=0)return;
+ unsigned cpu=rq_target_cpu(t);if(cpu<SF_MAX_CPUS)rq_push_l(t,cpu);
+}
 /* 入队本身不发 IPI：schedule() 每次抢占都会把被换下的任务重新入队，若在那里
  * 踢核，两个核会互相把对方刚换下的任务搬回来（每 tick 一次迁移风暴）。
  * 只有"任务从不可运行变成可运行"的路径才用 sched_enqueue_kick() 踢一次。 */
-void sched_enqueue(Task*t){
- if(t->state!=T_READY||t->cpu>=0||t->rq_cpu>=0)return;
- unsigned cpu=rq_target_cpu(t);if(cpu<SF_MAX_CPUS)rq_push(t,cpu);
-}
+void sched_enqueue(Task*t){sched_lock_acquire();sched_enqueue_l(t);sched_lock_release();}
 /* 唤醒/创建路径：入队后定向踢一下任务落到的核；落回本核则不必自投。 */
 static void sched_enqueue_kick(Task*t){sched_enqueue(t);if(t->rq_cpu>=0)smp_preempt_cpu((unsigned)t->rq_cpu);}
 /* 启动期清空：所有任务槽未排队、所有 CPU 队列为空、老化游标归零。 */
 void sched_reset(void){
  for(unsigned i=0;i<SF_MAX_CPUS;i++)memset(&runqueues[i],0,sizeof(runqueues[i]));
  for(unsigned i=0;i<SF_MAX_THREADS;i++)tasks[i].rq_cpu=-1;
+ for(unsigned i=0;i<SF_MAX_CPUS;i++)stale[i]=-1;
 }
 /* 从位图里找 start 之后的第一个置位槽（含回卷），最多扫 2×RQ_WORDS 个字。 */
 static int rq_first(const uint64_t*lv,unsigned start){
@@ -340,8 +400,8 @@ static int rq_pick(unsigned cpu,int prev,int*level){
  return -1;
 }
 /* 本核空闲时从最长的其他在线队列迁移一个亲和允许本核的就绪任务；只看可选级
- * 位图，预算耗尽或级别越界的槽位不参与迁移。 */
-static int rq_steal(unsigned cpu){
+ * 位图，预算耗尽或级别越界的槽位不参与迁移。调用方持调度锁。 */
+static int rq_steal_l(unsigned cpu){
  unsigned online=online_mask(),best=SF_MAX_CPUS;uint32_t load=0;
  for(unsigned i=0;i<SF_MAX_CPUS;i++)if(i!=cpu&&(online&(1u<<i))&&runqueues[i].count>load){load=runqueues[i].count;best=i;}
  if(best==SF_MAX_CPUS)return 0;
@@ -350,78 +410,152 @@ static int rq_steal(unsigned cpu){
   uint64_t bits=q->level[l][w];
   while(bits){
    unsigned b=__builtin_ctzll(bits);bits&=bits-1;unsigned slot=w*64+b;Task*t=&tasks[slot];
-   if(t->state!=T_READY||t->cpu>=0||!(t->affinity&(1u<<cpu))||!task_schedulable(t))continue;
+   if(task_state_load(t)!=T_READY||__atomic_load_n(&t->cpu,__ATOMIC_ACQUIRE)!=TASK_CPU_NONE||!(t->affinity&(1u<<cpu))||!task_schedulable(t,cpu))continue;
    if(t->rq_cpu!=(int32_t)best)continue;
-   rq_pull(t);rq_push(t,cpu);return 1;
+   rq_pull_l(t);rq_push_l(t,cpu);return 1;
   }
  }
  return 0;
 }
+#ifdef SF_HOST_TEST
+/* 宿主用例直接验证迁移；内核里迁移只由 schedule() 调 rq_steal_l。 */
+static __attribute__((unused)) int rq_steal(unsigned cpu){sched_lock_acquire();int moved=rq_steal_l(cpu);sched_lock_release();return moved;}
+#endif
 #ifndef SF_HOST_TEST
 /* 每 CPU 空闲栈：空闲等待不能继续使用刚被换出任务的内核栈，否则该任务
  * 被其他 CPU 调度后两个 CPU 会复用同一 16KB 栈并互相覆盖中断帧。 */
 static uint8_t idle_stacks[SF_MAX_CPUS][16384] __attribute__((aligned(16)));
+/* 空闲循环：schedule() 不再需要内核锁，因此这里既不取也不放它——进空闲前
+ * 调度锁已经在 schedule() 里释放，持锁位图是干净的。 */
 void idle_loop(void){
- for(;;){__asm__ volatile("sti; hlt; cli":::"memory");kernel_lock_acquire();Frame*f=schedule();kernel_lock_release();arch_enter(f);}
+ for(;;){__asm__ volatile("sti; hlt; cli":::"memory");Frame*f=schedule();arch_enter(f);}
 }
-/* enter_idle 切到空闲栈后跳到这里：用 C 路径释放内核锁，顺带清掉本核的
- * 持锁等级位图（asm 里直接加 serving 会漏清，下一次取锁会被判为乱序）。 */
+/* enter_idle 切到空闲栈后跳到这里。全局锁在上一片已改为"进内核入口才取"，
+ * 空闲路径不再持有它，因此这里只进入 hlt 循环，不再释放任何锁。 */
 void idle_entry(void) __attribute__((noreturn));
-void idle_entry(void){kernel_lock_release();idle_loop();}
+void idle_entry(void){idle_loop();}
 #endif
-/* 调度入口：先把本核队列的老化补齐，再从最高有效级位图取一个槽位（必要时
- * 从其他核迁移），校验返回栈指针规范后经 arch_task 切换上下文。级内环顺序
- * 从上次运行的任务之后开始，因此同级线程轮转。被换出的就绪任务重新入队并
- * 重置等待起点；本核无候选时切到空闲栈后释放全局锁。 */
+/* 调度入口：只持调度锁（等级 3），不持内核锁——纯抢占/IPI/让出三条路径先在
+ * 内核锁里做完非调度工作（滴答、记账、系统调用、设备轮询），先释放内核锁再
+ * 进来选任务。选中的线程必须经 task_claim 认领运行所有权，因此终结侧
+ * （kill_process）永远能判定"该线程是否还会被切回用户态"。
+ * 先补齐本核队列老化，再从最高有效级位图取一个槽位（必要时从其他核迁移），
+ * 级内环顺序从上次运行的任务之后开始（同级线程轮转），校验返回栈指针规范后
+ * 提交并切上下文。被换出的就绪任务重新入队并重置等待起点；本核无候选时切到
+ * 空闲栈。
+ * 运行所有权在"本核还踩着它的内核栈"这段里始终不交还：换出的任务只是重新
+ * 进本核队列（别的核因归属在本核而拿不走），等本核真正换到另一条栈上之后、
+ * 下一次进调度时再交还（见 stale）。否则另一台核会立刻认领同一线程，两台核
+ * 共用一个 kstack，一方 push 的返回帧被另一方覆盖。 */
 Frame *schedule(void){
  int ci=(int)cpu_index(),prev=cpu_currents[ci];
- if(prev>=0){
-  Task*cur=&tasks[prev];
-  /* 被换出的任务重新开始等待：已在队列里就原地重分级（等待起点变了，老化
-   * 期限也必须跟着重算），否则按新起点重新入队。 */
-  if(cur->state==T_READY){cur->ready_since=ticks;cur->cpu=-1;if(cur->rq_cpu>=0)sched_relevel(cur);else sched_enqueue(cur);}
-  else cur->cpu=-1;
+ /* 本核现在跑在"上上次提交的那条栈"上（或空闲栈），上一轮换出的线程的栈已经
+  * 不再被本核使用，此刻交还所有权最安全：它重新变得可被任何核认领/迁移。
+  * 交还后再复查一次入队：唤醒方在另一核上可能因为"归属仍在本核"而放弃了入队
+  * （它先写状态、后进这段锁），两侧都只看锁内最新值，因此这里补上不会丢唤醒。 */
+ if(stale[ci]>=0){
+  unsigned target;
+  sched_lock_acquire();
+  Task*p=&tasks[stale[ci]];
+  if(__atomic_load_n(&p->cpu,__ATOMIC_ACQUIRE)==(int32_t)ci)task_release(p);
+  if(p->rq_cpu<0)sched_enqueue_l(p);
+  target=p->rq_cpu<0?SF_MAX_CPUS:(unsigned)p->rq_cpu;
+  stale[ci]=-1;sched_lock_release();
+  if(target<SF_MAX_CPUS&&target!=(unsigned)ci)smp_preempt_cpu(target);
+ }
+ Task*cur=prev>=0?&tasks[prev]:0;
+ if(cur){
+  /* 重新入队与"是否可运行"的判定必须在同一段调度锁里：唤醒方在另一核上先
+   * 写状态、后进同一段锁判归属，两侧都只看锁内最新值才不会丢唤醒。所有权
+   * 保留在本核（cpu 仍是 ci），因此别的核既认领不到也偷不走。 */
+  sched_lock_acquire();
+  if(task_state_load(cur)==T_READY){
+   /* 被换出的任务重新开始等待：已在队列里就原地重分级（等待起点变了，老化
+    * 期限也必须跟着重算），否则按新起点入本核队列——入别的核队列会被对核
+    * 立刻认领，正是上面说的双栈共享。 */
+   cur->ready_since=ticks;
+   if(cur->rq_cpu>=0)rq_place_l((unsigned)cur->rq_cpu,(unsigned)(cur-tasks),ticks);
+   else rq_push_l(cur,(unsigned)ci);
+  }
+  sched_lock_release();
  }
  for(;;){
-  rq_age((unsigned)ci,ticks);
+  sched_lock_acquire();
+  rq_age_l((unsigned)ci,ticks);
   int level=-1,slot=rq_pick((unsigned)ci,prev,&level);
-  if(slot<0&&rq_steal((unsigned)ci))slot=rq_pick((unsigned)ci,prev,&level);
+  if(slot<0&&rq_steal_l((unsigned)ci))slot=rq_pick((unsigned)ci,prev,&level);
   if(slot>=0){
-   Task*t=&tasks[slot];
-   /* 已不是 READY/已在别核运行/亲和不含本核：位图位是陈旧的，摘掉后重选。 */
-   if(t->state!=T_READY||t->cpu>=0||!(t->affinity&(1u<<ci))){
-    rq_take((unsigned)ci,(unsigned)slot,t);
-    if(t->state==T_READY&&t->cpu<0&&t->rq_cpu<0)sched_enqueue(t);
-    continue;
-   }
+   Task*t=&tasks[slot];uint32_t state=task_state_load(t);
+   int32_t owner=__atomic_load_n(&t->cpu,__ATOMIC_ACQUIRE);
    /* 位图里的级别必须与当前字段一致：优先级/预算/等待起点被绕过调度接口改动
     * 时按真值重放一次再重选，避免选中一个级别不符的线程。 */
-   unsigned want=rq_level_of(t,ticks);
-   if(want!=(unsigned)level){sched_lock_acquire();rq_place((unsigned)ci,(unsigned)slot,ticks);sched_lock_release();continue;}
+   unsigned want=rq_level_of(t,ticks,(unsigned)ci);
+   /* 已不是 READY/已被别核认领/亲和不含本核：位图位是陈旧的，摘掉后重选；
+    * 仍然可运行的就按新归属重新入队，别把它丢在队列外。归属在本核的
+    * （抢占窗口里重新入队的自己）是合法的，交给 task_claim 沿用。 */
+   if(state!=T_READY||(owner!=TASK_CPU_NONE&&owner!=(int32_t)ci)||!(t->affinity&(1u<<ci))){
+    rq_take_l((unsigned)ci,(unsigned)slot,t);
+    sched_enqueue_l(t);
+    sched_lock_release();continue;
+   }
+   if(want!=(unsigned)level){rq_place_l((unsigned)ci,(unsigned)slot,ticks);sched_lock_release();continue;}
+   if(!task_claim(t,(unsigned)ci)){rq_take_l((unsigned)ci,(unsigned)slot,t);sched_enqueue_l(t);sched_lock_release();continue;}
    uint64_t rsp=t->frame->rsp;
    /* An arbitrary ring-3 RSP can make IRET fault in ring 0. Validate before
     * returning, independently of the emulator's IRET canonicality checks. */
    if(rsp>=0x0000800000000000ull&&rsp<0xffff800000000000ull){
-    rq_pull(t);
+    /* 终结要走内核锁（设备/IPC/页表），而内核锁必须在调度锁之外获取，因此
+     * 先归还所有权、放开调度锁，再进慢路径。cpu_currents 必须等终结做完再
+     * 清：kill_process 靠它判断"本核是否正跑着该进程的线程"，从而决定要不要
+     * 先切回内核页表。 */
+    rq_pull_l(t);
+    /* 被裁决的线程若不是本核脚下这条栈，可以当场交还；是的话留给下面统一处理。 */
+    if(t!=cur)task_release(t);
+    sched_lock_release();
     if(t->pid==1)panic("initial task return frame");
+    kernel_lock_acquire();
     if(t->main)kill_process(t->pid,-113);else thread_exit(t,-113);
-    cpu_currents[ci]=-1;prev=-1;continue;
+    kernel_lock_release();
+    /* cpu_currents 不清、cur 也不清：本核还在被终结线程的内核栈上跑，直到
+     * 本次调用真正换栈之后才交还所有权、才允许复用该槽位。 */
+    prev=-1;continue;
    }
-   rq_pull(t);cpu_currents[ci]=slot;t->cpu=ci;t->ready_since=ticks;arch_task(t);return t->frame;
+   rq_pull_l(t);t->ready_since=ticks;
+   /* arch_task 只碰本核的 TSS/CR3/FPU 寄存器，不碰共享表；放开调度锁再切，
+    * 免得 TCG 下 FXSAVE 的耗时变成其他核的排队时间。所有权已在上面取得，
+    * 其他核此刻看不到这个槽位。cpu_currents 与换出任务的归属都放到 arch_task
+    * 之后才更新：它们是"本核仍在这条内核栈上"的证据，槽位复用与别核认领都要
+    * 等它换掉（见 task_slot_free 与 task_claim）。 */
+   sched_lock_release();arch_task(t);cpu_currents[ci]=slot;
+   if(cur&&cur!=t){
+    /* 交还换出线程的归属并补一次入队：唤醒方可能在本核仍持有归属时放弃了
+     * 入队（它先写状态、再进调度锁判归属），只靠它自己这条链路会丢唤醒。
+     * 这一步必须在换栈之后做——本核已不在它的内核栈上，别核认领才安全。 */
+    sched_lock_acquire();task_release(cur);
+    if(cur->rq_cpu<0)sched_enqueue_l(cur);
+    unsigned target=cur->rq_cpu<0?SF_MAX_CPUS:(unsigned)cur->rq_cpu;
+    sched_lock_release();
+    if(target<SF_MAX_CPUS&&target!=(unsigned)ci)smp_preempt_cpu(target);
+   }
+   return t->frame;
   }
-  cpu_currents[ci]=-1;
   /* 本核要进空闲：寄存器里那份浮点状态不再有人跟踪，先存回属主的私有区，
    * 否则它在别的核上恢复时会拿到更早的旧映像。 */
   arch_fpu_release();
 #ifndef SF_HOST_TEST
-  /* prev 的 cpu 归属已在换出时清空并入队；这里不能再传指针，否则可能把
-   * 已被其他核重新调度并置位的 cpu 覆盖成 -1。enter_idle 在汇编里直接写
-   * CR3（切到 AP 内核地址空间），缓存无法同步，先作废。 */
-  arch_cr3_forget();
-  enter_idle((uint64_t)idle_stacks[ci]+sizeof(idle_stacks[ci]),0,space_ap_cr3());
+  /* 空转路径没有"返回另一条栈"这一步，换出任务的交还只能推迟到空闲栈上的
+   * 下一次 schedule()（那里本核已经在空闲栈上，见函数开头的 stale 处理）。 */
+  if(cur)stale[ci]=prev;
+  /* cpu_currents 交给 enter_idle 在切到空闲栈之后再清：清早了等于宣告"这条
+   * 内核栈空闲"，已退出线程的槽位就可能被新任务 memset 掉正在用的返回地址。
+   * enter_idle 在汇编里直接写 CR3（切到 AP 内核地址空间），缓存无法同步，先作废。 */
+  arch_cr3_forget();sched_lock_release();
+  enter_idle((uint64_t)idle_stacks[ci]+sizeof(idle_stacks[ci]),&cpu_currents[ci],space_ap_cr3());
 #else
   /* 宿主用例没有空闲栈：显式让出后重新取候选（用例不会走到空就绪集）。 */
-  kernel_lock_release();__asm__ volatile("sti; hlt; cli");kernel_lock_acquire();prev=-1;
+  if(cur)task_release(cur);
+  cpu_currents[ci]=-1;
+  sched_lock_release();__asm__ volatile("sti; hlt; cli");prev=-1;cur=0;
 #endif
  }
 }
@@ -551,7 +685,7 @@ static long syscall(Frame*f){Task*t=&tasks[current];uint64_t a=f->rdi,b=f->rsi,c
   Task*x=pid_main(a,1);if(!x)return SF_NOT_FOUND;
   if(c==SF_LIMIT_SET)for(unsigned i=0;i<SF_MAX_THREADS;i++){
    Task*y=&tasks[i];if(y->pid!=a||y->state==T_EMPTY||y->state==T_DEAD)continue;
-   y->affinity=(uint32_t)b;if(y->rq_cpu>=0){rq_pull(y);sched_enqueue_kick(y);}
+   y->affinity=(uint32_t)b;if(y->rq_cpu>=0){sched_dequeue(y);sched_enqueue_kick(y);}
   }
   if(c==SF_LIMIT_SET)smp_preempt_mask(task_cpu_mask(a));
   return (long)x->affinity;
@@ -571,7 +705,7 @@ static long syscall(Frame*f){Task*t=&tasks[current];uint64_t a=f->rdi,b=f->rsi,c
   unsigned ts=1;while(ts<SF_THREAD_LIMIT_MAX&&(m->thread_slots&(1u<<ts)))ts++;
   if(ts>=SF_THREAD_LIMIT_MAX)return SF_NO_SPACE;
   if(!user_exec(m,r.entry))return SF_DENIED;
-  int slot=-1;for(unsigned i=0;i<SF_MAX_THREADS;i++)if(tasks[i].state==T_EMPTY||tasks[i].state==T_DEAD){slot=i;break;}if(slot<0)return SF_NO_SPACE;
+  int slot=-1;for(unsigned i=0;i<SF_MAX_THREADS;i++)if(task_slot_free((int)i)){slot=i;break;}if(slot<0)return SF_NO_SPACE;
   task_scan_touch((unsigned)slot);
   Task*n=&tasks[slot];for(unsigned i=0;i<32;i++)n->caps[i].endpoint=0;
   n->pid=m->pid;n->cr3=m->cr3;n->state=T_EMPTY;n->wait_endpoint=0;n->recv_buffer=0;n->wait_deadline=0;n->frame=0;n->exit_status=0;n->device_io=0;n->device_bdf=0;n->device_fault=0;n->device_modern=0;n->device_kind=0;n->device_slot=UINT32_MAX;n->irq_waiting=0;
@@ -664,7 +798,7 @@ static long syscall(Frame*f){Task*t=&tasks[current];uint64_t a=f->rdi,b=f->rsi,c
  case SYS_DMA_STATUS:{if(t->pid!=1)return SF_DENIED;if(b!=sizeof(SfDmaStatus))return SF_INVALID;SfDmaStatus status;device_status(&status);return copy_out(t,a,&status,sizeof(status));}
  case SYS_IRQ_ACQUIRE:return device_irq_acquire(t);
  case SYS_IRQ_RELEASE:return device_irq_release(t);
- case SYS_IRQ_WAIT:{int r=device_irq_wait(t,(uint32_t)a);if(r==SF_WOULD_BLOCK){sched_dequeue(t);t->state=T_BLOCKED;return 0;}return r;}
+ case SYS_IRQ_WAIT:{int r=device_irq_wait(t,(uint32_t)a);if(r==SF_WOULD_BLOCK){sched_dequeue(t);task_state_store(t,T_BLOCKED);return 0;}return r;}
  /* PID1 把显示内存的使用权授予单个合成器进程。 */
  case SYS_FB_GRANT:{
   if(t->pid!=1||b!=0||c!=0)return SF_DENIED;
@@ -709,7 +843,7 @@ static long syscall(Frame*f){Task*t=&tasks[current];uint64_t a=f->rdi,b=f->rsi,c
   if(value!=(int32_t)c)return SF_WOULD_BLOCK;
   uint64_t deadline=f->r10;
   if(deadline&&ticks*10000000ull>=deadline)return SF_TIMEOUT;
-  sched_dequeue(t);t->state=T_BLOCKED;t->wait_futex=a;t->wait_deadline=deadline;t->wait_endpoint=0;t->recv_buffer=0;
+  sched_dequeue(t);task_state_store(t,T_BLOCKED);t->wait_futex=a;t->wait_deadline=deadline;t->wait_endpoint=0;t->recv_buffer=0;
   return SF_OK;
  }
  /* 兼容描述符由启动 stub 经普通 int 0x80 注册；返回只能由 dispatch 在
@@ -726,7 +860,7 @@ static Frame *compat_deny(Task*t){
  bootlog_level(1);serial("[CORE] compat violation pid=");hex(t->pid);serial("\n");
  arch_cr3_load(boot_cr3);
  kill_process(t->pid,SF_DENIED);
- Frame*r=schedule();kernel_lock_release();return r;
+ kernel_lock_release();return schedule();
 }
 /* 中断/异常总入口：0x72 为每 CPU 本地定时器（本核抢占；CPU0 额外推进全局
  * 滴答、预算窗口与 IPC 截止时间），32 为 PIT 兜底时钟，36 为串口输入。
@@ -757,12 +891,15 @@ Frame *interrupt_dispatch(Frame*f){
   if(!cpus[cpu].ticks++){serial("[TIME] cpu=");hex(cpu);serial(" local tick\n");}
   /* 全局墙钟只由 CPU0 推进：各核同为 100 Hz，累加会让时间快 N 倍。 */
   if(cpu==0){ticks++;cpu_window_reset();ipc_deadlines();}
-  cpu_account();apic_eoi();Frame*r=schedule();kernel_lock_release();return r;
+  cpu_account();apic_eoi();
+  /* 滴答、记账与截止时间都在内核锁里做完；调度只需要调度锁，先放开内核锁
+   * 再去选任务（K1.8 第六片）。 */
+  kernel_lock_release();return schedule();
  }
  /* 抢占 IPI 只要求本核重新调度：不计滴答，也不重复记账。 */
  if(f->vector==VEC_PREEMPT_IPI){
   if(f->cs&3){Task*t=&tasks[current];t->frame=f;}
-  apic_eoi();Frame*r=schedule();kernel_lock_release();return r;
+  apic_eoi();kernel_lock_release();return schedule();
  }
  if(f->vector==VEC_RESCHEDULE_IPI){uint64_t cr3;__asm__ volatile("mov %%cr3,%0":"=r"(cr3));__asm__ volatile("mov %0,%%cr3"::"r"(cr3):"memory");apic_eoi();kernel_lock_release();return f;}
  if(f->vector==VEC_SPURIOUS){apic_eoi();kernel_lock_release();return f;}
@@ -787,7 +924,7 @@ Frame *interrupt_dispatch(Frame*f){
  /* 惰性 FPU 切换：切换时只置 CR0.TS，线程第一次碰 x87/SSE 才在这里补装状态。
   * #NM 不改任何调度状态，处理完直接返回原帧重执行那条指令。 */
  if(f->vector==VEC_NM&&arch_fpu_fault(t)){kernel_lock_release();return f;}
- device_poll();if(t->state==T_DEAD){Frame*r=schedule();kernel_lock_release();return r;}
+ device_poll();if(task_state_load(t)==T_DEAD){kernel_lock_release();return schedule();}
  /* 兼容上行调用：把完整帧写入该线程的帧页供翻译器读取，保存帧另存内核
   * 副本；返回用户 handler 时不经过 schedule，与 0x71 路径同一契约。
   * 帧页与翻译器栈都是每线程的，r10 携带该线程的栈顶。 */
@@ -810,7 +947,8 @@ Frame *interrupt_dispatch(Frame*f){
  else if(f->vector==VEC_SYSCALL)f->rax=syscall(f);
  else if(f->vector<32){bootlog_level(1);serial("[CORE] isolated user fault pid=");hex(t->pid);serial(" vector=");hex(f->vector);serial(" rip=");hex(f->rip);uint64_t cr2;__asm__ volatile("mov %%cr2,%0":"=r"(cr2));serial(" cr2=");hex(cr2);serial("\n");if(t->pid==1)panic("initial task fault");
   arch_cr3_load(boot_cr3);kill_process(t->pid,-100-(int)f->vector);}
- Frame*r=schedule();kernel_lock_release();return r;
+ /* 系统调用与非调度中断的非调度部分都在内核锁里做完了，调度只取调度锁。 */
+ kernel_lock_release();return schedule();
 }
 /* 校验 BootInfo 头、启动包与内存映射边界，并确认关键对象确为固件保留。 */
 static void validate_boot_info(SfBootInfo*b){
@@ -869,5 +1007,6 @@ void kernel_main(SfBootInfo*b){
  SfLoadPlan p={0};
  build_init_plan(b,&p);
  if(task_new(&p,1)!=1)panic("bootstrap plan rejected");serial("[CORE] entering isolated sf-init.sfmod, timer=100Hz\n");
- kernel_lock_acquire();Frame*f=schedule();kernel_lock_release();arch_enter(f);
+ /* 调度器只取调度锁：启动期不再需要先拿内核锁。 */
+ arch_enter(schedule());
 }

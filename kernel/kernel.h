@@ -32,6 +32,18 @@ typedef struct {
 } Task;
 _Static_assert(offsetof(Task,fxstate)%16==0&&sizeof(Task)%16==0,"FXSAVE task alignment");
 _Static_assert(SF_CAP_LIMIT_MAX==sizeof(((Task*)0)->caps)/sizeof(Cap),"capability limit/table size");
+/* Task.cpu 兼作"运行所有权字"（K1.8）：本核调度器用 CAS 从 TASK_CPU_NONE
+ * 认领到自己的核编号，终结路径用 CAS 把 TASK_CPU_NONE 置成 TASK_CPU_GONE。
+ * 两侧对同一个字的 CAS 是唯一仲裁点，因此 schedule() 不必再持内核锁：终结方
+ * 只有拿到 GONE（或看到本来就是 GONE）才能断定该线程不会再被任何核切进用户
+ * 态；仍被某核拥有时它让出内核锁等那台核在 schedule() 里归还。 */
+#define TASK_CPU_NONE (-1)
+#define TASK_CPU_GONE (-2)
+/* 任务状态字被其他核的调度器无锁读取，读写统一走这两个入口：写入用释放语义、
+ * 读取用获取语义，编译器因而不会把"状态是否可运行"的判断提到认领 CAS 之前，
+ * 也不会把终结方的状态写入沉到 CAS 之后。 */
+static inline void task_state_store(Task*t,uint32_t state){__atomic_store_n(&t->state,state,__ATOMIC_RELEASE);}
+static inline uint32_t task_state_load(const Task*t){return __atomic_load_n(&t->state,__ATOMIC_ACQUIRE);}
 /* 每 CPU 运行态；cpu_index() 经 GS_BASE 定位本核。ticks 是本核本地定时器
  * 已经历的滴答数（只用于本核抢占与诊断），全局墙钟仍是 ticks。 */
 typedef struct {uint32_t index,apic_id,online,bsp;uint64_t boot_stack,ticks;} Cpu;
@@ -50,8 +62,8 @@ typedef struct {uint64_t bytes;uint32_t frames,reserved;} SfMemoryPlan;
 extern uint8_t kernel_end[];
 extern Task tasks[SF_MAX_THREADS];extern int cpu_currents[SF_MAX_CPUS];extern uint64_t ticks;
 extern KernelLock kernel_lock,console_lock,page_lock;extern Cpu cpus[SF_MAX_CPUS];
-/* 每 CPU 已持锁等级位图：lock_spin/lock_unspin 维护，enter_idle 经 C 路径
- * 释放内核锁时同步清除。 */
+/* 每 CPU 已持锁等级位图：lock_spin/lock_unspin 维护，idle 路径经 enter_idle
+ * 的汇编入口时位图已经是干净的（schedule 在切空闲栈前放开调度锁）。 */
 extern uint32_t lock_held[SF_MAX_CPUS];
 /* 中断向量编号：IDT 建立、APIC/IOAPIC 配置、SMP IPI 与每 CPU 定时器
  * 共用这一份，避免同一向量在调度与定时器之间被复用。 */
@@ -139,6 +151,8 @@ static inline void lock_unspin(KernelLock*l){
 #define subsys_lock_release(l) ((void)0)
 #define sched_lock_acquire() ((void)0)
 #define sched_lock_release() ((void)0)
+/* 宿主用例没有真 TLB：失效代数只影响 arch_cr3_load 的跳过判定，无需要素。 */
+#define arch_tlb_bump() ((void)0)
 #else
 #define page_lock_acquire() lock_spin(&page_lock,LOCK_RANK_MEMORY)
 #define page_lock_release() lock_unspin(&page_lock)
@@ -146,6 +160,7 @@ static inline void lock_unspin(KernelLock*l){
 #define subsys_lock_release(l) lock_unspin(&(l))
 #define sched_lock_acquire() lock_spin(&sched_lock,LOCK_RANK_SCHED)
 #define sched_lock_release() lock_unspin(&sched_lock)
+void arch_tlb_bump(void);
 #endif
 #ifdef SF_HOST_TEST
 /* 宿主用例单线程跑调度路径，全局锁保持空实现（避免用例里不成对的
@@ -166,8 +181,9 @@ void console_fb_init(uint64_t,uint64_t,uint32_t,uint32_t,uint32_t,uint32_t);
 void pointer_aux_irq(void);
 long pointer_aux_io(uint64_t,uint64_t);long pointer_event_read(int);
 void arch_init(void);void arch_cpu_init(unsigned);void arch_load_idt(void);void arch_task(Task*);void arch_set_fs(uint64_t);void arch_cr3_load(uint64_t);void arch_cr3_forget(void);void arch_cr3_forget_all(void);void arch_mm_report(void);void arch_fpu_detach(Task*);int arch_fpu_fault(Task*);void arch_fpu_release(void);void arch_fpu_report(void);void arch_enter(Frame*) __attribute__((noreturn));
-/* 空闲等待：enter_idle 切换到每 CPU 独立栈并释放全局锁，idle_loop 在
- * sti;hlt 后重新抢占全局锁调度；两者都不返回。 */
+/* 空闲等待：enter_idle 切换到每 CPU 独立栈（schedule 已放开调度锁，空闲路径
+ * 不持任何内核锁），idle_loop 在 sti;hlt 后直接调 schedule 选任务；两者都不
+ * 返回。 */
 void idle_loop(void) __attribute__((noreturn));
 void enter_idle(uint64_t,int*,uint64_t) __attribute__((noreturn));
 void *page_alloc(uint32_t);uint64_t page_physical(const void*);
@@ -190,7 +206,7 @@ int space_fb_init(uint64_t,uint64_t);
 int task_new(const SfLoadPlan*,int);int task_new_limited(const SfLoadPlan*,int,uint32_t);void task_dead(Task*,int);Frame *schedule(void);
 /* Linux 兼容入口的注册与保存帧校验；注册只允许在主线程进行一次。 */
 int sf_compat_register(Task*,uint64_t,uint64_t,uint64_t,uint64_t);int sf_compat_frame_valid(const Frame*);
-int task_schedulable(const Task*);void task_wake(Task*);void task_kill(uint32_t,int);void cpu_account(void);void cpu_window_reset(void);
+int task_schedulable(const Task*,unsigned);void task_wake(Task*);void task_kill(uint32_t,int);void cpu_account(void);void cpu_window_reset(void);
 /* 每 CPU 运行队列：未运行的 READY 任务由 task_wake/创建路径入队，调度选中
  * 或阻塞/退出时出队；affinity 位图限定可运行的 CPU 集合。 */
 #define SF_CPU_AFFINITY_ALL ((1u<<SF_MAX_CPUS)-1u)

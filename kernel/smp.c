@@ -241,5 +241,5 @@ void ap_entry_c(void){
  if(index==SF_MAX_CPUS){__asm__ volatile("cli");for(;;)__asm__ volatile("hlt");}
  arch_cpu_init(index);lapic_init(index);lapic_timer_start();
  __atomic_store_n(&cpus[index].online,1,__ATOMIC_RELEASE);
- for(;;){kernel_lock_acquire();Frame*f=schedule();kernel_lock_release();arch_enter(f);}
+ for(;;){Frame*f=schedule();arch_enter(f);}
 }

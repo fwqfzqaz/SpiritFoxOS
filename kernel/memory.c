@@ -447,8 +447,9 @@ int space_unmap_range(Task*t,uint64_t v,uint64_t bytes){
  page_lock_release();
  /* 只有本进程的线程共享这张页表：按"正在跑该 pid 任一线程的核"定向失效。
   * 只要清掉过 PTE 就必须失效（与是否归还物理页无关），否则他核可能拿着旧
-  * 翻译继续写已经回收的页。 */
- if(changed)smp_tlb_flush_mask(task_cpu_mask(t->pid));
+  * 翻译继续写已经回收的页。抬代数必须在算掩码之前：正在换线程、此刻无主的
+  * 核不在掩码里，它靠"代数变了"强制重写 CR3（见 arch_cr3_load）。 */
+ if(changed){arch_tlb_bump();smp_tlb_flush_mask(task_cpu_mask(t->pid));}
  return SF_OK;
 }
 /* 匿名映射：只在堆窗口内建立 RW+NX 页；addr==0 时自底寻找连续空洞。
