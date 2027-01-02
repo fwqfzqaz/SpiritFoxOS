@@ -25,12 +25,12 @@ from pathlib import Path
 
 from qemu_persist_test import VM, ROOT
 
-METRIC = re.compile(rb'^SMPBENCH (spin|syscall|ipc|cswitch|tlb) level=(\d+) units=(\d+) '
+METRIC = re.compile(rb'^SMPBENCH (spin|syscall|yield|ipc|cswitch|tlb) level=(\d+) units=(\d+) '
                     rb'ops=(\d+) ns=(\d+) ns_per_op=(\d+) ops_per_s=(\d+)(?: targets=(\d+))?\r?\n', re.M)
 # 行尾必须带换行：串口是逐字节读取的，少了换行会把半行当成一行解析。
 BEGIN = re.compile(rb'^SMPBENCH begin level=(\d+) tsc_per_tick=(\d+) window_ms=(\d+)\r?\n', re.M)
 FAILED = re.compile(rb'^SMPBENCH failed phase=(\w+) code=(\d+)\r?\n', re.M)
-PHASES = ('spin', 'syscall', 'ipc', 'cswitch', 'tlb')
+PHASES = ('spin', 'syscall', 'yield', 'ipc', 'cswitch', 'tlb')
 
 
 def drain_until(vm, pattern, timeout=10):
@@ -117,6 +117,7 @@ def run(cpu_counts=(1, 2)):
             'syscall_ns_per_op': metrics['syscall']['ns_per_op'],
             'ipc_rounds_per_s': metrics['ipc']['ops_per_s'],
             'ipc_ns_per_round': metrics['ipc']['ns_per_op'],
+            'yield_per_s': metrics['yield']['ops_per_s'],
             'cswitch_per_s': metrics['cswitch']['ops_per_s'],
             'cswitch_ns_per_switch': metrics['cswitch']['ns_per_op'],
             'tlb_ops_per_s': metrics['tlb']['ops_per_s'],
@@ -131,18 +132,20 @@ def run(cpu_counts=(1, 2)):
         first = boots[0]
         assert boots[1]['spin_ops_per_s'] >= first['spin_ops_per_s'] * 1.5, (
             'user-space control line did not scale', boots)
-        # K1.8 的第一片：SYS_TICKS 走免锁快路径后，系统调用行不再随核数回退。
-        assert boots[1]['syscall_ops_per_s'] >= first['syscall_ops_per_s'] * 1.2, (
-            'lock-free syscall fast path did not scale', boots)
+        # 系统调用行走免锁快路径：断言绝对吞吐下限（持全局锁时是 8.8 万次/s）。
+        # 不用 1->2 的倍数做断言——宿主机只有 2 个核且与构建共享，同一镜像多次
+        # 运行的倍数在 0.99x - 1.46x 之间跳，倍数本身不是稳定信号。
+        assert min(b['syscall_ops_per_s'] for b in boots) >= 500000, (
+            'lock-free syscall fast path regressed', boots)
         for prev, cur in zip(boots, boots[1:]):
             assert cur['tlb_ns_per_unmap'] >= prev['tlb_ns_per_unmap'] * 0.85, (
                 'TLB shootdown cost fell while targets grew', boots)
-            for name in ('syscall_ops_per_s', 'ipc_rounds_per_s', 'cswitch_per_s'):
+            for name in ('syscall_ops_per_s', 'ipc_rounds_per_s', 'cswitch_per_s'):  # yield 只作诊断行
                 assert cur[name] >= first[name] * 0.15, ('kernel-entry throughput collapsed', name, boots)
     rows = '; '.join(
-        '{0} vCPU: spin {1}/s, syscall {2}/s, ipc {3}/s, cswitch {4}/s, tlb {5} ns x{6}'.format(
+        '{0} vCPU: spin {1}/s, syscall {2}/s, yield {7}/s, ipc {3}/s, cswitch {4}/s, tlb {5} ns x{6}'.format(
             b['requested_vcpus'], b['spin_ops_per_s'], b['syscall_ops_per_s'], b['ipc_rounds_per_s'],
-            b['cswitch_per_s'], b['tlb_ns_per_unmap'], b['tlb_targets']) for b in boots)
+            b['cswitch_per_s'], b['tlb_ns_per_unmap'], b['tlb_targets'], b['yield_per_s']) for b in boots)
     print('SMP BENCH QEMU PASS: ' + rows +
           (' (trend checked)' if trend else ' (trend recorded only: host has {0} CPU)'.format(hosts)),
           flush=True)

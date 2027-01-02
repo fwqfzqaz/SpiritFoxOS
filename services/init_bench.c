@@ -89,6 +89,18 @@ static int bench_syscall_worker(uint64_t argument){
  }
  bench_exit(slot,n);return 0;
 }
+/* 让出 CPU：一次系统调用 + 一次调度决策 + 回到自己（只有 1 个工作单元时不会
+ * 发生真正的上下文切换）。它是 syscall 与 cswitch 之间的中间量：syscall 行
+ * 只有陷入/返回，这一行多一次 schedule()，cswitch 行再加"阻塞—唤醒—换栈"，
+ * 三者相减就能把成本落到具体一段，而不是靠猜。 */
+static int bench_yield_worker(uint64_t argument){
+ unsigned slot=(unsigned)argument;uint64_t n=0,end=bench_tsc()+bench_window_cycles;
+ while(1){
+  for(unsigned i=0;i<64;i++){sf_yield();n++;}
+  if(bench_tsc()>=end)break;
+ }
+ bench_exit(slot,n);return 0;
+}
 /* IPC 往返：一对线程各持一个端点（请求/应答分开，避免自己收到自己的消息），
  * 发送方发完即阻塞接收，接收方收完回发，每一轮是两次 SEND/RECV 与两次阻塞
  * 唤醒，走的是点对点直投路径。截止时间一到 SEND/RECV 返回超时，相位结束。 */
@@ -181,6 +193,11 @@ void smp_bench_line(const char*arg){
  if(!bench_spawn(bench_syscall_worker,level,0)||!bench_wait(level))return;
  {uint64_t total=0;for(unsigned i=0;i<level;i++)total+=bench_counts[i];
   bench_line("syscall",level,level,total,span,span/(total?total:1),UINT64_MAX);}
+ /* 让出 CPU：level 个工作线程各自循环，1 个工作单元时只有陷入与调度决策。 */
+ __atomic_store_n(&bench_done,0,__ATOMIC_RELEASE);__atomic_store_n(&bench_errors,0,__ATOMIC_RELEASE);
+ if(!bench_spawn(bench_yield_worker,level,0)||!bench_wait(level))return;
+ {uint64_t total=0;for(unsigned i=0;i<level;i++)total+=bench_counts[i];
+  bench_line("yield",level,level,total,span,span/(total?total:1),UINT64_MAX);}
  /* IPC 往返：level 对线程、每对两个端点（请求/应答分开）。 */
  for(unsigned i=0;i<2*level;i++){
   long ep=sf_ep_create();
